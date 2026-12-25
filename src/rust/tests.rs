@@ -10,7 +10,7 @@ use crate::control::{
     compute_failsafe_derate_cap, compute_pps_envelope as compute_pps_env_new, desired_ladder_mode,
     effective_temp_bounds, effective_temp_bounds_for_proto, eval_timer_reset_throttle,
     file_meta_sig, ibat_to_ibus_ma, need_ladder_hook, parse_kernel_safety_votes,
-    parse_warm_stat, post_timer_reset_target, should_conservative_engage,
+    parse_warm_stat, post_timer_reset_target, run_controller, should_conservative_engage,
     thermal_anti_windup_margin, timer_reset_floor, timer_reset_peak_drop_req,
     timer_reset_poll_should_break, CandidateKind, ChargePhase, Controller, CvStage, EffThresholds,
     FastProto, FullTermOutcome, FullTermSample, FullTermTracker, GaugeTracker,
@@ -624,6 +624,7 @@ fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
         conf_path: mod_dir.join("cvchg.conf"),
         mod_dir,
         log_dir,
+        voter: crate::vot::VoterSelection::pinned(&vot_dir),
         vot_dir,
         batt_dir: batt_dir.clone(),
         adp_file: common_dir.join("adapter_power"),
@@ -1866,6 +1867,17 @@ fn test_platform_caps_and_missing_disable_degradation() {
     assert!(full.supports_proto(15));
     assert!(full.supports_proto(8));
     assert!(!full.supports_proto(14));
+    // A DT AP-VOOCPHY hint cannot qualify a root without a controllable VOOC_CURR.
+    let mut ap_without_curr = full;
+    ap_without_curr.has_ufcs_curr = false;
+    ap_without_curr.has_pps_curr = false;
+    ap_without_curr.has_vooc_curr = false;
+    ap_without_curr.has_ap_voocphy = true;
+    assert!(!ap_without_curr.is_supported());
+    assert!(!ap_without_curr.supports_proto(14));
+    ap_without_curr.has_vooc_curr = true;
+    assert!(ap_without_curr.is_supported());
+    assert!(ap_without_curr.supports_proto(14));
     assert_eq!(
         full.disable_mode_for("UFCS_DISABLE"),
         ProtoDisableMode::Controllable
@@ -2206,6 +2218,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "PDO_STAT=1 456 24 0 10880 1 0 0 0\n",
         "SVOOC_STAT=\n",
         "TFG_STAT=\n",
+        "A17_STAT=\n",
         "PUC_PATCHED=2\n",
         "PUC_SKIPPED=0\n",
         "VBAT_MV=4420\n",
@@ -5893,7 +5906,8 @@ fn test_svooc_p0_p1_p2_audit_fixes() {
     .unwrap();
     assert_eq!(detect_voocphy_mode(&env), (false, false));
 
-    // 5. Controller::check_nodes succeeds on AP-VOOCPHY-only device (no UFCS_CURR / PPS_CURR)
+    // 5. AP-VOOCPHY DT alone cannot pass without writable VOOC_CURR; once VOOC_CURR
+    // exists, Controller::check_nodes succeeds without UFCS_CURR / PPS_CURR.
     let _ = fs::remove_file(env.voocphy_support_cache_file());
     fs::create_dir_all(env.dt_root.join("soc/oplus,vooc")).unwrap();
     fs::write(env.dt_root.join("soc/oplus,vooc/oplus,voocphy_support"), 3u32.to_be_bytes()).unwrap();
@@ -5902,8 +5916,18 @@ fn test_svooc_p0_p1_p2_audit_fixes() {
     let mut ctl_ap = Controller::new(env.clone());
     ctl_ap.disarm_cleanup_for_test();
     assert!(
+        !ctl_ap.check_nodes(),
+        "DT-only AP-VOOCPHY without VOOC_CURR must fail closed"
+    );
+    fs::create_dir_all(env.vot_dir.join("VOOC_CURR")).unwrap();
+    fs::write(env.vot_dir.join("VOOC_CURR/status"), "VOOC_CURR: effective=0\n").unwrap();
+    fs::write(env.vot_dir.join("VOOC_CURR/force_val"), "0\n").unwrap();
+    fs::write(env.vot_dir.join("VOOC_CURR/force_active"), "0\n").unwrap();
+    let mut ctl_ap = Controller::new(env.clone());
+    ctl_ap.disarm_cleanup_for_test();
+    assert!(
         ctl_ap.check_nodes(),
-        "AP-VOOCPHY-only device must pass check_nodes() without UFCS_CURR/PPS_CURR"
+        "AP-VOOCPHY device with writable VOOC_CURR must pass check_nodes()"
     );
 
     // 6. read_effective_temp_bounds honors svooc_stat 49.5C & WebUI status reports HT_HOLD=1 at 495
@@ -6081,6 +6105,7 @@ fn test_tfg_guard_adsp_assist_and_unified_495_temp_bounds() {
     fs::create_dir_all(env.vot_dir.join("VOOC_CURR")).unwrap();
     fs::write(env.vot_dir.join("VOOC_CURR/force_val"), "0\n").unwrap();
     fs::write(env.vot_dir.join("VOOC_CURR/force_active"), "0\n").unwrap();
+    fs::write(env.vot_dir.join("VOOC_CURR/status"), "VOOC_CURR: effective=0\n").unwrap();
     fs::write(
         &env.conf_path,
         "THERMAL_TARGET=460\nVOOC_ENABLE=1\nSVOOC_CV_ENABLE=1\nSHELL_TEMP_INJECT=1\nSHELL_TEMP_INJECT_VAL=360\n",
@@ -6241,6 +6266,7 @@ fn test_shell_temp_default_gate_hysteresis_ufcs_and_svooc() {
     fs::create_dir_all(env.vot_dir.join("VOOC_CURR")).unwrap();
     fs::write(env.vot_dir.join("VOOC_CURR/force_val"), "0\n").unwrap();
     fs::write(env.vot_dir.join("VOOC_CURR/force_active"), "0\n").unwrap();
+    fs::write(env.vot_dir.join("VOOC_CURR/status"), "VOOC_CURR: effective=0\n").unwrap();
     fs::write(&env.conf_path, "THERMAL_TARGET=450\nSVOOC_CV_ENABLE=1\n").unwrap();
 
     let mut ctl = Controller::new(env.clone());
@@ -7245,6 +7271,9 @@ fn test_shell_inject_state_matrix_and_failsafe_high_soc_30s_handover() {
     assert!(s_sv_nocap.contains("SHELL_INJECT_STATE=idle_proto\n"), "{}", s_sv_nocap);
 
     fs::create_dir_all(env.vot_dir.join("VOOC_CURR")).unwrap();
+    fs::write(env.vot_dir.join("VOOC_CURR/status"), "VOOC_CURR: effective=0\n").unwrap();
+    fs::write(env.vot_dir.join("VOOC_CURR/force_val"), "0\n").unwrap();
+    fs::write(env.vot_dir.join("VOOC_CURR/force_active"), "0\n").unwrap();
     fs::create_dir_all(env.dt_root.join("soc/oplus,vooc")).unwrap();
     fs::write(
         env.dt_root.join("soc/oplus,vooc/oplus,voocphy_support"),
@@ -8742,6 +8771,486 @@ fn test_batt_cycle_export_and_waiting_hv_phase_label() {
 }
 
 #[test]
+fn test_ready_root_revalidates_live_mountinfo_after_selection() {
+    use crate::vot::{discover, CandidateState, VoterBackend, VoterRoot};
+
+    let (base, env) = make_temp_env("voter_live_mount");
+    let debugfs = base.join("debug fs");
+    let debug_vot = debugfs.join("oplus-votable");
+    fs::create_dir_all(&debug_vot).unwrap();
+    let escaped = debugfs.to_string_lossy().replace(' ', "\\040");
+    let rw = format!(
+        "1 0 1:1 / / rw shared:1 - ext4 /dev/root rw\n2 0 1:2 / {} rw shared:2 - debugfs debugfs rw,size=1M\n",
+        escaped
+    );
+    let ro = format!(
+        "1 0 1:1 / / rw shared:1 - ext4 /dev/root rw\n2 0 1:2 / {} ro shared:2 - debugfs debugfs ro,size=1M\n",
+        escaped
+    );
+    let unmounted = "1 0 1:1 / / rw shared:1 - ext4 /dev/root rw\n";
+    let mountinfo = base.join("mountinfo");
+    fs::write(&mountinfo, &rw).unwrap();
+    let missing_proc = base.join("no-proc-votable");
+    let mut sel = discover(None, &missing_proc, &mountinfo);
+    assert_eq!(sel.candidates.len(), 2);
+    assert_eq!(sel.candidates[0].backend, VoterBackend::Procfs);
+    assert_eq!(sel.candidates[0].state, CandidateState::Missing);
+    assert_eq!(sel.candidates[1].backend, VoterBackend::Debugfs);
+    assert_eq!(sel.candidates[1].state, CandidateState::Ready);
+    sel.selected = Some(VoterRoot { path: debug_vot.clone(), backend: VoterBackend::Debugfs });
+    assert_eq!(sel.ready_root(&debug_vot), Some(debug_vot.as_path()));
+
+    // A selection cached from discovery must not stay writable after the
+    // live mount becomes read-only, disappears, or its mountinfo is unreadable.
+    fs::write(&mountinfo, &ro).unwrap();
+    assert_eq!(sel.ready_root(&debug_vot), None);
+    fs::write(&mountinfo, unmounted).unwrap();
+    assert_eq!(sel.ready_root(&debug_vot), None, "unmounted debugfs leaves parent ext4 covering the dir");
+    fs::write(&mountinfo, &rw).unwrap();
+    assert_eq!(sel.ready_root(&debug_vot), Some(debug_vot.as_path()));
+    fs::remove_file(&mountinfo).unwrap();
+    assert_eq!(sel.ready_root(&debug_vot), None);
+    fs::write(&mountinfo, &rw).unwrap();
+    assert_eq!(sel.ready_root(&debug_vot), Some(debug_vot.as_path()));
+    assert_eq!(sel.ready_root(&env.vot_dir), None);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_a17_direct_high_temp_hold_latches_hysteresis() {
+    use crate::service::latch_high_temp_hold;
+    use crate::sys::{ht_hold_exists, ht_hold_set};
+
+    let (base, env) = make_temp_env("a17_ht_hold");
+    let log = base.join("direct-service.log");
+    fs::write(&log, "").unwrap();
+    assert!(!ht_hold_exists(&env));
+
+    // Below engage while disengaged: no latch and no write to stock.
+    assert!(!latch_high_temp_hold(&env, Some(490), 495, 475, &log));
+    assert!(!ht_hold_exists(&env));
+    // At engage: start holding and create the durable stock marker.
+    assert!(latch_high_temp_hold(&env, Some(495), 495, 475, &log));
+    assert!(ht_hold_exists(&env));
+    // Between resume and engage the hysteresis keeps the stock marker latched.
+    assert!(latch_high_temp_hold(&env, Some(480), 495, 475, &log));
+    assert!(ht_hold_exists(&env));
+    // Only at/below resume does it clear and resume charging current.
+    assert!(!latch_high_temp_hold(&env, Some(475), 495, 475, &log));
+    assert!(!ht_hold_exists(&env));
+    let txt = fs::read_to_string(&log).unwrap();
+    assert!(txt.contains("HIGH_TEMP_HOLD_SERVICE temp=495 >= 495 -> stock"), "{}", txt);
+    assert!(txt.contains("HIGH_TEMP_RESUME_SERVICE temp=475 <= 475"), "{}", txt);
+    assert_eq!(txt.matches("HIGH_TEMP_HOLD_SERVICE").count(), 1, "{}", txt);
+    assert_eq!(txt.matches("HIGH_TEMP_RESUME_SERVICE").count(), 1, "{}", txt);
+    // With an existing latch and no fresh reading, the shared helper falls back
+    // to read_battery_log, matching the voter lifecycle's existing semantics.
+    ht_hold_set(&env);
+    let fallback_active = latch_high_temp_hold(&env, None, 495, 475, &log);
+    assert_eq!(fallback_active, ht_hold_exists(&env));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_android17_direct_route_is_exact_kmi_voter_first_and_runtime_stat_gated() {
+    fn write_fake_ko(path: &PathBuf, vermagic: &str) {
+        let modinfo = format!("vermagic={}\0", vermagic).into_bytes();
+        let shstr = b"\0.modinfo\0.shstrtab\0";
+        let mod_off = 64usize;
+        let shstr_off = mod_off + modinfo.len();
+        let shoff = (shstr_off + shstr.len() + 7) & !7;
+        let mut data = vec![0u8; shoff + 3 * 64];
+        data[0..4].copy_from_slice(b"\x7fELF");
+        data[4] = 2;
+        data[5] = 1;
+        data[0x28..0x30].copy_from_slice(&(shoff as u64).to_le_bytes());
+        data[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes());
+        data[0x3c..0x3e].copy_from_slice(&3u16.to_le_bytes());
+        data[0x3e..0x40].copy_from_slice(&2u16.to_le_bytes());
+        data[mod_off..mod_off + modinfo.len()].copy_from_slice(&modinfo);
+        data[shstr_off..shstr_off + shstr.len()].copy_from_slice(shstr);
+        let mut sec = |idx: usize, name: u32, ty: u32, off: usize, size: usize| {
+            let h = shoff + idx * 64;
+            data[h..h + 4].copy_from_slice(&name.to_le_bytes());
+            data[h + 4..h + 8].copy_from_slice(&ty.to_le_bytes());
+            data[h + 0x18..h + 0x20].copy_from_slice(&(off as u64).to_le_bytes());
+            data[h + 0x20..h + 0x28].copy_from_slice(&(size as u64).to_le_bytes());
+            data[h + 0x30..h + 0x38].copy_from_slice(&1u64.to_le_bytes());
+        };
+        sec(1, 1, 1, mod_off, modinfo.len());
+        sec(2, 10, 3, shstr_off, shstr.len());
+        fs::write(path, data).unwrap();
+    }
+
+    let (base, env) = make_temp_env("a17_direct");
+    let osrel = "5.15.197-android13-8-o-01222-g2edadc49749d";
+    let vm515 = "5.15.180 SMP preempt mod_unload modversions aarch64";
+    fs::write(&env.osrelease_file, format!("{}\n", osrel)).unwrap();
+    let ko_dir = env.mod_dir.join("bin/ko");
+    fs::create_dir_all(&ko_dir).unwrap();
+    let module = ko_dir.join("5.15-android13-8-4k.ko");
+    write_fake_ko(&module, vm515);
+
+    // Strict voter backend wins whenever it is actually usable.
+    assert_eq!(crate::device::a17_direct_candidate(&env), Some(module.clone()));
+    assert_eq!(
+        crate::device::platform_preflight(&env),
+        Ok(crate::device::PlatformRoute::Voter)
+    );
+
+    // With no voter backend, only the exact 5.15 KMI + major-matching module opens the direct route.
+    fs::remove_dir_all(&env.vot_dir).unwrap();
+    assert!(check_platform_support(&env).is_err());
+    assert_eq!(
+        crate::device::platform_preflight(&env),
+        Ok(crate::device::PlatformRoute::A17DirectSvoocCap { module: module.clone() })
+    );
+    let direct_diag = crate::device::voter_discovery_report(&env);
+    assert!(
+        direct_diag.contains("a17_direct_candidate="),
+        "{}",
+        direct_diag
+    );
+    assert!(
+        direct_diag.contains("voter route unavailable; a17-svooc-cap-only direct route available"),
+        "{}",
+        direct_diag
+    );
+
+    // Boot-time payload existence is not runtime proof: a17_stat ok=1 is required.
+    assert!(crate::device::a17_direct_stat(&env).is_none());
+    assert!(!crate::device::a17_direct_hook_ready(&env));
+    let stat = env.cvchg_param_dir.join("a17_stat");
+    fs::write(&stat, "0 0 0\n").unwrap();
+    assert_eq!(crate::device::a17_direct_stat(&env), Some((false, 0, 0)));
+    assert!(!crate::device::a17_direct_hook_ready(&env));
+    fs::write(&stat, "1 12 3\n").unwrap();
+    assert_eq!(crate::device::a17_direct_stat(&env), Some((true, 12, 3)));
+    assert!(crate::device::a17_direct_hook_ready(&env));
+    fs::write(&stat, "1 12\n").unwrap();
+    assert_eq!(crate::device::a17_direct_stat(&env), None);
+    fs::write(&stat, "1 -1 0\n").unwrap();
+    assert_eq!(crate::device::a17_direct_stat(&env), None);
+
+    // Weak or wrong vermagic, wrong kernel KMI, or a missing module must fail closed.
+    for weak in [
+        "5.15.0-gdeadbeef",
+        "5.15.0-gdeadbeef SMP preempt mod_unload modversions aarch64",
+        "5.15.180 SMP preempt mod_unload modversions",
+        "5.15.180 SMP preempt mod_unload modversions 16k",
+        "5.15.180+ SMP preempt mod_unload modversions aarch64",
+    ] {
+        write_fake_ko(&module, weak);
+        assert_eq!(crate::device::a17_direct_candidate(&env), None, "{}", weak);
+        assert!(crate::device::platform_preflight(&env).is_err());
+    }
+    write_fake_ko(&module, "6.6.118-gabc SMP preempt mod_unload modversions aarch64");
+    assert_eq!(crate::device::a17_direct_candidate(&env), None);
+    assert!(crate::device::platform_preflight(&env).is_err());
+    fs::remove_file(&module).unwrap();
+    assert_eq!(crate::device::a17_direct_candidate(&env), None);
+    assert!(crate::device::platform_preflight(&env).is_err());
+    write_fake_ko(&module, vm515);
+    fs::write(
+        &env.osrelease_file,
+        "6.6.118-android15-8-gb1422e39c313-abogki552867473-4k\n",
+    )
+    .unwrap();
+    assert_eq!(crate::device::a17_direct_candidate(&env), None);
+    assert!(crate::device::platform_preflight(&env).is_err());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_voter_discovery_auto_strict_gate_and_diagnostics() {
+    use crate::device::{select_voter, voter_discovery_report};
+    use crate::sys::{read_trimmed, set_disable_node_unlocked, vset_votable};
+    use crate::vot::{discover, CandidateState, VoterBackend};
+
+    let (base, mut env) = make_temp_env("voter_backend");
+    let real_vot = env.vot_dir.clone();
+    let debugfs = base.join("debug fs");
+    fs::create_dir_all(&debugfs).unwrap();
+    let debug_vot = debugfs.join("oplus-votable");
+    std::os::unix::fs::symlink(&real_vot, &debug_vot).unwrap();
+    let proc_vot = base.join("proc-vot");
+    std::os::unix::fs::symlink(&real_vot, &proc_vot).unwrap();
+    let mountinfo = base.join("mountinfo");
+    let dbg_escaped = debugfs.to_string_lossy().replace(' ', "\\040");
+    let rw_mountinfo = format!(
+        "1 0 1:1 / / rw shared:1 - ext4 /dev/root rw\n2 0 1:2 / {} rw shared:2 - debugfs debugfs rw,size=1M\n",
+        dbg_escaped,
+    );
+    let ro_mountinfo = format!(
+        "1 0 1:1 / / rw shared:1 - ext4 /dev/root rw\n2 0 1:2 / {} ro shared:2 - debugfs debugfs ro,size=1M\n",
+        dbg_escaped,
+    );
+    fs::write(&mountinfo, &rw_mountinfo).unwrap();
+
+    // Auto mode: escaped debugfs mount is discovered; procfs wins when both
+    // candidates pass the full capability + three-file gate.
+    let auto = discover(None, &proc_vot, &mountinfo);
+    assert!(!auto.explicit);
+    assert!(auto.mountinfo_error.is_none());
+    assert_eq!(auto.debugfs_mounts.len(), 1);
+    assert_eq!(auto.debugfs_mounts[0].path, debugfs);
+    assert!(!auto.debugfs_mounts[0].read_only);
+    assert_eq!(auto.candidates.len(), 2);
+    assert_eq!(auto.candidates[0].backend, VoterBackend::Procfs);
+    assert_eq!(auto.candidates[0].state, CandidateState::Ready);
+    assert_eq!(auto.candidates[1].backend, VoterBackend::Debugfs);
+    assert_eq!(auto.candidates[1].state, CandidateState::Ready);
+    env.voter = auto;
+    env.vot_dir = proc_vot.clone();
+    select_voter(&mut env);
+    assert_eq!(env.voter.selected.as_ref().unwrap().path, proc_vot);
+    assert_eq!(env.voter.selected.as_ref().unwrap().backend, VoterBackend::Procfs);
+    assert_eq!(env.vot_dir, proc_vot);
+    assert!(env.voter.ready_root(&env.vot_dir).is_some());
+    assert!(check_platform_support(&env).is_ok());
+    assert!(vset_votable(&env, &env.vot_dir.join("FV_MAX/force_val"), "1"));
+    assert_eq!(read_trimmed(&env.vot_dir.join("FV_MAX/force_val")).as_deref(), Some("1"));
+    assert!(vset_votable(&env, &env.vot_dir.join("FV_MAX/force_val"), "0"));
+    let ok_report = voter_discovery_report(&env);
+    assert!(ok_report.contains("mode=auto\nselected="), "{}", ok_report);
+    assert!(ok_report.contains("backend=procfs"), "{}", ok_report);
+    assert!(ok_report.contains(&format!("debugfs_mount={} read_only=false", debugfs.display())), "{}", ok_report);
+    assert!(ok_report.contains("support=ok\n"), "{}", ok_report);
+    assert!(ok_report.contains(&format!("voter_node={}/FV_MAX state=status,force_val,force_active", proc_vot.display())), "{}", ok_report);
+
+    // Auto reprobe switches to debugfs when procfs disappears, then back to
+    // procfs when it returns. Both paths still pass the same capability gate.
+    fs::remove_file(&proc_vot).unwrap();
+    env.refresh_voter_selection_from(&proc_vot, &mountinfo);
+    assert_eq!(env.voter.selected.as_ref().unwrap().path, debug_vot);
+    assert_eq!(env.voter.selected.as_ref().unwrap().backend, VoterBackend::Debugfs);
+    assert_eq!(env.vot_dir, debug_vot);
+    assert!(check_platform_support(&env).is_ok());
+    assert!(vset_votable(&env, &env.vot_dir.join("FV_MAX/force_val"), "1"));
+    assert!(vset_votable(&env, &env.vot_dir.join("FV_MAX/force_val"), "0"));
+    std::os::unix::fs::symlink(&real_vot, &proc_vot).unwrap();
+    env.refresh_voter_selection_from(&proc_vot, &mountinfo);
+    assert_eq!(env.voter.selected.as_ref().unwrap().path, proc_vot);
+    assert_eq!(env.voter.selected.as_ref().unwrap().backend, VoterBackend::Procfs);
+    assert_eq!(env.vot_dir, proc_vot);
+
+    // A debugfs mount marked ro must fail closed: never select it and never
+    // chmod/write a node under it (including dry-run paths).
+    fs::write(&mountinfo, &ro_mountinfo).unwrap();
+    fs::remove_file(&proc_vot).unwrap();
+    env.voter = discover(None, &proc_vot, &mountinfo);
+    env.vot_dir = proc_vot.clone();
+    select_voter(&mut env);
+    assert!(env.voter.selected.is_none());
+    assert_eq!(env.vot_dir, proc_vot);
+    assert_eq!(env.voter.candidates[0].state, CandidateState::Missing);
+    assert_eq!(env.voter.candidates[1].state, CandidateState::ReadOnly);
+    let ro_reason = check_platform_support(&env).unwrap_err();
+    assert!(ro_reason.contains("read-only"), "{}", ro_reason);
+    assert!(ro_reason.contains("debugfs"), "{}", ro_reason);
+    // Manual `run` and every WebUI hardware/config-mutation command share the
+    // same gate, so they cannot bypass install/service checks with a direct call.
+    assert_eq!(run_controller(env.clone()), 1);
+    for (cmd, extra) in [
+        ("set_conf", Some("ufcs_enable=0")),
+        ("reset_conf", None),
+        ("stop_and_clear", None),
+        ("clear_forces", None),
+        ("restart_service", None),
+        ("set_hook", Some("full_hook=1")),
+    ] {
+        let mut argv = vec![cmd.to_string()];
+        if let Some(extra) = extra {
+            argv.push(extra.to_string());
+        }
+        let (code, out) = dispatch_webui(&env, &argv);
+        assert_eq!(code, 1, "{} bypassed platform gate: {}", cmd, out);
+        assert!(out.contains("CODE=unsupported_platform"), "{}: {}", cmd, out);
+    }
+    let fv = real_vot.join("FV_MAX/force_val");
+    let chg_active = real_vot.join("CHG_DISABLE/force_active");
+    // vset_votable restores kernel-style 0444 after a successful write.
+    fs::set_permissions(&fv, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::set_permissions(&chg_active, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(&fv, "0\n").unwrap();
+    fs::write(&chg_active, "0\n").unwrap();
+    for path in [&fv, &chg_active] {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o444)).unwrap();
+    }
+    assert!(!vset_votable(&env, &debug_vot.join("FV_MAX/force_val"), "1"));
+    assert!(!set_disable_node_unlocked(&env, "CHG_DISABLE", 1));
+    let mut dry = env.clone();
+    dry.dry_run = true;
+    assert!(!vset_votable(&dry, &debug_vot.join("FV_MAX/force_val"), "1"));
+    assert!(!set_disable_node_unlocked(&dry, "CHG_DISABLE", 1));
+    for path in [&fv, &chg_active] {
+        assert_eq!(fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o444);
+        assert_eq!(read_trimmed(path).as_deref(), Some("0"));
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    // Explicit VOT is strict: a missing override never falls back to a valid
+    // procfs/debugfs candidate, and auto refresh must not replace it.
+    let bad = base.join("explicit-missing");
+    let mut explicit = env.clone();
+    explicit.voter = discover(Some(&bad), &proc_vot, &mountinfo);
+    explicit.vot_dir = bad.clone();
+    select_voter(&mut explicit);
+    assert!(explicit.voter.explicit);
+    assert!(explicit.voter.selected.is_none());
+    assert_eq!(explicit.vot_dir, bad);
+    assert!(!vset_votable(&explicit, &proc_vot.join("FV_MAX/force_val"), "1"));
+    assert_eq!(read_trimmed(&fv).as_deref(), Some("0"));
+    std::os::unix::fs::symlink(&real_vot, &proc_vot).unwrap();
+    let snapshot = explicit.voter.clone();
+    explicit.refresh_voter_selection_from(&proc_vot, &mountinfo);
+    assert_eq!(explicit.voter, snapshot);
+    assert_eq!(explicit.vot_dir, bad);
+    let explicit_reason = check_platform_support(&explicit).unwrap_err();
+    assert!(explicit_reason.contains("mode=explicit"), "{}", explicit_reason);
+
+    // Explicit valid debugfs root works, but removing one required file from
+    // FV_MAX makes the platform unsupported and blocks every node write.
+    fs::write(&mountinfo, &rw_mountinfo).unwrap();
+    env.voter = discover(Some(&debug_vot), &proc_vot, &mountinfo);
+    env.vot_dir = debug_vot.clone();
+    select_voter(&mut env);
+    assert_eq!(env.voter.selected.as_ref().unwrap().backend, VoterBackend::Explicit);
+    assert!(check_platform_support(&env).is_ok());
+    let fv_status = real_vot.join("FV_MAX/status");
+    let saved_fv_status = fs::read(&fv_status).unwrap();
+    fs::remove_file(&fv_status).unwrap();
+    assert!(!PlatformCaps::probe_votables_at(&real_vot).has_fv_max);
+    assert!(!PlatformCaps::probe(&env).has_fv_max);
+    env.voter = discover(Some(&debug_vot), &proc_vot, &mountinfo);
+    select_voter(&mut env);
+    assert!(env.voter.selected.is_none());
+    let missing_reason = check_platform_support(&env).unwrap_err();
+    assert!(missing_reason.contains("FV_MAX"), "{}", missing_reason);
+    let missing_report = voter_discovery_report(&env);
+    assert!(missing_report.contains("support=unsupported"), "{}", missing_report);
+    assert!(missing_report.contains(&format!("voter_node={}/FV_MAX state=missing[status]", debug_vot.display())), "{}", missing_report);
+    fs::set_permissions(&fv, fs::Permissions::from_mode(0o444)).unwrap();
+    assert!(!vset_votable(&env, &debug_vot.join("FV_MAX/force_val"), "1"));
+    assert_eq!(fs::metadata(&fv).unwrap().permissions().mode() & 0o777, 0o444);
+    assert_eq!(read_trimmed(&fv).as_deref(), Some("0"));
+    fs::set_permissions(&fv, fs::Permissions::from_mode(0o644)).unwrap();
+    fs::write(&fv_status, saved_fv_status).unwrap();
+
+    // A present-but-incomplete optional *_DISABLE node is not a clean stock-only
+    // skip: report failure instead of silently pretending the sync succeeded.
+    env.voter = discover(Some(&debug_vot), &proc_vot, &mountinfo);
+    env.vot_dir = debug_vot.clone();
+    select_voter(&mut env);
+    assert!(check_platform_support(&env).is_ok());
+    let disable_val = real_vot.join("UFCS_DISABLE/force_val");
+    let saved_disable_val = fs::read(&disable_val).unwrap();
+    fs::remove_file(&disable_val).unwrap();
+    let partial_caps = PlatformCaps::probe(&env);
+    assert!(partial_caps.has_ufcs_disable);
+    assert!(!sync_protocol_disables(&env, 1, 1, 1));
+    assert!(!vset_votable(&env, &debug_vot.join("UFCS_DISABLE/force_val"), "1"));
+    assert!(!disable_val.exists());
+    fs::write(&disable_val, saved_disable_val).unwrap();
+
+    // Read-only recon prints candidate/mount diagnostics but must not read or
+    // leak status contents when no writable backend was selected.
+    fs::write(&mountinfo, &ro_mountinfo).unwrap();
+    fs::remove_file(&proc_vot).unwrap();
+    let mut recon_env = env.clone();
+    recon_env.voter = discover(None, &proc_vot, &mountinfo);
+    recon_env.vot_dir = proc_vot.clone();
+    select_voter(&mut recon_env);
+    let ufcs_status = real_vot.join("UFCS_CURR/status");
+    let saved_ufcs_status = fs::read(&ufcs_status).unwrap();
+    let canary = "CVCHG_STATUS_CONTENT_MUST_NOT_LEAK";
+    fs::write(&ufcs_status, format!("{}\n", canary)).unwrap();
+    let recon = run_recon(&recon_env);
+    fs::write(&ufcs_status, saved_ufcs_status).unwrap();
+    assert!(recon.contains("[VOTER_DISCOVERY]\n"), "{}", recon);
+    assert!(recon.contains("mode=auto\nselected=none"), "{}", recon);
+    assert!(recon.contains(&format!("debugfs_mount={} read_only=true", debugfs.display())), "{}", recon);
+    assert!(recon.contains(&format!("voter_candidate={} backend=debugfs state=read-only", debug_vot.display())), "{}", recon);
+    assert!(recon.contains(&format!("voter_node={}/FV_MAX state=status,force_val,force_active", debug_vot.display())), "{}", recon);
+    assert!(recon.contains("[VOTABLES]\nsource=unavailable (no ready voter backend; status reads skipped)"), "{}", recon);
+    assert!(!recon.contains(canary), "status contents leaked into read-only recon");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_515_kernel_requires_exact_kmi_without_cross_version_fallback() {
+    let (base, env) = make_temp_env("open515");
+    let osrel = "5.15.197-android13-8-o-01222-g2edadc49749d";
+    let ko_dir = env.mod_dir.join("bin/ko");
+    fs::create_dir_all(&ko_dir).unwrap();
+    fs::write(ko_dir.join("6.1-android14-11-4k.ko"), b"fake-61-ko").unwrap();
+    fs::write(ko_dir.join("6.6-android15-8-4k.ko"), b"fake-66-ko").unwrap();
+    fs::write(env.mod_dir.join("bin/cvchg.ko"), b"legacy-residual-ko").unwrap();
+
+    let kmi = Some("5.15-android13-8-4k".to_string());
+    let none = KoSelection::NoneAvailable { kmi: kmi.clone() };
+    assert_eq!(select_ko_for_kernel(&env.mod_dir, osrel), none);
+    // 未装载：计划不加载，绝不复用 6.x / legacy 残留候选。
+    fs::write(&env.proc_modules, "oplus_chg_v2 100000 0 - Live 0x0\n").unwrap();
+    assert_eq!(plan_ko_load(&env, osrel, false), KoLoadPlan::FreshLoad(none.clone()));
+
+    // 已载旧 ABI：没有替换候选时不卸载/不加载；控制器运行时保留。
+    fs::write(&env.proc_modules, "cvchg 65536 0 - Live 0x0\n").unwrap();
+    fs::write(env.cvchg_param_dir.join("ko_abi"), "1\n").unwrap();
+    assert_eq!(
+        plan_ko_load(&env, osrel, false),
+        KoLoadPlan::KeepStale { loaded_abi: Some(1), reason: "no_replacement_ko" }
+    );
+    assert_eq!(
+        plan_ko_load(&env, osrel, true),
+        KoLoadPlan::KeepStale { loaded_abi: Some(1), reason: "controller_running" }
+    );
+    // 已载当前 ABI：直接复用。
+    fs::write(env.cvchg_param_dir.join("ko_abi"), format!("{}\n", EXPECTED_KO_ABI)).unwrap();
+    assert_eq!(plan_ko_load(&env, osrel, false), KoLoadPlan::AlreadyCurrent(EXPECTED_KO_ABI));
+
+    // 专用 KMI 候选存在时精确命中并按热替换/装载规划。
+    let ko515 = ko_dir.join("5.15-android13-8-4k.ko");
+    fs::write(&ko515, b"fake-515-ko").unwrap();
+    let matched = KoSelection::MatchedKmi {
+        path: ko515.clone(),
+        kmi: "5.15-android13-8-4k".to_string(),
+    };
+    assert_eq!(select_ko_for_kernel(&env.mod_dir, osrel), matched);
+    fs::write(env.cvchg_param_dir.join("ko_abi"), "1\n").unwrap();
+    assert_eq!(
+        plan_ko_load(&env, osrel, false),
+        KoLoadPlan::HotReplace { loaded_abi: Some(1), selection: KoSelection::MatchedKmi { path: ko515, kmi: "5.15-android13-8-4k".to_string() } }
+    );
+    // Existing KMI dispatch for other kernels is unchanged.
+    let _ = fs::remove_file(env.cvchg_param_dir.join("ko_abi"));
+    fs::write(&env.proc_modules, "oplus_chg_v2 100000 0 - Live 0x0\n").unwrap();
+    assert!(matches!(
+        plan_ko_load(&env, "6.1.141-android14-11-o-g41d58e50fc53", false),
+        KoLoadPlan::FreshLoad(KoSelection::MatchedKmi { .. })
+    ));
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_installer_gates_voter_through_check_platform_binary() {
+    let script = std::path::Path::new("产物/cvchg/customize.sh");
+    let body = fs::read_to_string(script).expect("installer script must be readable from crate root");
+    assert!(body.contains("\"$MODPATH/bin/cvchg\" check-platform"));
+    assert!(!body.contains("/proc/oplus-votable"));
+    assert!(body.contains("缺少平台校验程序"));
+    assert!(body.contains("不兼容的充电平台"));
+    let output = std::process::Command::new("sh")
+        .arg("-n")
+        .arg(script)
+        .output()
+        .expect("sh must be available to validate installer syntax");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
 fn test_insmod_error_classification_and_ko_sysfs_hardening() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -9257,4 +9766,3 @@ fn test_audit_fixes_stale_ko_ladder_fallback_dt_neg_cache_svooc_canary_and_fs_pi
 
     let _ = fs::remove_dir_all(base);
 }
-

@@ -53,6 +53,7 @@
 #include <linux/module.h>
 #include <linux/moduleparam.h>
 #include <linux/types.h>
+#include <linux/version.h>
 
 /* 手写 itoa：只读参数的格式化，避免引入 scnprintf 的未导出符号 */
 static int int_str(char *buf, int v)
@@ -4150,6 +4151,131 @@ static void __init tfg_init_hook(void)
 	}
 }
 
+/* ============================================================================
+ * 钩子 G：Android17 OnePlus Open (5.15.197) SVOOC 直连电流上限（只降不升）
+ *
+ * 实机 Android17 的 oplus_chg.ko 已重命名/重构旧 puc/voter/monitor 接口：
+ *   - 有线充电路径不走 oplus-votable，显式创建点只在 WLS probe；
+ *   - 保留的 oplus_voocphy_set_fastchg_current() 把 current_max / current_ap /
+ *     current_bcc / current_pcc / current_batt_temp 取 min 后写入 current_expect。
+ * 在上述 min 完成、写回前的固定偏移（+0x84）挂 kprobe，只把 w3 向下限制到
+ * svooc_ibus_ma/100，不抬升、不写任何 chip 字段，因此保留原厂全部温控/规格/
+ * recovery 下限。装载时用 6 条指令指纹校验，失败不注册；卸载/置 0 即完全还原。
+ * ==========================================================================*/
+static bool a17_curr_kp_ok;
+static atomic_t a17_curr_seen = ATOMIC_INIT(0);
+static atomic_t a17_curr_capped = ATOMIC_INIT(0);
+
+#define A17_FASTCHG_HOOK_OFF 0x84UL
+
+static bool __init a17_scan_fastchg(unsigned long fn)
+{
+	/* mov x19,x0 ; ldrb w20,[x0,#0x280] ; ldr w8,[x19,#0x28c] ; ... ;
+	 * csel w3,w10,w8,hi ; ldr x8,[x25] ; str w3,[x19,#0x280] */
+	if (cv_rd32(fn + 0x00) != 0xd503233fu)
+		return false;
+	if (cv_rd32(fn + 0x28) != 0xaa0003f3u)
+		return false;
+	if (cv_rd32(fn + 0x2c) != 0x394a0014u)
+		return false;
+	if (cv_rd32(fn + 0x38) != 0x5400132au)
+		return false;
+	if (cv_rd32(fn + 0x3c) != 0xb9428e68u)
+		return false;
+	if (cv_rd32(fn + 0x80) != 0x1a888143u)
+		return false;
+	if (cv_rd32(fn + A17_FASTCHG_HOOK_OFF) != 0xf9400328u)
+		return false;
+	if (cv_rd32(fn + 0x88) != 0xb9028263u)
+		return false;
+	return true;
+}
+
+static int a17_curr_pre(struct kprobe *kp, struct pt_regs *regs)
+{
+	unsigned long chip = (unsigned long)regs->regs[19];
+	u32 cur, req_lvl;
+	int req_ma, cnt;
+
+	(void)kp;
+	req_ma = READ_ONCE(svooc_ibus_ma);
+	if (req_ma < 300 || req_ma > 12700)
+		return 0;
+	if (!kaddr_valid(chip) || (chip & 7))
+		return 0;
+	cur = (u32)regs->regs[3];
+	/* current_expect 是 7-bit 协议档位（100mA）；越界即未知布局，保持原值。 */
+	if (cur < 3 || cur > 127)
+		return 0;
+	req_lvl = (u32)(req_ma / 100);
+	if (req_lvl < 3)
+		req_lvl = 3;
+	if (req_lvl > 127)
+		req_lvl = 127;
+	atomic_inc(&a17_curr_seen);
+	if (req_lvl < cur) {
+		regs->regs[3] = req_lvl;
+		cnt = atomic_inc_return(&a17_curr_capped);
+		if ((cnt <= 3 || (cnt % 100) == 0) && READ_ONCE(svooc_debug))
+			pr_info("cvchg: a17 svooc cap %u -> %u (cnt=%d)\n", cur, req_lvl, cnt);
+	}
+	return 0;
+}
+
+static struct kprobe a17_curr_kp = { .pre_handler = a17_curr_pre };
+
+static int a17_stat_get(char *buf, const struct kernel_param *kp)
+{
+	int n = 0;
+
+	(void)kp;
+	/* 3列：ok seen capped */
+	n += int_str(buf + n, a17_curr_kp_ok ? 1 : 0);
+	buf[n++] = ' ';
+	n += int_str(buf + n, atomic_read(&a17_curr_seen) & 0x7FFFFFFF);
+	buf[n++] = ' ';
+	n += int_str(buf + n, atomic_read(&a17_curr_capped) & 0x7FFFFFFF);
+	buf[n++] = '\n';
+	return n;
+}
+
+static const struct kernel_param_ops a17_stat_ops = { .get = a17_stat_get };
+module_param_cb(a17_stat, &a17_stat_ops, NULL, 0444);
+MODULE_PARM_DESC(a17_stat, "read: a17_curr_ok seen capped (Android17 SVOOC cap-only hook)");
+
+static void __init a17_init_hooks(void)
+{
+	unsigned long fn;
+	int ret;
+
+	/* 旧 svooc 入口已接管时绝不叠加第二条改流路径 */
+	if (svooc_curr_kp_ok)
+		return;
+	fn = warm_sym_addr_mod("oplus_chg:oplus_voocphy_set_fastchg_current",
+			       "oplus_voocphy_set_fastchg_current");
+	if (!fn || !a17_scan_fastchg(fn)) {
+		pr_warn("cvchg: a17 svooc 指纹未匹配，跳过直连电流钩子\n");
+		return;
+	}
+	a17_curr_kp.symbol_name = NULL;
+	a17_curr_kp.offset = 0;
+	a17_curr_kp.addr = (kprobe_opcode_t *)(fn + A17_FASTCHG_HOOK_OFF);
+	ret = register_kprobe(&a17_curr_kp);
+	if (ret != 0) {
+		pr_warn("cvchg: register_kprobe(a17_curr) -> %d\n", ret);
+		return;
+	}
+	if ((u32)a17_curr_kp.opcode != 0xf9400328u) {
+		unregister_kprobe(&a17_curr_kp);
+		pr_warn("cvchg: a17 opcode mismatch (%#x), unregistered\n",
+			(u32)a17_curr_kp.opcode);
+		return;
+	}
+	a17_curr_kp_ok = true;
+	pr_info("cvchg: a17 svooc cap-only kprobe @ %px (+%#lx)\n",
+		a17_curr_kp.addr, (unsigned long)A17_FASTCHG_HOOK_OFF);
+}
+
 static int __init cvchg_init(void)
 {
 	int ret;
@@ -4160,6 +4286,8 @@ static int __init cvchg_init(void)
 		return -EINVAL;
 	}
 
+	/* 仅 6.1+ KMI 运行旧钩子指纹扫描；5.15 构建只走下面的 A17 直连 entry。 */
+	if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) {
 	/* 钩子 A：阶梯末档改写。先确定注入点（锚点自定位 / 手工 delta） */
 	if (ladder_dup_delta > 0) {
 		puc_kp.offset = (unsigned int)ladder_dup_delta;
@@ -4212,28 +4340,33 @@ puc_skip:;
 		pr_warn("cvchg: register_kprobe(vote) -> %d (full_hook 不可用)\n", ret);
 	}
 
-	/* 钩子 C：WARM 温区 44.0->49.5℃ 运行期可逆改写（UFCS + PPS） */
-	warm_init_hooks();
+		/* 钩子 C：WARM 温区 44.0->49.5℃ 运行期可逆改写（UFCS + PPS） */
+		warm_init_hooks();
 
-	/* 钩子 D：UFCS ADSP ufcs_power_ready 超时死锁自愈 */
-	pdo_init_hook();
+		/* 钩子 D：UFCS ADSP ufcs_power_ready 超时死锁自愈 */
+		pdo_init_hook();
 
-	/* 钩子 E：AP VOOCPHY SVOOC 100 mA 调流 / 去阶梯 / 防提前满充 / WARM 温区解除 */
-	svooc_init_hooks();
+		/* 钩子 E：AP VOOCPHY SVOOC 100 mA 调流 / 去阶梯 / 防提前满充 / WARM 温区解除 */
+		svooc_init_hooks();
 
-	/* 钩子 F：只读电量计保护板温度 T_FG 观测（绝不阻断 TFG_VOTER） */
-	tfg_init_hook();
+		/* 钩子 F：只读电量计保护板温度 T_FG 观测（绝不阻断 TFG_VOTER） */
+		tfg_init_hook();
+	} else {
+		/* 5.15（Android17 实机）仅注册 A17 直连钩子：旧 6.x 的 puc/vote/warm/pdo/
+		 * svooc/tfg 指纹扫描器在此构建中不执行，避免同名但布局不同的意外注册。 */
+		a17_init_hooks();
+	}
 
 	/* 所有钩子都没挂上 -> 模块没有任何作用，拒绝加载（fail-safe） */
 	if (!puc_kp_ok && !vote_kp_ok && !warm_ufcs_mon_ok && !warm_pps_mon_ok &&
 	    !pdo_kp_ok && !svooc_curr_kp_ok && !svooc_notify_kp_ok && !svooc_txbuff_kp_ok &&
 	    !svooc_warm_kp_ok && !svooc_allow_warm_kp_ok && !svooc_vphy_warm_kp_ok &&
-	    !tfg_kp_ok) {
+	    !tfg_kp_ok && !a17_curr_kp_ok) {
 		pr_err("cvchg: 所有钩子都未注册成功，拒绝加载\n");
 		return -ENOENT;
 	}
 
-	pr_info("cvchg: ready (abi=%d puc=%d vote=%d warm_ufcs=%d/%d warm_pps=%d/%d pdo=%d svooc=%d/%d/%d+%d/%d+tx=%d tfg=%d) —— 默认全关\n",
+	pr_info("cvchg: ready (abi=%d puc=%d vote=%d warm_ufcs=%d/%d warm_pps=%d/%d pdo=%d svooc=%d/%d/%d+%d/%d+tx=%d tfg=%d a17=%d) —— 默认全关\n",
 		CVCHG_KO_ABI,
 		puc_kp_ok ? 1 : 0, vote_kp_ok ? 1 : 0,
 		warm_ufcs_mon_ok ? 1 : 0, warm_ufcs_gw_ok ? 1 : 0,
@@ -4242,7 +4375,7 @@ puc_skip:;
 		svooc_curr_kp_ok ? 1 : 0, svooc_notify_kp_ok ? 1 : 0,
 		svooc_warm_kp_ok ? 1 : 0, svooc_allow_warm_kp_ok ? 1 : 0,
 		svooc_vphy_warm_kp_ok ? 1 : 0, svooc_txbuff_kp_ok ? 1 : 0,
-		tfg_kp_ok ? 1 : 0);
+		tfg_kp_ok ? 1 : 0, a17_curr_kp_ok ? 1 : 0);
 	return 0;
 }
 
@@ -4258,6 +4391,10 @@ static void __exit cvchg_exit(void)
 	WRITE_ONCE(svooc_warm_hook, 0);
 	WRITE_ONCE(svooc_ibus_ma, 0);
 	WRITE_ONCE(svooc_init_cap_ma, 0);
+	if (a17_curr_kp_ok) {
+		unregister_kprobe(&a17_curr_kp);
+		a17_curr_kp_ok = false;
+	}
 
 	/* 先反注册全部 kprobe，确保没有在途回调会在 restore 之后把改写值再写回去 */
 	if (tfg_kp_ok) {

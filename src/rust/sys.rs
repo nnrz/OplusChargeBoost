@@ -13,6 +13,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::device::{PlatformCaps, ProtoDisableMode};
+use crate::vot::{self, VoterSelection};
 
 pub const MODULE_VERSION: &str = "v2.4.3";
 /// Monotonic kernel module ABI version; must match `CVCHG_KO_ABI` in `src/cvchg.c`.
@@ -126,6 +127,7 @@ pub struct SysEnv {
     pub conf_path: PathBuf,
     pub log_dir: PathBuf,
     pub vot_dir: PathBuf,
+    pub voter: VoterSelection,
     pub batt_dir: PathBuf,
     pub adp_file: PathBuf,
     pub cpa_file: PathBuf,
@@ -203,7 +205,18 @@ impl SysEnv {
             .map(PathBuf::from)
             .unwrap_or_else(|| mod_dir.join("logs"));
 
-        let vot_dir = env_path("VOT", "/proc/oplus-votable");
+        let explicit_vot = std::env::var("VOT")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from);
+        let vot_dir = explicit_vot
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(vot::PROC_VOTABLE));
+        let voter = vot::discover(
+            explicit_vot.as_deref(),
+            Path::new(vot::PROC_VOTABLE),
+            Path::new(vot::MOUNTINFO),
+        );
         let (batt_dir, batt_dir_ov) = env_path_candidates_tracked("BATTDIR", BATT_DIR_CANDIDATES);
         let (adp_file, adp_file_ov) = env_path_candidates_tracked("ADP", ADP_FILE_CANDIDATES);
         let (cpa_file, cpa_file_ov) = env_path_candidates_tracked("CPA", CPA_FILE_CANDIDATES);
@@ -237,11 +250,12 @@ impl SysEnv {
             dt_root: dt_root_ov,
         };
 
-        Self {
+        let mut env = Self {
             mod_dir,
             conf_path,
             log_dir,
             vot_dir,
+            voter,
             batt_dir,
             adp_file,
             cpa_file,
@@ -259,7 +273,9 @@ impl SysEnv {
             osrelease_file,
             dry_run,
             env_overrides,
-        }
+        };
+        crate::device::select_voter(&mut env);
+        env
     }
 
     /// Re-scan candidate sysfs/devicetree paths for fields that were NOT explicitly overridden
@@ -274,6 +290,28 @@ impl SysEnv {
             PLC_FILE_CANDIDATES,
             DT_ROOT_CANDIDATES,
         );
+    }
+
+    /// Auto mode re-discovers procfs/debugfs after a late driver or mount.
+    /// Explicit `VOT=` is strict and never re-selected or allowed to fall back.
+    pub fn refresh_voter_selection(&mut self) {
+        self.refresh_voter_selection_from(
+            Path::new(vot::PROC_VOTABLE),
+            Path::new(vot::MOUNTINFO),
+        );
+    }
+
+    /// Injectable discovery paths for deterministic reprobe tests.
+    pub fn refresh_voter_selection_from(&mut self, proc_candidate: &Path, mountinfo_path: &Path) {
+        if self.voter.explicit {
+            return;
+        }
+        self.voter = vot::discover(
+            None,
+            proc_candidate,
+            mountinfo_path,
+        );
+        crate::device::select_voter(self);
     }
 
     pub fn reprobe_candidates_from<P: AsRef<Path>>(
@@ -324,6 +362,7 @@ impl SysEnv {
                 self.dt_root = p;
             }
         }
+        self.refresh_voter_selection();
     }
 
     fn detect_mod_dir() -> Option<PathBuf> {
@@ -1017,18 +1056,55 @@ pub fn vset(env: &SysEnv, path: &Path, val: &str) -> bool {
     read_trimmed(path).as_deref() == Some(val)
 }
 
+/// Gated voter-node writer. Only `force_val` / `force_active` under a complete
+/// node below the currently selected writable root are accepted. In particular a
+/// missing selection, `VOT=` mismatch, read-only mount or partial node never
+/// results in a chmod/write attempt.
+pub fn vset_votable(env: &SysEnv, path: &Path, val: &str) -> bool {
+    let Some(root) = env.voter.ready_root(&env.vot_dir) else {
+        return false;
+    };
+    let Ok(rel) = path.strip_prefix(root) else {
+        return false;
+    };
+    let comps: Vec<_> = rel.components().collect();
+    if comps.len() != 2 {
+        return false;
+    }
+    let (std::path::Component::Normal(node), std::path::Component::Normal(file)) =
+        (&comps[0], &comps[1]) else {
+        return false;
+    };
+    if *file != "force_val" && *file != "force_active" {
+        return false;
+    }
+    let Some(node) = node.to_str() else {
+        return false;
+    };
+    if !vot::control_node_ready(root, node) {
+        return false;
+    }
+    if env.dry_run {
+        return true;
+    }
+    vset(env, path, val)
+}
+
 /// Idempotent disable/force_buck votable writer (caller MUST already hold conf_lock_dir).
 /// Skips kernel write if current (force_active, force_val) already matches desired state
 /// to prevent oplus votable callback storms (v1.24.5 fix).
 pub fn set_disable_node_unlocked(env: &SysEnv, node: &str, val: u8) -> bool {
+    let Some(root) = env.voter.ready_root(&env.vot_dir) else {
+        return false;
+    };
+    if !vot::control_node_ready(root, node) {
+        return false;
+    }
     if env.dry_run {
         return true;
     }
-    let fa_path = env.vot_dir.join(node).join("force_active");
-    let fv_path = env.vot_dir.join(node).join("force_val");
-    if !fa_path.exists() || !fv_path.exists() {
-        return false;
-    }
+    let fa_path = root.join(node).join("force_active");
+    let fv_path = root.join(node).join("force_val");
     let expect_act = if val == 1 { "1" } else { "0" };
     let val_str = if val == 1 { "1" } else { "0" };
 
@@ -1068,12 +1144,18 @@ pub fn set_disable_node(env: &SysEnv, node: &str, val: u8) -> bool {
 }
 
 pub fn sync_plc_force_buck_unlocked(env: &SysEnv, enable: bool) -> bool {
-    if env.dry_run {
+    let Some(root) = env.voter.ready_root(&env.vot_dir) else {
+        return false;
+    };
+    // PLC force-buck is optional: a wholly absent node is a supported skip.
+    // A present but incomplete node falls through to fail closed below.
+    if !env.vot_dir.join("PLC_FORCE_BUCK").is_dir() {
         return true;
     }
-    let fa = env.vot_dir.join("PLC_FORCE_BUCK/force_active");
-    let fv = env.vot_dir.join("PLC_FORCE_BUCK/force_val");
-    if !fa.exists() || !fv.exists() {
+    if !vot::control_node_ready(root, "PLC_FORCE_BUCK") {
+        return false;
+    }
+    if env.dry_run {
         return true;
     }
     set_disable_node_unlocked(env, "PLC_FORCE_BUCK", if enable { 1 } else { 0 })
@@ -1113,13 +1195,16 @@ pub fn mmi_restore(env: &SysEnv) -> bool {
 }
 
 fn clear_votable_nodes_unlocked(env: &SysEnv, nodes: &[&str], keep_chg_disable: bool) {
+    let Some(root) = env.voter.ready_root(&env.vot_dir) else {
+        return;
+    };
     for &v in nodes {
         if keep_chg_disable && v == "CHG_DISABLE" {
             continue;
         }
-        let fa_path = env.vot_dir.join(v).join("force_active");
-        let fv_path = env.vot_dir.join(v).join("force_val");
-        if fa_path.exists() || fv_path.exists() {
+        if vot::control_node_ready(root, v) {
+            let fa_path = root.join(v).join("force_active");
+            let fv_path = root.join(v).join("force_val");
             let cur_a = read_trimmed(&fa_path).unwrap_or_default();
             let cur_v = read_trimmed(&fv_path).unwrap_or_default();
             if cur_a == "0" && cur_v == "0" {
@@ -1187,6 +1272,12 @@ pub fn sync_protocol_disables_with_caps_unlocked(
         ("PPS_DISABLE", pps),
     ] {
         if caps.disable_mode_for(node) == ProtoDisableMode::StockOnlySkip {
+            // A completely absent optional disable node is a supported stock-only
+            // degradation. A present but incomplete node is not safe to skip silently:
+            // report the failed sync so a previously tracked disable is retried.
+            if env.vot_dir.join(node).exists() {
+                ok = false;
+            }
             continue;
         }
         let dis = if en == 0 { 1 } else { 0 };

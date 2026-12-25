@@ -9,21 +9,35 @@
 
 use std::path::Path;
 
+#[cfg(target_os = "linux")]
 use crate::sys::read_trimmed;
 
+#[cfg(target_os = "linux")]
 const AF_NETLINK: i32 = 16;
+#[cfg(target_os = "linux")]
 const SOCK_DGRAM: i32 = 2;
+#[cfg(target_os = "linux")]
 const SOCK_CLOEXEC: i32 = 0x80000;
+#[cfg(target_os = "linux")]
 const NETLINK_KOBJECT_UEVENT: i32 = 15;
+#[cfg(target_os = "linux")]
 const NL_GROUP_KERNEL: u32 = 1;
+#[cfg(target_os = "linux")]
 const SOL_SOCKET: i32 = 1;
+#[cfg(target_os = "linux")]
 const SO_RCVBUF: i32 = 8;
+#[cfg(target_os = "linux")]
 const SO_RCVBUFFORCE: i32 = 33;
+#[cfg(target_os = "linux")]
 const CW_RCVBUF_SZ: i32 = 256 * 1024;
+#[cfg(target_os = "linux")]
 const CW_MAX_ERRS: usize = 64;
+#[cfg(target_os = "linux")]
 const EINTR: i32 = 4;
+#[cfg(target_os = "linux")]
 const ENOBUFS: i32 = 105;
 
+#[cfg(target_os = "linux")]
 #[repr(C)]
 struct SockAddrNl {
     nl_family: u16,
@@ -60,6 +74,7 @@ fn last_errno() -> i32 {
 }
 
 /// Returns Some(true) for "1", Some(false) for "0", None if unreadable or invalid.
+#[cfg(target_os = "linux")]
 pub fn read_online_state(path: &Path) -> Option<bool> {
     let raw = read_trimmed(path)?;
     match raw.as_str() {
@@ -70,6 +85,7 @@ pub fn read_online_state(path: &Path) -> Option<bool> {
 }
 
 /// Check if a NUL-separated uevent datagram belongs to SUBSYSTEM=power_supply.
+#[cfg(any(target_os = "linux", test))]
 pub fn uevent_is_power_supply(buf: &[u8]) -> bool {
     const KEY: &[u8] = b"SUBSYSTEM=power_supply";
     buf.split(|&b| b == 0).any(|part| part == KEY)

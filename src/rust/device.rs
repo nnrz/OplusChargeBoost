@@ -16,6 +16,7 @@ use crate::sys::{
     UFCS_CAP_MAX_LIMIT, VOT_NODES,
 };
 use crate::units::{BusMa, CellMv, CellSeries, Temp01C};
+use crate::vot;
 
 /// Unified safe temperature ceiling across all devices & protocols (UFCS / PPS / AP-SVOOC / ADSP-SVOOC):
 /// `495` = 49.5°C — stays below 50.0°C stock `OVER_HIGH` (MT6993 & SVOOC `vooc_high_temp`) and keeps
@@ -115,7 +116,17 @@ pub struct PlatformCaps {
 impl PlatformCaps {
     /// Fast votable-only capability probe (avoids `/sys/class/thermal` scans on hot HAL paths).
     pub fn probe_votables(env: &SysEnv) -> Self {
-        let vot_exists = |name: &str| env.vot_dir.join(name).is_dir();
+        Self::probe_votables_at(&env.vot_dir)
+    }
+
+    /// Read-only capability probe for one candidate root.
+    /// A node counts only when `status`, `force_val` and `force_active` all exist.
+    pub fn probe_votables_at(vot_dir: &Path) -> Self {
+        let vot_exists = |name: &str| vot::control_node_ready(vot_dir, name);
+        // `*_DISABLE` degradation is keyed on a genuinely missing node directory.
+        // A present-but-incomplete node must surface write failures (fail closed),
+        // not pretend to be a stock-only device and silently skip the transition.
+        let disable_present = |name: &str| vot_dir.join(name).is_dir();
         Self {
             has_ufcs_curr: vot_exists("UFCS_CURR"),
             has_pps_curr: vot_exists("PPS_CURR"),
@@ -123,9 +134,9 @@ impl PlatformCaps {
             has_ap_voocphy: false,
             ap_voocphy_known_adsp: false,
             has_ufcs_pr: false,
-            has_ufcs_disable: vot_exists("UFCS_DISABLE"),
-            has_vooc_disable: vot_exists("VOOC_DISABLE"),
-            has_pps_disable: vot_exists("PPS_DISABLE"),
+            has_ufcs_disable: disable_present("UFCS_DISABLE"),
+            has_vooc_disable: disable_present("VOOC_DISABLE"),
+            has_pps_disable: disable_present("PPS_DISABLE"),
             has_fv_max: vot_exists("FV_MAX"),
             has_cool_down: vot_exists("COOL_DOWN"),
             has_gauge_update: vot_exists("GAUGE_UPDATE"),
@@ -136,7 +147,11 @@ impl PlatformCaps {
     }
 
     pub fn probe(env: &SysEnv) -> Self {
-        let mut caps = Self::probe_votables(env);
+        Self::probe_at(env, &env.vot_dir)
+    }
+
+    pub fn probe_at(env: &SysEnv, vot_dir: &Path) -> Self {
+        let mut caps = Self::probe_votables_at(vot_dir);
         caps.has_shell_back_tz = find_shell_back_tz(env).is_some();
         let (is_ap, is_adsp) = detect_voocphy_mode(env);
         caps.has_ap_voocphy = is_ap;
@@ -147,7 +162,9 @@ impl PlatformCaps {
 
     /// Core Oplus votables required to safely run (fail-closed: CHG_DISABLE is required for FAILSAFE latch).
     pub const fn is_supported(&self) -> bool {
-        (self.has_ufcs_curr || self.has_pps_curr || self.has_ap_voocphy)
+        // AP VOOCPHY is a DT hint, not a writable protocol backend: SVOOC still
+        // needs the `VOOC_CURR` votable pair to actually regulate current.
+        (self.has_ufcs_curr || self.has_pps_curr || (self.has_ap_voocphy && self.has_vooc_curr))
             && self.has_fv_max
             && self.has_cool_down
             && self.has_chg_disable
@@ -157,7 +174,7 @@ impl PlatformCaps {
         match chgtype {
             15 => self.has_ufcs_curr,
             8 => self.has_pps_curr,
-            14 => self.has_ap_voocphy,
+            14 => self.has_ap_voocphy && self.has_vooc_curr,
             _ => false,
         }
     }
@@ -183,22 +200,223 @@ impl PlatformCaps {
         }
     }
 
-    pub fn check_support(&self, vot_dir: &Path) -> Result<(), String> {
-        if !vot_dir.is_dir() {
-            return Err(format!("oplus votable dir missing: {}", vot_dir.display()));
+    /// Fail-closed check shared by installer, service startup and recon-tested gate.
+    pub fn check_support(&self, env: &SysEnv) -> Result<(), String> {
+        let Some(root) = env.voter.ready_root(&env.vot_dir) else {
+            return Err(voter_failure_reason(env, self));
+        };
+        let mut missing = Vec::new();
+        for node in ["FV_MAX", "COOL_DOWN", "CHG_DISABLE"] {
+            if !vot::control_node_ready(root, node) {
+                missing.extend(vot::missing_node_files(root, node).into_iter().map(|f| format!("{}/{}", node, f)));
+            }
         }
-        if !self.is_supported() {
+        if !self.is_supported() || !missing.is_empty() {
             return Err(format!(
-                "incomplete oplus votables under {} (proto={} fv={} cool={} chg_dis={})",
-                vot_dir.display(),
-                self.has_ufcs_curr || self.has_pps_curr || self.has_ap_voocphy,
+                "incomplete oplus votables under {} (proto={} fv={} cool={} chg_dis={} missing={})",
+                root.display(),
+                self.has_ufcs_curr
+                    || self.has_pps_curr
+                    || (self.has_ap_voocphy && self.has_vooc_curr),
                 self.has_fv_max,
                 self.has_cool_down,
-                self.has_chg_disable
+                self.has_chg_disable,
+                if missing.is_empty() { "none".to_string() } else { missing.join(",") }
             ));
         }
         Ok(())
     }
+}
+
+/// Pick the first structurally ready backend that also passes all capability gates.
+/// Auto mode re-runs this after reprobe; explicit mode never changes its candidate.
+pub fn select_voter(env: &mut SysEnv) {
+    let candidates = env.voter.candidates.clone();
+    let mut selected = None;
+    for candidate in &candidates {
+        if !candidate.is_ready() {
+            continue;
+        }
+        if PlatformCaps::probe_at(env, &candidate.path).is_supported() {
+            selected = Some(crate::vot::VoterRoot {
+                path: candidate.path.clone(),
+                backend: candidate.backend,
+            });
+            break;
+        }
+    }
+    env.voter.selected = selected.clone();
+    if let Some(root) = selected {
+        env.vot_dir = root.path;
+    } else if !env.voter.explicit {
+        // Keep the diagnostic path deterministic: procfs first, then mountinfo order.
+        env.vot_dir = env.voter.candidates.first().map_or_else(
+            || PathBuf::from(vot::PROC_VOTABLE),
+            |candidate| candidate.path.clone(),
+        );
+    }
+}
+
+/// Read-only explanation containing all discovered candidates and missing files.
+pub fn voter_failure_reason(env: &SysEnv, caps: &PlatformCaps) -> String {
+    let selection = &env.voter;
+    if let Some(root) = &selection.selected {
+        if selection.ready_root(&env.vot_dir).is_none() {
+            let candidate = selection.candidates.iter().find(|c| c.path == root.path);
+            let detail = candidate.map_or("candidate-missing", |c| {
+                match c.state {
+                    crate::vot::CandidateState::Ready => "selected path no longer matches/accessible",
+                    other => other.as_str(),
+                }
+            });
+            return format!(
+                "selected voter backend unusable: {} (backend={} state={} mode={})",
+                root.path.display(),
+                root.backend.as_str(),
+                detail,
+                selection.mode_str()
+            );
+        }
+        return format!(
+            "incomplete oplus votables under {} (proto={} fv={} cool={} chg_dis={})",
+            root.path.display(),
+            caps.has_ufcs_curr
+                || caps.has_pps_curr
+                || (caps.has_ap_voocphy && caps.has_vooc_curr),
+            caps.has_fv_max,
+            caps.has_cool_down,
+            caps.has_chg_disable
+        );
+    }
+    let mut details = Vec::new();
+    for candidate in &selection.candidates {
+        if candidate.is_ready() {
+            let local = PlatformCaps::probe_votables_at(&candidate.path);
+            let mut missing = Vec::new();
+            for node in ["UFCS_CURR", "PPS_CURR", "VOOC_CURR", "FV_MAX", "COOL_DOWN", "CHG_DISABLE"] {
+                if !vot::control_node_ready(&candidate.path, node) {
+                    missing.push(node);
+                }
+            }
+            details.push(format!(
+                "{}: incomplete (proto={} missing={})",
+                candidate.path.display(),
+                local.has_ufcs_curr
+                    || local.has_pps_curr
+                    || (caps.has_ap_voocphy && local.has_vooc_curr),
+                missing.join(",")
+            ));
+        } else {
+            details.push(format!(
+                "{}: {} (backend={} mount_known={} read_only={})",
+                candidate.path.display(),
+                candidate.state.as_str(),
+                candidate.backend.as_str(),
+                candidate.mount_known,
+                candidate.mount_read_only
+            ));
+        }
+    }
+    if details.is_empty() {
+        details.push("no candidates discovered".to_string());
+    }
+    let mounts = if selection.debugfs_mounts.is_empty() {
+        "none".to_string()
+    } else {
+        selection.debugfs_mounts.iter().map(|m| format!("{} (ro={})", m.path.display(), m.read_only)).collect::<Vec<_>>().join(", ")
+    };
+    format!(
+        "oplus votable backend unavailable (mode={} selected=none debugfs_mounts={} mountinfo={}): {})",
+        selection.mode_str(),
+        mounts,
+        selection.mountinfo_error.as_deref().unwrap_or("ok"),
+        details.join("; ")
+    )
+}
+
+/// Sanitized, stat-only voter discovery report for `recon`/`check-platform`.
+/// It never reads `status` contents or performs any write probe.
+pub fn voter_discovery_report(env: &SysEnv) -> String {
+    let selection = &env.voter;
+    let caps = PlatformCaps::probe(env);
+    let direct_candidate = a17_direct_candidate(env);
+    let voter_failure = check_platform_support(env).err();
+    let support = match voter_failure.as_deref() {
+        None => "ok".to_string(),
+        Some(_) if direct_candidate.is_some() => format!(
+            "unsupported ({}) [voter route unavailable; a17-svooc-cap-only direct route available]",
+            voter_failure.as_deref().unwrap_or("unknown voter gate failure")
+        ),
+        Some(reason) => format!("unsupported ({})", reason),
+    };
+    let mut out = String::new();
+    out.push_str(&format!("mode={}\n", selection.mode_str()));
+    out.push_str(&format!("selected={}\n", selection.selected_str()));
+    out.push_str(&format!(
+        "dt_caps=proto_ufcs:{} proto_pps:{} proto_svooc:{} proto_ap_voocphy:{} fv_max:{} cool_down:{} chg_disable:{} voocphy_support:{:?}\n",
+        caps.has_ufcs_curr,
+        caps.has_pps_curr,
+        caps.supports_proto(14),
+        caps.has_ap_voocphy,
+        caps.has_fv_max,
+        caps.has_cool_down,
+        caps.has_chg_disable,
+        probe_voocphy_support_from_dt(env)
+    ));
+    out.push_str(&format!(
+        "support={}\n",
+        support.replace('\n', " ")
+    ));
+    out.push_str(&format!(
+        "a17_direct_candidate={}\n",
+        direct_candidate
+            .as_ref()
+            .map_or_else(|| "none".to_string(), |p| p.display().to_string())
+    ));
+    if let Some((ok, seen, capped)) = a17_direct_stat(env) {
+        out.push_str(&format!(
+            "a17_direct_stat=ok:{} seen:{} capped:{}\n",
+            u8::from(ok),
+            seen,
+            capped
+        ));
+    }
+    out.push_str(&format!(
+        "mountinfo_error={}\n",
+        selection.mountinfo_error.as_deref().unwrap_or("none")
+    ));
+    for mount in &selection.debugfs_mounts {
+        out.push_str(&format!(
+            "debugfs_mount={} read_only={}\n",
+            mount.path.display(),
+            mount.read_only
+        ));
+    }
+    for candidate in &selection.candidates {
+        out.push_str(&format!(
+            "voter_candidate={} backend={} state={} mount_known={} mount_read_only={}\n",
+            candidate.path.display(),
+            candidate.backend.as_str(),
+            candidate.state.as_str(),
+            candidate.mount_known,
+            candidate.mount_read_only
+        ));
+        for node in ["UFCS_CURR", "PPS_CURR", "VOOC_CURR", "FV_MAX", "COOL_DOWN", "CHG_DISABLE"] {
+            let missing = vot::missing_node_files(&candidate.path, node);
+            let detail = if missing.is_empty() {
+                "status,force_val,force_active".to_string()
+            } else {
+                format!("missing[{}]", missing.join(","))
+            };
+            out.push_str(&format!(
+                "voter_node={}/{} state={}\n",
+                candidate.path.display(),
+                node,
+                detail
+            ));
+        }
+    }
+    out
 }
 
 /// Single source of truth for per-device voltage, current, topology & thermal policy.
@@ -1241,6 +1459,12 @@ pub fn select_ko_for_kernel(mod_dir: &Path, osrelease: &str) -> KoSelection {
         }
     }
 
+    // 5.15 只接受按 KMI 精确匹配的专用模块；绝不回退到通用 bin/cvchg.ko 或
+    // 其它 major.minor 的残留候选（OnePlus Open 实机 ABI 与 6.x 完全不同）。
+    if parse_kernel_major_minor(osrelease) == Some((5, 15)) {
+        return KoSelection::NoneAvailable { kmi };
+    }
+
     let legacy = mod_dir.join("bin/cvchg.ko");
     if legacy.is_file() {
         if let (Some(ko_vm), Some(kern_mm)) = (
@@ -1265,7 +1489,97 @@ pub fn select_ko_for_kernel(mod_dir: &Path, osrelease: &str) -> KoSelection {
 
 /// Fail-closed platform check: verify core Oplus votables exist before daemon takes over.
 pub fn check_platform_support(env: &SysEnv) -> Result<(), String> {
-    PlatformCaps::probe(env).check_support(&env.vot_dir)
+    PlatformCaps::probe(env).check_support(env)
+}
+
+/// Kernel key for the OnePlus Open / PHN110 Android17 5.15.197 direct cap hook.
+pub const A17_DIRECT_KMI: &str = "5.15-android13-8-4k";
+
+/// Validate the exported module metadata an exact-KMI A17 direct module must
+/// carry. The numeric release token may differ from the device's vendor suffix
+/// (GKI modules use modversions), but it must be a plain 5.15.x release and the
+/// kernel ABI attributes must match exactly. Arbitrary 5.15.0-* vendor strings
+/// and missing attributes are rejected before installation can open the route.
+fn a17_vermagic_compatible(vermagic: &str) -> bool {
+    let mut parts = vermagic.split_whitespace();
+    let Some(release) = parts.next() else {
+        return false;
+    };
+    let mut nums = release.split('.');
+    let (Some("5"), Some("15")) = (nums.next(), nums.next()) else {
+        return false;
+    };
+    let Some(patch) = nums.next() else {
+        return false;
+    };
+    if nums.next().is_some()
+        || patch.is_empty()
+        || !patch.bytes().all(|b| b.is_ascii_digit())
+    {
+        return false;
+    }
+    let attrs: Vec<&str> = parts.collect();
+    attrs == ["SMP", "preempt", "mod_unload", "modversions", "aarch64"]
+}
+
+/// Deployment route selected by the platform preflight.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PlatformRoute {
+    /// Legacy Oplus votable backend with the complete capability gate.
+    Voter,
+    /// Android17 SVOOC cap-only direct hook; no full feedback controller.
+    A17DirectSvoocCap { module: PathBuf },
+}
+
+/// Find the exact-KMI direct-hook module without loading it or writing hardware.
+pub fn a17_direct_candidate(env: &SysEnv) -> Option<PathBuf> {
+    let osrelease = read_trimmed(&env.osrelease_file)?;
+    if parse_kmi_key(&osrelease).as_deref() != Some(A17_DIRECT_KMI) {
+        return None;
+    }
+    let module = env
+        .mod_dir
+        .join("bin/ko")
+        .join(format!("{}.ko", A17_DIRECT_KMI));
+    if !module.is_file() {
+        return None;
+    }
+    let vermagic = read_ko_vermagic(&module)?;
+    if !a17_vermagic_compatible(&vermagic) {
+        return None;
+    }
+    Some(module)
+}
+
+/// Read the direct hook's `a17_stat`: `a17_curr_ok seen capped`.
+pub fn a17_direct_stat(env: &SysEnv) -> Option<(bool, i64, i64)> {
+    let raw = read_trimmed(&env.cvchg_param_dir.join("a17_stat"))?;
+    let mut parts = raw.split_whitespace();
+    let ok = parse_i64_strict(parts.next()?)?;
+    let seen = parse_i64_strict(parts.next()?)?;
+    let capped = parse_i64_strict(parts.next()?)?;
+    if seen < 0 || capped < 0 {
+        return None;
+    }
+    Some((ok != 0, seen, capped))
+}
+
+/// True only after the module reports its verified direct hook registered.
+pub fn a17_direct_hook_ready(env: &SysEnv) -> bool {
+    a17_direct_candidate(env).is_some()
+        && a17_direct_stat(env).is_some_and(|(ok, _, _)| ok)
+}
+
+/// Installer/service/config preflight: strict voter route first, then exact-KMI
+/// Android17 direct cap route. Full feedback control remains voter-only.
+pub fn platform_preflight(env: &SysEnv) -> Result<PlatformRoute, String> {
+    match check_platform_support(env) {
+        Ok(()) => Ok(PlatformRoute::Voter),
+        Err(voter_reason) => match a17_direct_candidate(env) {
+            Some(module) => Ok(PlatformRoute::A17DirectSvoocCap { module }),
+            None => Err(voter_reason),
+        },
+    }
 }
 
 // ============================================================================
@@ -1536,10 +1850,18 @@ pub fn run_recon(env: &SysEnv) -> String {
     out.push_str(&format!("kmi_key={}\n", dev.kmi_key));
     out.push_str(&format!("profile_match={}\n", dev.profile_label));
     out.push_str(&format!(
-        "platform_support={}\n\n",
+        "platform_support={}\n",
         match check_platform_support(env) {
             Ok(()) => "ok".to_string(),
             Err(e) => format!("unsupported ({})", e),
+        }
+    ));
+    out.push_str(&format!(
+        "platform_route={}\n\n",
+        match platform_preflight(env) {
+            Ok(PlatformRoute::Voter) => "voter",
+            Ok(PlatformRoute::A17DirectSvoocCap { .. }) => "a17-svooc-cap-only",
+            Err(_) => "unsupported",
         }
     ));
 
@@ -1625,6 +1947,10 @@ pub fn run_recon(env: &SysEnv) -> String {
     ));
     out.push_str(&format!("svooc_cap_max_ma={}\n\n", dev.svooc_cap_max().0));
 
+    out.push_str("[VOTER_DISCOVERY]\n");
+    out.push_str(&voter_discovery_report(env));
+    out.push('\n');
+
     out.push_str("[PATHS]\n");
     out.push_str(&format!("vot_dir={}\n", env.vot_dir.display()));
     out.push_str(&format!("batt_dir={}\n", env.batt_dir.display()));
@@ -1648,29 +1974,33 @@ pub fn run_recon(env: &SysEnv) -> String {
     out.push('\n');
 
     out.push_str("[VOTABLES]\n");
-    for &v in VOT_NODES
-        .iter()
-        .chain(["VOOC_CURR", "PLC_FORCE_BUCK", "WIRED_CHARGING_DISABLE"].iter())
-    {
-        let dir = env.vot_dir.join(v);
-        if dir.is_dir() {
-            let eff = read_full(&dir.join("status"))
-                .and_then(|s| {
-                    s.lines()
-                        .find_map(|l| l.split("effective=").nth(1).map(|x| x.trim().to_string()))
-                })
-                .unwrap_or_else(|| "NA".into());
-            out.push_str(&format!("{}=ok effective={}\n", v, eff));
-        } else {
-            out.push_str(&format!("{}=missing\n", v));
+    if env.voter.ready_root(&env.vot_dir).is_none() {
+        out.push_str("source=unavailable (no ready voter backend; status reads skipped)\n\n");
+    } else {
+        for &v in VOT_NODES
+            .iter()
+            .chain(["VOOC_CURR", "PLC_FORCE_BUCK", "WIRED_CHARGING_DISABLE"].iter())
+        {
+            let dir = env.vot_dir.join(v);
+            if dir.is_dir() {
+                let eff = read_full(&dir.join("status"))
+                    .and_then(|s| {
+                        s.lines()
+                            .find_map(|l| l.split("effective=").nth(1).map(|x| x.trim().to_string()))
+                    })
+                    .unwrap_or_else(|| "NA".into());
+                out.push_str(&format!("{}=ok effective={}\n", v, eff));
+            } else {
+                out.push_str(&format!("{}=missing\n", v));
+            }
         }
-    }
-    if let Some(st) = read_full(&env.vot_dir.join("UFCS_CURR/status")) {
-        for line in st.lines() {
-            if line.contains("ADAPTER_IMAX_VOTER") {
-                out.push_str(&format!("ufcs_adapter_imax_line={}\n", line.trim()));
-            } else if line.contains("BASE_MAX_VOTER") {
-                out.push_str(&format!("ufcs_base_max_line={}\n", line.trim()));
+        if let Some(st) = read_full(&env.vot_dir.join("UFCS_CURR/status")) {
+            for line in st.lines() {
+                if line.contains("ADAPTER_IMAX_VOTER") {
+                    out.push_str(&format!("ufcs_adapter_imax_line={}\n", line.trim()));
+                } else if line.contains("BASE_MAX_VOTER") {
+                    out.push_str(&format!("ufcs_base_max_line={}\n", line.trim()));
+                }
             }
         }
     }

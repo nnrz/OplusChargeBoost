@@ -16,7 +16,7 @@ on:
         required: false
         default: ""
       include_experimental:
-        description: "Also attempt experimental KMI builds (6.1-android14-11, 6.18-android17-5)"
+        description: "Also attempt experimental KMI builds (5.15-android13-8, 6.1-android14-11, 6.18-android17-5)"
         required: false
         default: true
         type: boolean
@@ -133,6 +133,25 @@ jobs:
             exit_off: "0x600"
             experimental: true
 
+          # Experimental — OnePlus Open / Find N3 (PHN110) Android17 5.15.197 (5.15 KMI).
+          # sm8550 common tree lacks the vendor oplus_cpu/storage Kconfig sources;
+          # stub only those two broken symlinks. Real A17 oplus_chg.ko fingerprint is
+          # gated inside cvchg.c (A17 SVOOC cap-only hook); this is not a voter backend.
+          - kmi: "5.15-android13-8-4k"
+            repo: "https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8550.git"
+            branch: "oneplus/sm8550_b_16.0.0_oneplus_open"
+            cfi_cfg: "CONFIG_CFI_CLANG"
+            cfi_norm: "false"
+            ext_modver: "false"
+            kunit: "n"
+            tm_size: "0x3c0"
+            init_off: "0x178"
+            exit_off: "0x378"
+            cfi_check: "-fsanitize=cfi"
+            llvm: "18"
+            kernel_stub: "true"
+            experimental: true
+
     steps:
       - name: Skip experimental matrix entries if disabled
         if: matrix.experimental && github.event_name == 'workflow_dispatch' && !inputs.include_experimental
@@ -150,7 +169,9 @@ jobs:
             bc bison flex libelf-dev libdw-dev libssl-dev zlib1g-dev pkg-config kmod cpio dwarves file
           sudo apt-get install -y --no-install-recommends python3-pyelftools \
             || python3 -m pip install --break-system-packages pyelftools
-          if sudo apt-get install -y --no-install-recommends clang-19 lld-19 llvm-19; then
+          if [ "${{ matrix.llvm }}" = "18" ] && sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18; then
+            echo "LLVM_BIN=/usr/lib/llvm-18/bin" >> "$GITHUB_ENV"
+          elif [ "${{ matrix.llvm }}" != "18" ] && sudo apt-get install -y --no-install-recommends clang-19 lld-19 llvm-19; then
             echo "LLVM_BIN=/usr/lib/llvm-19/bin" >> "$GITHUB_ENV"
           elif sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18; then
             echo "LLVM_BIN=/usr/lib/llvm-18/bin" >> "$GITHUB_ENV"
@@ -171,6 +192,17 @@ jobs:
           git -C "$KT" remote add origin "${{ matrix.repo }}"
           git -C "$KT" fetch --depth=1 origin "${{ matrix.branch }}"
           git -C "$KT" checkout -q FETCH_HEAD
+
+          if [ "${{ matrix.kernel_stub }}" = "true" ]; then
+            # 5.15 sm8550 common tree references vendor-only Kconfig dirs that are absent here.
+            for rel in kernel/oplus_cpu drivers/soc/oplus/storage; do
+              if [ -L "$KT/$rel" ] && [ ! -e "$KT/$rel" ]; then
+                rm -f "$KT/$rel"
+                mkdir -p "$KT/$rel"
+                : > "$KT/$rel/Kconfig"
+              fi
+            done
+          fi
 
           make -C "$KT" ARCH=arm64 LLVM=1 gki_defconfig
           "$KT/scripts/config" --file "$KT/.config" \
@@ -197,9 +229,13 @@ jobs:
             "^CONFIG_DEBUG_INFO_BTF=y$"
             "^CONFIG_DEBUG_INFO_BTF_MODULES=y$"
             "^CONFIG_MODVERSIONS=y$"
-            "^CONFIG_KUNIT=${{ matrix.kunit }}$"
             "^CONFIG_MODULE_SIG=y$"
           )
+          if [ "${{ matrix.kunit }}" = "n" ]; then
+            REQ_CFGS+=("^# CONFIG_KUNIT is not set$")
+          else
+            REQ_CFGS+=("^CONFIG_KUNIT=${{ matrix.kunit }}$")
+          fi
           if [ "${{ matrix.cfi_norm }}" = "true" ]; then
             REQ_CFGS+=("^CONFIG_CFI_ICALL_NORMALIZE_INTEGERS=y$")
           fi
@@ -236,7 +272,9 @@ jobs:
           echo "== Verify KCFI & SCS/branch-protection flags on cvchg.o =="
           grep -oE -- '(-fsanitize=[^ ]+|-fsanitize-cfi-icall-experimental-normalize-integers|-mbranch-protection=[^ ]+)' \
             build/_build_cvchg/.cvchg.o.cmd | sort -u
-          grep -q -- '-fsanitize=kcfi' build/_build_cvchg/.cvchg.o.cmd
+          CFI_FLAG="${{ matrix.cfi_check }}"
+          [ -n "$CFI_FLAG" ] || CFI_FLAG="-fsanitize=kcfi"
+          grep -q -- "$CFI_FLAG" build/_build_cvchg/.cvchg.o.cmd
           if [ "${{ matrix.cfi_norm }}" = "true" ]; then
             grep -q -- '-fsanitize-cfi-icall-experimental-normalize-integers' build/_build_cvchg/.cvchg.o.cmd
           fi
@@ -291,7 +329,7 @@ jobs:
 
           # Verify required production KMIs exist and report full production + experimental KMI matrix status
           PROD_KMIS=(6.6-android15-8-4k 6.12-android16-6-4k 6.12-android16-5-4k)
-          EXP_KMIS=(6.1-android14-11-4k 6.18-android17-5-4k)
+          EXP_KMIS=(5.15-android13-8-4k 6.1-android14-11-4k 6.18-android17-5-4k)
 
           REPORT_FILE="产物/KMI_MATRIX_REPORT.md"
           {

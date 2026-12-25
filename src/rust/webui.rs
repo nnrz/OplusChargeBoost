@@ -15,7 +15,7 @@ use crate::config::{conf_update_keys, conf_write_default, load_config_and_policy
 use crate::control::{
     effective_temp_bounds_with_svooc, parse_svooc_stat, parse_warm_stat, read_effective_temp_bounds,
 };
-use crate::device::{DevicePolicy, PlatformCaps};
+use crate::device::{platform_preflight, DevicePolicy, PlatformCaps};
 use crate::power::cap_for_proto;
 use crate::sys::{
     clear_all_forces, clear_control_forces, clear_kernel_hooks, cvchg_loaded, find_cmd,
@@ -210,6 +210,14 @@ fn err_out(code: &str, detail: Option<&str>) -> String {
     s
 }
 
+/// Hardware-mutating WebUI paths must pass the same runtime platform gate as
+/// installer and service startup, even when they clear nodes directly.
+fn ensure_platform_mut(env: &SysEnv) -> Result<(), (i32, String)> {
+    platform_preflight(env).map(|_| ()).map_err(|reason| {
+        (1, err_out("unsupported_platform", Some(&reason)))
+    })
+}
+
 pub fn cmd_status(env: &SysEnv) -> String {
     let mod_ver = read_module_version(env);
     let (cfg, policy) = load_config_and_policy(env);
@@ -241,6 +249,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
     let pdo_stat = read_trimmed(&env.cvchg_param_dir.join("pdo_stat")).unwrap_or_default();
     let svooc_stat = read_trimmed(&env.cvchg_param_dir.join("svooc_stat")).unwrap_or_default();
     let tfg_stat = read_trimmed(&env.cvchg_param_dir.join("tfg_stat")).unwrap_or_default();
+    let a17_stat = read_trimmed(&env.cvchg_param_dir.join("a17_stat")).unwrap_or_default();
 
     let mut puc_patched: u64 = 0;
     let mut puc_skipped: u64 = 0;
@@ -648,6 +657,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("PDO_STAT={}\n", pdo_stat));
     out.push_str(&format!("SVOOC_STAT={}\n", svooc_stat));
     out.push_str(&format!("TFG_STAT={}\n", tfg_stat));
+    out.push_str(&format!("A17_STAT={}\n", a17_stat));
     out.push_str(&format!("PUC_PATCHED={}\n", puc_patched));
     out.push_str(&format!("PUC_SKIPPED={}\n", puc_skipped));
     out.push_str(&format!("VBAT_MV={}\n", vbat_mv));
@@ -1738,16 +1748,34 @@ pub fn dispatch_webui(env: &SysEnv, args: &[String]) -> (i32, String) {
         "status" => (0, cmd_status(env)),
         "nodes" => (0, cmd_nodes(env)),
         "diag" => (0, cmd_diag(env)),
-        "set_conf" => cmd_set_conf(env, rest),
-        "reset_conf" => cmd_reset_conf(env),
-        "stop_and_clear" => (0, cmd_stop_and_clear(env)),
-        "clear_forces" => cmd_clear_forces(env),
-        "restart_service" => cmd_restart_service(env),
-        "set_hook" => cmd_set_hook(
-            env,
-            rest.first().map(|s| s.as_str()).unwrap_or(""),
-            rest.get(1).map(|s| s.as_str()).unwrap_or(""),
-        ),
+        "set_conf" => match ensure_platform_mut(env) {
+            Ok(()) => cmd_set_conf(env, rest),
+            Err(err) => err,
+        },
+        "reset_conf" => match ensure_platform_mut(env) {
+            Ok(()) => cmd_reset_conf(env),
+            Err(err) => err,
+        },
+        "stop_and_clear" => match ensure_platform_mut(env) {
+            Ok(()) => (0, cmd_stop_and_clear(env)),
+            Err(err) => err,
+        },
+        "clear_forces" => match ensure_platform_mut(env) {
+            Ok(()) => cmd_clear_forces(env),
+            Err(err) => err,
+        },
+        "restart_service" => match ensure_platform_mut(env) {
+            Ok(()) => cmd_restart_service(env),
+            Err(err) => err,
+        },
+        "set_hook" => match ensure_platform_mut(env) {
+            Ok(()) => cmd_set_hook(
+                env,
+                rest.first().map(|s| s.as_str()).unwrap_or(""),
+                rest.get(1).map(|s| s.as_str()).unwrap_or(""),
+            ),
+            Err(err) => err,
+        },
         "logs" => (0, cmd_logs(env, rest.first().map(|s| s.as_str()))),
         "csv_read" => cmd_csv_read(env, rest.first().map(|s| s.as_str()).unwrap_or("")),
         "csv_delete" => cmd_csv_delete(env, rest.first().map(|s| s.as_str()).unwrap_or("")),

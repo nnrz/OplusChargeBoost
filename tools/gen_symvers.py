@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Generate Kbuild Module.symvers from Android GKI abi.stg (6.1 / 6.6 / 6.12 / 6.18).
+"""Generate Kbuild Module.symvers from Android GKI ABI metadata.
 
 Supports:
-  - Direct path to abi.stg / abi_gki_aarch64.stg
-  - Kernel source tree directory (auto-detects gki/aarch64/abi.stg or android/abi_gki_aarch64.stg)
+  - Direct path to abi.stg / abi_gki_aarch64.stg (6.1 / 6.6 / 6.12 / 6.18)
+  - Direct path to libabigail abi_gki_aarch64.xml (Android 13 / GKI 5.15)
+  - Kernel source tree directory (auto-detects gki/aarch64/abi.stg,
+    android/abi_gki_aarch64.stg or android/abi_gki_aarch64.xml)
   - Optional --override <symvers_file> (e.g. 11-symbol CRC list extracted by `cvchg recon`)
 
 Usage:
-  python3 tools/gen_symvers.py <kernel_tree_or_abi.stg> <out/Module.symvers> [--override <extra.symvers>]
+  python3 tools/gen_symvers.py <kernel_tree_or_abi> <out/Module.symvers> [--override <extra.symvers>]
 """
 
 import argparse
 import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 REQUIRED_SYMS = (
@@ -24,24 +27,48 @@ REQUIRED_SYMS = (
     "register_kprobe",
     "unregister_kprobe",
     "__stack_chk_fail",
-    "alt_cb_patch_nops",
     "kstrtoint",
     "param_ops_bool",
     "param_ops_int",
 )
+# Only emitted by newer GKI CFI toolchains; the 5.15 XML has no such symbol.
+CFI_CALL_SYM = "alt_cb_patch_nops"
 
 
 def locate_stg(src: Path) -> Path:
     if src.is_file():
         return src
     if src.is_dir():
-        for rel in ("gki/aarch64/abi.stg", "android/abi_gki_aarch64.stg"):
+        for rel in (
+            "gki/aarch64/abi.stg",
+            "android/abi_gki_aarch64.stg",
+            "android/abi_gki_aarch64.xml",
+        ):
             cand = src / rel
             if cand.is_file():
                 return cand
     raise FileNotFoundError(
-        f"cannot locate GKI abi.stg under {src} (checked gki/aarch64/abi.stg & android/abi_gki_aarch64.stg)"
+        f"cannot locate GKI ABI metadata under {src} (checked gki/aarch64/abi.stg, "
+        f"android/abi_gki_aarch64.stg & android/abi_gki_aarch64.xml)"
     )
+
+
+def parse_abi_xml(xml_text: str) -> dict[str, int]:
+    """Extract {symbol_name: crc} from a GKI libabigail XML ABI dump."""
+    by_name: dict[str, int] = {}
+    root = ET.fromstring(xml_text)
+    for el in root.iter():
+        if el.tag.rsplit("}", 1)[-1] != "elf-symbol":
+            continue
+        name = el.get("name") or ""
+        crc = el.get("crc") or ""
+        defined = el.get("is-defined", "") in ("yes", "true")
+        if not (defined and name and crc):
+            continue
+        value = int(crc, 0)
+        if value != 0:
+            by_name[name] = value
+    return by_name
 
 
 def parse_abi_stg(stg_text: str) -> dict[str, int]:
@@ -101,8 +128,8 @@ def parse_override_symvers(path: Path) -> dict[str, int]:
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description="Generate Module.symvers from GKI abi.stg")
-    ap.add_argument("source", help="Path to kernel tree directory or abi.stg file")
+    ap = argparse.ArgumentParser(description="Generate Module.symvers from GKI ABI metadata")
+    ap.add_argument("source", help="Path to kernel tree directory, abi.stg or ABI XML file")
     ap.add_argument("output", help="Output Module.symvers path")
     ap.add_argument(
         "--override",
@@ -111,11 +138,15 @@ def main(argv: list[str]) -> int:
     )
     args = ap.parse_args(argv)
 
-    stg_path = locate_stg(Path(args.source))
-    by_name = parse_abi_stg(stg_path.read_text(encoding="utf-8"))
+    abi_path = locate_stg(Path(args.source))
+    is_xml = abi_path.suffix.lower() == ".xml"
+    if is_xml:
+        by_name = parse_abi_xml(abi_path.read_text(encoding="utf-8"))
+    else:
+        by_name = parse_abi_stg(abi_path.read_text(encoding="utf-8"))
     if len(by_name) < 1000:
         sys.stderr.write(
-            f"error: parsed too few symbols ({len(by_name)}) from {stg_path}\n"
+            f"error: parsed too few symbols ({len(by_name)}) from {abi_path}\n"
         )
         return 1
 
@@ -125,10 +156,13 @@ def main(argv: list[str]) -> int:
         by_name.update(ov)
         print(f"applied {len(ov)} override symbols from {ov_path}")
 
-    missing = [s for s in REQUIRED_SYMS if s not in by_name or by_name[s] == 0]
+    required = list(REQUIRED_SYMS)
+    if not is_xml:
+        required.append(CFI_CALL_SYM)
+    missing = [s for s in required if s not in by_name or by_name[s] == 0]
     if missing:
         sys.stderr.write(
-            f"error: missing required GKI symbols in {stg_path}: {missing}\n"
+            f"error: missing required GKI symbols in {abi_path}: {missing}\n"
         )
         return 1
 
@@ -139,8 +173,8 @@ def main(argv: list[str]) -> int:
         for name, crc in sorted(by_name.items())
     ]
     out_path.write_text("".join(lines), encoding="utf-8", newline="\n")
-    print(f"generated {out_path} ({len(by_name)} GKI symbols from {stg_path})")
-    for s in REQUIRED_SYMS:
+    print(f"generated {out_path} ({len(by_name)} GKI symbols from {abi_path})")
+    for s in required:
         print(f"  {by_name[s]:#010x}  {s}")
     return 0
 

@@ -4,10 +4,12 @@
 
 - **工作分支**：`feat/multi-device-refactor`
 - **基线提交**：`d96ea10`（基于 `feat/coui-webui`，位于 `v2.2.0` `2a2eb43` 之上 9 个提交）
-- **适用范围**：搭载 `oplus_chg_v2` + `/proc/oplus-votable` 的欧加系（一加 / OPPO / 真我）高通与联发科机型（Android 14–17 / Linux 6.1–6.18 / ColorOS 14–17）
+- **适用范围**：搭载 `oplus_chg_v2` 的欧加系（一加 / OPPO / 真我）高通与联发科机型（v2.3 基线：`/proc/oplus-votable`、Android 14–17 / Linux 6.1–6.18 / ColorOS 14–17；v2.4.3 起 voter 后端按运行时发现，现行边界见下方补充）
 - **数据依据**：
   - 离线固件全量审计：**54 款实测硬件模型**（高通 32 款 + 联发科天玑 9300–9600 22 款），对应 `src/rust/device.rs` 中 **59 个内置标定 SKU Profile**（含 5 个同硬件区域/衍生 SKU：`CPH2653`、`CPH2655`、`CPH2745`、`CPH2747`、`RMX6699`）；
   - 全仓源码审计：`src/cvchg.c`、`src/rust/*.rs`、`产物/cvchg/{customize.sh,cvchg.conf,webroot/*}`、`src/build.sh`、`.github/workflows/build.yml`、`abi/*.symvers`。
+
+> **v2.4.3 平台边界补充（现行）**：本文其余部分为 v2.2→v2.3 历史重构归档；现行实现新增 `src/rust/vot.rs`，仅以只读 `stat` + `/proc/self/mountinfo` 在 procfs `/proc/oplus-votable` 与已挂载可写 debugfs `<mount>/oplus-votable` 间发现可用 voter 根（完整候选优先 procfs；`VOT=` 显式路径严格匹配不回退）。门禁仍要求可控协议及 `FV_MAX` / `COOL_DOWN` / `CHG_DISABLE` 各自 `status` / `force_val` / `force_active` 三文件，所有写路径经选中根复核，且每次写入重新读取 `mountinfo`：只读、覆盖挂载未知/卸载 debugfs 或最深覆盖挂载不再是 debugfs 均 fail-closed；mountinfo 不可读、缺文件同样拒绝。`customize.sh` 通过 `bin/cvchg check-platform` 执行门禁，`recon` 增 `[VOTER_DISCOVERY]` 只读诊断。OnePlus Open / OPPO Find N3（`PHN110`）5.15.197 另增 Android17 直连路线：voter 严格检查失败后，若 osrelease KMI 精确为 `5.15-android13-8-4k` 且 `bin/ko/5.15-android13-8-4k.ko` 存在、vermagic 为纯 `5.15.<数字>` 发布号并带精确 ABI 属性 `SMP preempt mod_unload modversions aarch64`（弱 `5.15.0-*`、缺失或错误属性均拒绝），`check-platform` 返回 `route=a17-svooc-cap-only`，由 ko 的 `oplus_voocphy_set_fastchg_current` kprobe 只向下 cap SVOOC 电流上限（`svooc_ibus_ma`，需 `a17_stat ok=1`），没有恒压反馈闭环；直连服务在达到 `engage_max` 时写 `.ht_hold` 并清 0 交还原厂，回落至 `engage_resume` 才清除（与 voter 闭环共用滞回锁存）。A17 路由下诊断的 `support=unsupported` 会注明 `a17-svooc-cap-only direct route available`，避免误判为门禁失败。5.15 只接受该精确 KMI 模块，不回退 legacy/6.x 残留，其它 5.15 固件不加载旧钩子模块（仅在能通过用户态门禁时继续用户态模式）。实机尚未加载确认。
 
 ---
 

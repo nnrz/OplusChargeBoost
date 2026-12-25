@@ -257,10 +257,11 @@ fn solve_3x3(mut a: [[f64; 3]; 3], mut b: [f64; 3]) -> Option<[f64; 3]> {
             b.swap(col, pivot);
         }
         let diag = a[col][col];
+        let pivot_row = a[col];
         for row in (col + 1)..3 {
             let f = a[row][col] / diag;
-            for k in col..3 {
-                a[row][k] -= f * a[col][k];
+            for (ak, pk) in a[row][col..].iter_mut().zip(pivot_row[col..].iter()) {
+                *ak -= f * pk;
             }
             b[row] -= f * b[col];
         }

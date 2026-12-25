@@ -23,14 +23,14 @@ use std::thread;
 use std::time::Duration;
 
 use crate::config::load_config_and_policy;
-use crate::device::{PlatformCaps, ProtoDisableMode};
+use crate::device::{check_platform_support, PlatformCaps, ProtoDisableMode};
 use crate::sys::{
     classify_module_argv, clear_all_forces, clear_control_forces, clear_kernel_hooks_opts, cv_set,
     cvchg_loaded, epoch_secs, epoch_secs_f64, find_cmd, format_hms, ht_hold_clear, ht_hold_exists,
     ht_hold_set, is_valid_cell_vbat_mv, mmi_restore, now_ms, parse_kernel_bool, pid_alive,
     plc_bypass_status, read_battery_log, read_num_val, read_proc_argv, read_trimmed,
     set_disable_node, shell_temp_inject_active, shell_temp_inject_clear, shell_temp_inject_set,
-    sync_plc_force_buck, sync_protocol_disables, vset, write_atomic, BatteryLog, SysEnv,
+    sync_plc_force_buck, sync_protocol_disables, vset, vset_votable, write_atomic, BatteryLog, SysEnv,
 };
 use crate::units::BusMa;
 
@@ -298,12 +298,12 @@ fn log_line(msg: &str) {
 
 fn set_vot_pair(env: &SysEnv, node: &str, val: &str, active: &str) -> bool {
     let dir = env.vot_dir.join(node);
-    vset(env, &dir.join("force_val"), val) && vset(env, &dir.join("force_active"), active)
+    vset_votable(env, &dir.join("force_val"), val) && vset_votable(env, &dir.join("force_active"), active)
 }
 
 fn clear_vot_pair(env: &SysEnv, node: &str) -> bool {
     let dir = env.vot_dir.join(node);
-    vset(env, &dir.join("force_active"), "0") && vset(env, &dir.join("force_val"), "0")
+    vset_votable(env, &dir.join("force_active"), "0") && vset_votable(env, &dir.join("force_val"), "0")
 }
 
 fn vot_force_active_is_on(env: &SysEnv, node: &str) -> bool {
@@ -971,28 +971,32 @@ impl Controller {
 
     pub(crate) fn check_nodes(&mut self) -> bool {
         self.engine.caps = PlatformCaps::probe(&self.env);
-        if let Err(reason) = self.engine.caps.check_support(&self.env.vot_dir) {
+        if let Err(reason) = self.engine.caps.check_support(&self.env) {
             log_line(&format!("NODE_CHECK unsupported: {}", reason));
             return false;
         }
         let has_pair = |v: &str| {
-            let ok = self.env.vot_dir.join(v).join("force_active").exists()
-                && self.env.vot_dir.join(v).join("force_val").exists();
+            let ok = crate::vot::control_node_ready(&self.env.vot_dir, v);
             if !ok {
-                log_line(&format!("NODE_MISSING {}/force_{{active,val}}", v));
+                log_line(&format!(
+                    "NODE_MISSING {} missing=[{}]",
+                    v,
+                    crate::vot::missing_node_files(&self.env.vot_dir, v).join(",")
+                ));
             }
             ok
         };
         let core_ok = ["FV_MAX", "COOL_DOWN", "CHG_DISABLE"].iter().all(|v| has_pair(v));
         let (any_vot_proto, all_vot_proto_valid) = ["UFCS_CURR", "PPS_CURR"]
             .iter()
-            .filter(|v| self.env.vot_dir.join(v).is_dir())
+            .filter(|v| crate::vot::control_node_ready(&self.env.vot_dir, v))
             .fold((false, true), |(any, all), v| {
                 let p = has_pair(v);
                 (any || p, all && p)
             });
-        // Aligned with `PlatformCaps::is_supported()`: allow AP-VOOCPHY-only devices without UFCS/PPS votables.
-        core_ok && (any_vot_proto || self.engine.caps.has_ap_voocphy) && all_vot_proto_valid
+        // Aligned with `PlatformCaps::is_supported()`: AP VOOCPHY still needs a
+        // writable `VOOC_CURR` pair; a DT flag alone is not a controllable protocol.
+        core_ok && (any_vot_proto || self.engine.caps.supports_proto(14)) && all_vot_proto_valid
     }
 
     fn fetch_valid_batt(&self) -> Option<BatteryLog> {
@@ -1467,7 +1471,7 @@ impl Controller {
                 TickEvent::Log(m) => log_line(&m),
                 TickEvent::Csv(r) => self.write_csv_row(&r),
                 TickEvent::RearmGauge(rate) => {
-                    let _ = vset(&self.env, &self.env.vot_dir.join("GAUGE_UPDATE/force_active"), "0");
+                    let _ = vset_votable(&self.env, &self.env.vot_dir.join("GAUGE_UPDATE/force_active"), "0");
                     if !set_vot_pair(&self.env, "GAUGE_UPDATE", &rate.to_string(), "1") {
                         self.engine.mark_write_fail();
                     }
@@ -1580,6 +1584,15 @@ impl Drop for Controller {
 }
 
 pub fn run_controller(env: SysEnv) -> i32 {
+    // Direct `cvchg run` calls (and a service child after a late backend loss)
+    // must not reach thermal/voter writers without the same runtime gate.
+    if let Err(reason) = check_platform_support(&env) {
+        log_line(&format!(
+            "UNSUPPORTED_PLATFORM ({}); controller exiting without modifying charging nodes",
+            reason
+        ));
+        return 1;
+    }
     install_signal_handlers();
     let md = env.mod_dir.to_string_lossy().into_owned();
     let Some(_lock) = InstanceLock::acquire(env.cvchg_lock_dir(), &md) else {

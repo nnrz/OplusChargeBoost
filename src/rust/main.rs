@@ -11,13 +11,14 @@ mod power;
 mod service;
 mod sys;
 mod units;
+mod vot;
 mod webui;
 
 use std::process::ExitCode;
 
 use crate::config::{check_conf_file, conf_write_default_for_policy};
 use crate::control::run_controller;
-use crate::device::{check_platform_support, run_recon, DevicePolicy};
+use crate::device::{platform_preflight, run_recon, voter_discovery_report, DevicePolicy, PlatformRoute};
 use crate::netlink::wait_for_charger;
 use crate::service::{run_post_fs_data, run_service, run_service_daemon, run_uninstall};
 use crate::sys::{SysEnv, MODULE_VERSION};
@@ -35,7 +36,7 @@ fn usage_text() -> String {
            cvchg uninstall        Stop service, restore nodes/hooks, rmmod\n  \
            cvchg recon            Read-only hardware, topology, FV & GKI CRC reconnaissance\n  \
            cvchg bundle [csv]     Export sanitized diagnostic .zip bundle to EXPORT_DIR\n  \
-           cvchg check-platform   Verify Oplus oplus_chg_v2 votables (used by customize.sh)\n  \
+           cvchg check-platform   Verify Oplus voter or Android17 direct-cap backend (install gate)\n  \
            cvchg init-conf        Generate device-calibrated default cvchg.conf\n  \
            cvchg check-conf       Read-only safety check of cvchg.conf against active device policy\n  \
            cvchg webui <cmd> ...  WebUI backend CLI (status/nodes/diag/set_conf/...)\n  \
@@ -71,21 +72,42 @@ fn main() -> ExitCode {
             print!("{}", output);
             code
         }
-        "check-platform" => match check_platform_support(&env) {
-            Ok(()) => {
+        "check-platform" => match platform_preflight(&env) {
+            Ok(route) => {
                 let policy = DevicePolicy::resolve(&env, 0);
-                println!(
-                    "platform ok: model={} series={} profile={} ufcs_cap={}mA pps_cap={}mA",
-                    policy.model,
-                    policy.cell_series.as_str(),
-                    policy.profile_label,
-                    policy.ufcs_cap_max.0,
-                    policy.pps_cap_max.0
-                );
+                match route {
+                    PlatformRoute::Voter => {
+                        println!(
+                            "platform ok: model={} series={} profile={} ufcs_cap={}mA pps_cap={}mA route=voter mode={} backend={} voter={}",
+                            policy.model,
+                            policy.cell_series.as_str(),
+                            policy.profile_label,
+                            policy.ufcs_cap_max.0,
+                            policy.pps_cap_max.0,
+                            env.voter.mode_str(),
+                            env.voter.selected.as_ref().map_or("none", |root| root.backend.as_str()),
+                            env.vot_dir.display()
+                        );
+                        println!("platform gate ok: route=voter read-only=false; discovery is stat-only");
+                    }
+                    PlatformRoute::A17DirectSvoocCap { module } => {
+                        println!(
+                            "platform ok: model={} series={} profile={} route=a17-svooc-cap-only module={} mode={} backend=unavailable voter={}",
+                            policy.model,
+                            policy.cell_series.as_str(),
+                            policy.profile_label,
+                            module.display(),
+                            env.voter.mode_str(),
+                            env.vot_dir.display()
+                        );
+                        println!("platform gate ok: route=a17-svooc-cap-only; no feedback controller; service verifies a17_stat before control");
+                    }
+                }
                 0
             }
             Err(msg) => {
                 eprintln!("{}", msg);
+                eprintln!("voter_discovery:\n{}", voter_discovery_report(&env));
                 1
             }
         },

@@ -6,23 +6,25 @@ _model=$(getprop ro.product.model 2>/dev/null | tr -d '\r')
 _krel=$(cat /proc/sys/kernel/osrelease 2>/dev/null | tr -d '\r')
 ui_print "- 恒压充电模块 ${_ver} Rust 统一多机型版"
 [ -n "$_model" ] && ui_print "- 当前设备: ${_model} | 内核: ${_krel:-unknown}"
-ui_print "- 支持 UFCS、SVOOC、PPS 自适应功率恒压充电加速，闭环温控，旁路让渡，多 KMI 内核钩子与曲线记录"
+ui_print "- 支持 UFCS、SVOOC、PPS 自适应功率恒压充电加速，闭环温控，旁路让渡，多 KMI 内核钩子与曲线记录（5.15 直连仅 SVOOC 电流上限）"
 
 set_perm_recursive "$MODPATH/bin" 0 0 0755 0755
 
-# 非欧加 oplus_chg_v2 平台刷入期硬拦截（避免误刷至华为/小米/vivo 等不兼容机型）
-if [ -x "$MODPATH/bin/cvchg" ]; then
-    if ! _plat_msg=$(MODDIR="$MODPATH" "$MODPATH/bin/cvchg" check-platform 2>&1); then
-        ui_print "! 错误: 当前设备不支持恒压充电模块 (cvchg)"
-        ui_print "! 原因: ${_plat_msg:-未检测到 oplus_chg_v2 充电投票框架}"
-        ui_print "! 说明: 仅支持搭载 oplus_chg_v2 驱动的 OPPO / 一加 / 真我 (realme) 机型"
-        abort "! 已中止安装：不兼容的充电平台"
-    fi
-    [ -n "$_plat_msg" ] && ui_print "- 平台校验通过: ${_plat_msg}"
-elif [ ! -d /proc/oplus-votable ]; then
-    ui_print "! 错误: 未检测到 /proc/oplus-votable，仅支持 OPPO / 一加 / 真我 (oplus_chg_v2) 机型"
+# 运行期硬拦截：Oplus voter（procfs 或已挂载可写 debugfs）或 OnePlus Open 5.15 精确 KMI 的 A17 SVOOC 上限直连后端；无二进制无法执行校验，直接中止。
+if [ ! -x "$MODPATH/bin/cvchg" ]; then
+    ui_print "! 错误: 未找到可执行文件 $MODPATH/bin/cvchg，无法校验充电平台"
+    abort "! 已中止安装：缺少平台校验程序"
+fi
+if ! _plat_msg=$(MODDIR="$MODPATH" "$MODPATH/bin/cvchg" check-platform 2>&1); then
+    ui_print "! 错误: 当前设备不支持恒压充电模块 (cvchg)"
+    ui_print "! 原因与只读诊断（缺失的节点/文件形态可能仍需实机确认）:"
+    printf '%s\n' "$_plat_msg" | while IFS= read -r _line; do
+        [ -n "$_line" ] && ui_print "  ! ${_line}"
+    done
+    ui_print "! 说明: 需要可用的 Oplus oplus-votable 接口（procfs 或已挂载可写 debugfs）及可控协议与 FV_MAX/COOL_DOWN/CHG_DISABLE 三文件节点；或 OnePlus Open (PHN110) 5.15.197 精确 KMI 5.15-android13-8-4k 的 SVOOC 电流上限直连 ko（cap-only，无恒压反馈闭环）"
     abort "! 已中止安装：不兼容的充电平台"
 fi
+[ -n "$_plat_msg" ] && ui_print "- 平台校验通过: ${_plat_msg}"
 
 _kept_conf=0
 _modpath_norm=${MODPATH%/}

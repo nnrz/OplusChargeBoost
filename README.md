@@ -1,8 +1,8 @@
 # 欧加系（一加 / OPPO / 真我）多协议恒压充电控制模块 `cvchg`
 
-适用设备：支持搭载 `oplus_chg_v2` + `/proc/oplus-votable` 的欧加系高通（骁龙 8 Gen3-8 Elite Extreme Gen 6）与联发科（天玑 9300–9600）机型（ColorOS / OxygenOS / realme UI，KernelSU & Magisk）。当前版本 `v2.4.3`（`versionCode=153`）采用零硬编码机型表的运行时 DT + sysfs 全自动标定，配套云端 5 世代 KMI 自动编译内核负载模块。
+适用设备：搭载 `oplus_chg_v2`、且经运行时发现具备可写 `oplus-votable` 接口（procfs `/proc/oplus-votable`，或已挂载可写的 debugfs `<mount>/oplus-votable`）的欧加系高通（骁龙 8 Gen3-8 Elite Extreme Gen 6）与联发科（天玑 9300–9600）机型（ColorOS / OxygenOS / realme UI，KernelSU & Magisk）。当前版本 `v2.4.3`（`versionCode=153`）采用零硬编码机型表的运行时 DT + sysfs 全自动标定，配套云端 GKI KMI 自动编译内核辅助模块；已加入 OnePlus Open / OPPO Find N3（`PHN110`，内核 5.15.197）适配：voter 用户态闭环，或精确 KMI `5.15-android13-8-4k` 的 SVOOC 电流上限直连 cap-only 后端，实机仍待确认。
 
-模块不刷分区、不改 `dtbo`、不修改原厂 `oplus_chg_v2.ko` 镜像文件，因此支持**伪回锁**和**越狱模式临时ROOT**设备。模块通过 **用户态 `/proc/oplus-votable` 恒压、闭环温控控制器 和 运行期可逆内核辅助模块 `cvchg.ko`（`ko_abi=9`）**，实现了 **UFCS（`15`）、SVOOC（`14`，AP 机型 100 mA 步进去阶梯恒压 / 高通 ADSP 机型 锚定最高功率阶梯）与 PPS（`8`）多协议恒压充电加速**；**PD（`6`）与普通 5V DCP（`4`）默认旁路交还原厂**。停用、卸载、开启系统旁路充电（PLC）或触发 `>= 49.5°C` 突破温控上限时无残留交还原厂（电芯过压红线 `FAILSAFE` 锁存除外）。
+模块不刷分区、不改 `dtbo`、不修改原厂 `oplus_chg_v2.ko` 镜像文件，因此支持**伪回锁**和**越狱模式临时ROOT**设备。模块通过 **运行时发现的可写 `oplus-votable`（procfs 或 debugfs）恒压、闭环温控控制器和运行期可逆内核辅助模块 `cvchg.ko`（`ko_abi=9`）**，实现了 **UFCS（`15`）、SVOOC（`14`，AP 机型 100 mA 步进去阶梯恒压 / 高通 ADSP 机型 锚定最高功率阶梯）与 PPS（`8`）多协议恒压充电加速**；**PD（`6`）与普通 5V DCP（`4`）默认旁路交还原厂**。停用、卸载、开启系统旁路充电（PLC）或触发 `>= 49.5°C` 突破温控上限时无残留交还原厂（电芯过压红线 `FAILSAFE` 锁存除外）。OnePlus Open / PHN110 的 5.15.197 优先走可用的用户态 voter 闭环；若 `oplus-votable` 不存在，仅当 `bin/ko/5.15-android13-8-4k.ko` 与内核精确匹配时允许 Android17 SVOOC 电流上限直连后端（仅向下 cap，无恒压反馈闭环），实际路由以 `check-platform` 与实机 `recon` 为准。
 
 **Bug反馈**请通过模块诊断页**一键导出诊断包**，优先使用**GitHub Issues**反馈，要求**必须**附带**ZIP诊断包**，尽量用**清晰的语言**描述遇到的问题，次选在原帖评论区留言或私信联系。
 
@@ -25,7 +25,7 @@
 ├── src/                        源码（构建唯一输入）
 │   ├── cvchg.c                 内核辅助模块源码（full/ladder 0-2/warm/pdo + SVOOC AP/ADSP + 只读 T_FG + 运行期金丝雀，`ko_abi=9`）
 │   ├── cvchg.symvers           内核导出符号 CRC 表（modpost 强校验）
-│   ├── rust/                   Rust 统一主控源码（main/units/device/sys/config/power/netlink/bundle/service/webui/tests + control/{mod,engine,arbiter,proto,thresholds,thermal,pid,sim,replay}）
+│   ├── rust/                   Rust 统一主控源码（main/units/vot/device/sys/config/power/netlink/bundle/service/webui/tests + control/{mod,engine,arbiter,proto,thresholds,thermal,pid,sim,replay}）
 │   ├── legacy-shell/           v1.24.5 旧版 Shell + charger_wait.c 历史归档（只读留档，不参与打包）
 │   └── build.sh                唯一编译、测试与打包入口（支持单机与多 KMI）
 ├── 产物/
@@ -70,7 +70,7 @@
 
 ### 多机型侦察与云端编译
 
-- **新机型自助侦察（只读脱敏）**：在目标 Root 设备安装模块，打开诊断页-硬件侦察，无需下载 OTA 包即可一次性采集 `uname -r` / KMI 键、1S/2S 拓扑、原厂 `fv_mv`、votable 节点、本机 11 个 GKI 核心符号 CRC 与 `oplus_chg_v2.ko` 16 个 kprobe 符号存在性。
+- **新机型自助侦察（只读脱敏）**：在目标 Root 设备安装模块，打开诊断页-硬件侦察，无需下载 OTA 包即可一次性采集 `uname -r` / KMI 键、1S/2S 拓扑、原厂 `fv_mv`、voter 候选路径 / 后端 / mount 只读状态与缺失节点诊断（`[VOTER_DISCOVERY]`）、votable 状态、本机 11 个 GKI 核心符号 CRC 与 `oplus_chg_v2.ko` 16 个 kprobe 符号存在性。
 - **GitHub Actions 云端多 KMI 矩阵**：[.github/workflows/build.yml](.github/workflows/build.yml) 自动在云端浅克隆 `OnePlusOSS` / AOSP GKI 内核树并用 [tools/gen_symvers.py](tools/gen_symvers.py) 生成 `Module.symvers`，免去本地存储多套数 GB 大小的内核树，直接组装包含 `6.6-android15-8-4k`、`6.12-android16-6-4k`、`6.12-android16-5-4k`（及实验性 `6.1` / `6.18`）的通用刷机包。
 
 打包门禁强制检查：
@@ -129,6 +129,16 @@
 
 ---
 
+## OnePlus Open（PHN110）5.15 适配与平台门禁
+
+- **voter 后端自动发现（优先路由）**：安装期 [customize.sh](产物/cvchg/customize.sh) 统一调用 `bin/cvchg check-platform`，不再硬编码 `/proc/oplus-votable`。[src/rust/vot.rs](src/rust/vot.rs) 仅用只读 `stat` 与 `/proc/self/mountinfo` 解析 procfs `/proc/oplus-votable` 与已挂载 debugfs 的 `<mount>/oplus-votable` 候选；多个完整候选优先 procfs。`VOT=` 显式路径严格匹配、不回退；自动模式在服务重探测时刷新。mountinfo 不可读、无已知覆盖挂载、挂载只读或目录缺失时一律 fail-closed。
+- **voter 能力门禁不降级**：仍要求至少一种实际可控协议（`UFCS_CURR` / `PPS_CURR`，或 AP `VOOC_CURR` + `voocphy_support`）以及 `FV_MAX`、`COOL_DOWN`、`CHG_DISABLE`，每个控制节点须同时存在 `status`、`force_val`、`force_active` 三个普通文件。发现阶段不读取 `status`、不试写；所有写路径须经当前选中根与节点三文件复核。`check-platform` 失败与 `recon` 都会输出候选、debugfs 挂载只读标志及缺失文件诊断。
+- **Android17 5.15 直连 SVOOC 上限后端（cap-only）**：严格 voter 检查失败后，若 `osrelease` KMI 精确为 `5.15-android13-8-4k`、`bin/ko/5.15-android13-8-4k.ko` 存在且 `vermagic` 为纯 `5.15.<数字>` 发布号并带精确 ABI 属性 `SMP preempt mod_unload modversions aarch64`，`check-platform` 返回 `route=a17-svooc-cap-only`；任意 `5.15.0-*` 弱串、缺属性或错误 ABI 均拒绝。该 ko 的 kprobe 位于实机 `oplus_chg` 的 `oplus_voocphy_set_fastchg_current` 原厂取 min 之后，仅把 `w3` 向下 cap 到 `svooc_ibus_ma` 档位（0 关闭，300..12700mA，100mA 步进），不抬升电流、不写 chip 字段。服务仅在 `a17_stat` 报告 `ok=1` 时做 SVOOC 上限与高温交还：温度达到 `engage_max` 写入 `logs/.ht_hold` 并清 0 交还原厂，回落至 `engage_resume` 才清除 `.ht_hold`（与 voter 闭环共用滞回锁存），避免阈值附近反复加流；**没有**恒压/温控反馈闭环，不启用旧 voter 闭环路径，`a17_stat` 缺失或 `ok=0` 时立即写 0 并退出。
+- **5.15 内核选择安全**：5.15 只接受按 KMI 精确匹配的专用模块，绝不回退通用 `bin/cvchg.ko`、旧版或 6.x 残留 ko；无候选时记 `NoneAvailable`，不 insmod、不 rmmod 旧候选，仅在能通过用户态门禁时继续用户态模式。其它 5.15 固件（非该精确 KMI）同样不加载 5.15 专用模块。旧 `full/ladder/pdo/warm/SVOOC/T_FG` 等钩子面向 6.1–6.18，不适用于 Android17 实机。
+- **实机状态与诊断**：已在 OnePlus Open（Android17，5.15.197）只读确认 `oplus-votable` 不存在（voter 只在无线充电 WLS probe 时创建），旧 voter 用户态路线无法通过；5.15.197 `oplus_chg.ko` 的 A17 直连 ko 已离线编译并核对 13 个导入 CRC 全匹配，尚未实机加载。安装前保存 `check-platform` 的 `route=...` / `voter_discovery`；通过后 `recon` 查看 `platform_route=`、`a17_direct_candidate=`、`a17_direct_stat=` 与 `[VOTER_DISCOVERY]`（A17 路由下 `support=unsupported ... [voter route unavailable; a17-svooc-cap-only direct route available]` 表示 voter 不可用但直连可用，不是门禁失败）；重启后查 `cvchg.log` 的 `platform route: a17-svooc-cap-only` / `a17_stat ok=1`。未通过门禁明确中止，不降低 voter 安全要求。
+
+---
+
 ## 快速安装
 
 1. 直接使用 Release 或通过 `./src/build.sh --all --pack`（或 `--pack-only`）生成的 `产物/cvchg-<version>.zip`。
@@ -139,7 +149,7 @@
 
 ## 开发与维护备忘
 
-1. **`/proc/oplus-votable/*` 是投票上限，不是电流驱动**：写入 `force_val` 只是限制天花板，实际电流仍受原厂 CV、电池内阻与温控制约，不能把「目标电流 - 实测电流」直接当作控制误差。
+1. **当前选中的 `oplus-votable/*`（procfs 或 debugfs）是投票上限，不是电流驱动**：写入 `force_val` 只是限制天花板，实际电流仍受原厂 CV、电池内阻与温控制约，不能把「目标电流 - 实测电流」直接当作控制误差。
 2. **64 位整数与单调时间差**：Rust 主控统一使用 64 位整数与 `now_ms()`（读 `/proc/uptime`）`saturating_sub` 差值比较，彻底消除旧版 32 位 `mksh` 整数溢出和分词风险；本地时区由 `localtime_r` + Android `date +%z` 一次性缓存自适配。
 3. **1S / 2S 串联电池口径**：配置中的所有电压阈值均为**单芯 mV**（如一加 13 为 `4560 mV`），由 [src/rust/device.rs](src/rust/device.rs) 按已标定 Profile 或设备树 `oplus,batt_num` 自动识别 1S/2S（亦支持 `CELL_SERIES=1|2` 覆盖），实时整包功率与 CSV 积分均按 `CELL_SERIES × vbat × ibat` 计算；未收录机型首启按原厂 `fv_mv` 自动生成保守电压护栏。
 4. **内核 `bool` 参数回读为 `Y`/`N`**：`/sys/module/cvchg/parameters/full_hook` 等节点写入接受 `0`/`1`，但读回为 `Y`/`N`，状态比对前须归一化。
@@ -155,6 +165,6 @@ Copyright (C) 2025-2026 aapplle
 
 - **你可以**：自由运行、研究、修改与再分发本模块，包括商业用途。
 - **你必须**：分发本模块或其衍生作品时，继续以 GPL-2.0 授权，附带完整对应源码与许可证全文，并保留版权声明；不得附加比 GPL-2.0 更严格的额外限制。
-- **不提供担保**：依据 GPL-2.0 第 15、16 条，本模块按「原样」提供，不附带任何明示或默示担保。本模块会加载内核辅助模块 `cvchg.ko`、写入 `/proc/oplus-votable` 并接管充电控制，存在损坏电池、充电 IC 或导致设备变砖的风险，由此产生的后果由使用者自行承担。
+- **不提供担保**：依据 GPL-2.0 第 15、16 条，本模块按「原样」提供，不附带任何明示或默示担保。本模块可能加载内核辅助模块 `cvchg.ko`、写入当前选中的 `oplus-votable` 节点并接管充电控制，存在损坏电池、充电 IC 或导致设备变砖的风险，由此产生的后果由使用者自行承担。
 
 内核辅助模块 `src/cvchg.c` 声明 `MODULE_LICENSE("GPL")`，与 GPL-2.0 一致；源码文件均以 `SPDX-License-Identifier: GPL-2.0` 标注。

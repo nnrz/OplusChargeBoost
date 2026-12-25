@@ -13,19 +13,24 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use crate::config::{conf_write_default_for_policy, load_config_and_policy, Config};
 use crate::control::read_effective_temp_bounds;
-use crate::device::{select_ko_for_kernel, DevicePolicy, KoSelection, PlatformCaps};
+use crate::device::{
+    a17_direct_hook_ready, a17_direct_stat, platform_preflight, select_ko_for_kernel, DevicePolicy,
+    KoSelection, PlatformCaps, PlatformRoute,
+};
 use crate::netlink::wait_for_charger;
 use crate::sys::{
     chmod_mode, classify_module_argv, clear_all_forces, clear_control_forces, clear_kernel_hooks,
     cvchg_loaded, find_cmd, find_module_pids, format_ymd_hms, ht_hold_clear, ht_hold_exists,
     ht_hold_is_active, ht_hold_set, kill_module_procs, loaded_ko_abi, other_service_running,
     pid_alive, read_battery_log, read_proc_argv, read_trimmed, refresh_local_tz_offset,
-    send_signal, shell_temp_inject_clear, sync_plc_force_buck, sync_protocol_disables,
+    shell_temp_inject_clear, sync_plc_force_buck, sync_protocol_disables,
     write_atomic, SysEnv, EXPECTED_KO_ABI,
 };
 
 const KEEP_LOG: usize = 2;
 const LOG_MAX_BYTES: u64 = 524_288;
+#[cfg(target_os = "linux")]
+use crate::sys::send_signal;
 
 static SVC_STOP: AtomicBool = AtomicBool::new(false);
 
@@ -795,36 +800,17 @@ fn service_sync_lifecycle(env: &SysEnv, log_path: &Path, force_clear: bool) -> (
     let bt = batt.as_ref().map(|b| b.batt_temp);
     let active_ct = batt.as_ref().map(|b| b.charge_type).filter(|&ct| ct > 0);
     let tb = read_effective_temp_bounds(env, &cfg, &policy, active_ct);
-    if ht_hold_is_active(env, bt, tb.engage_max.0, tb.engage_resume.0) {
-        if let Some(t) = bt {
-            if t >= tb.engage_max.0 {
-                if !ht_hold_exists(env) {
-                    append_log(
-                        log_path,
-                        &format!(
-                            "HIGH_TEMP_HOLD_SERVICE temp={} >= {} -> stock",
-                            t, tb.engage_max.0
-                        ),
-                    );
-                }
-                ht_hold_set(env);
-            }
-        }
+    if latch_high_temp_hold(
+        env,
+        bt,
+        tb.engage_max.0,
+        tb.engage_resume.0,
+        log_path,
+    ) {
         service_clear_hooks(env);
         let _ = sync_plc_force_buck(env, false);
         clear_all_forces(env, false);
         return (false, cfg);
-    }
-    if ht_hold_exists(env) {
-        ht_hold_clear(env);
-        append_log(
-            log_path,
-            &format!(
-                "HIGH_TEMP_RESUME_SERVICE temp={} <= {}",
-                bt.map(|v| v.to_string()).unwrap_or_else(|| "NA".into()),
-                tb.engage_resume.0
-            ),
-        );
     }
     if force_clear {
         clear_control_forces(env, false);
@@ -904,6 +890,188 @@ fn detach_android_cgroups() -> Option<String> {
     } else {
         Some(moved.join(","))
     }
+}
+
+fn apply_ko_load_plan(env: &SysEnv, log_path: &Path, osrel: &str) {
+    let ko_guard = env.ko_guard_file();
+    match plan_ko_load(env, osrel, controller_running(env)) {
+        KoLoadPlan::AlreadyCurrent(abi) => {
+            let _ = fs::remove_file(&ko_guard);
+            clear_ko_last_err(env);
+            harden_ko_sysfs_dir(env);
+            append_log(log_path, &format!("cvchg.ko already loaded (abi={})", abi));
+        }
+        KoLoadPlan::KeepStale { loaded_abi, reason } => {
+            harden_ko_sysfs_dir(env);
+            append_log(
+                log_path,
+                &format!(
+                    "stale cvchg.ko kept (loaded_abi={:?} want={} reason={})",
+                    loaded_abi, EXPECTED_KO_ABI, reason
+                ),
+            );
+        }
+        KoLoadPlan::HotReplace {
+            loaded_abi,
+            selection,
+        } => {
+            service_clear_hooks(env);
+            if try_rmmod_cvchg(env, log_path) {
+                append_log(
+                    log_path,
+                    &format!(
+                        "stale cvchg.ko unloaded (loaded_abi={:?} -> want={}); hot-loading replacement",
+                        loaded_abi, EXPECTED_KO_ABI
+                    ),
+                );
+                insmod_selected_ko(env, log_path, osrel, selection);
+            } else {
+                harden_ko_sysfs_dir(env);
+                append_log(
+                    log_path,
+                    &format!(
+                        "stale cvchg.ko rmmod failed (loaded_abi={:?} want={}); keeping existing ko (full reboot recommended)",
+                        loaded_abi, EXPECTED_KO_ABI
+                    ),
+                );
+            }
+        }
+        KoLoadPlan::FreshLoad(selection) => {
+            insmod_selected_ko(env, log_path, osrel, selection);
+        }
+    }
+}
+
+/// Latch the high-temperature stock handover with hysteresis before a service
+/// loop decides whether to hold. Keeps the direct route consistent with the
+/// full feedback controller's lifecycle without changing control-engine rules.
+pub(crate) fn latch_high_temp_hold(
+    env: &SysEnv,
+    bt: Option<i64>,
+    engage_max: i64,
+    engage_resume: i64,
+    log_path: &Path,
+) -> bool {
+    let active = ht_hold_is_active(env, bt, engage_max, engage_resume);
+    if active {
+        if let Some(t) = bt {
+            if t >= engage_max {
+                if !ht_hold_exists(env) {
+                    append_log(
+                        log_path,
+                        &format!("HIGH_TEMP_HOLD_SERVICE temp={} >= {} -> stock", t, engage_max),
+                    );
+                }
+                ht_hold_set(env);
+            }
+        }
+    } else if ht_hold_exists(env) {
+        ht_hold_clear(env);
+        append_log(
+            log_path,
+            &format!(
+                "HIGH_TEMP_RESUME_SERVICE temp={} <= {}",
+                bt.map(|v| v.to_string()).unwrap_or_else(|| "NA".into()),
+                engage_resume
+            ),
+        );
+    }
+    active
+}
+
+/// Android17 direct route: cap-only SVOOC control, never the full voter feedback loop.
+fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -> i32 {
+    if !env.conf_path.is_file() {
+        let ok = conf_write_default_for_policy(env, dev, false);
+        append_log(
+            log_path,
+            &format!(
+                "generated initial cvchg.conf for direct route (model={} fv={:?} ok={})",
+                dev.model,
+                dev.factory_fv.map(|v| v.0),
+                ok
+            ),
+        );
+    }
+    let osrel = read_trimmed(&env.osrelease_file).unwrap_or_default();
+    apply_ko_load_plan(env, log_path, &osrel);
+    if !a17_direct_hook_ready(env) {
+        let _ = crate::sys::cv_set(env, "svooc_ibus_ma", "0");
+        append_log(
+            log_path,
+            "A17_DIRECT_HOOK_UNAVAILABLE; exiting without control (a17_stat missing/ok=0 or exact-KMI module missing)",
+        );
+        return 0;
+    }
+    append_log(
+        log_path,
+        "platform gate ok: route=a17-svooc-cap-only (direct SVOOC upper current cap, no full feedback controller); a17_stat ok=1",
+    );
+
+    let mut applied: Option<i64> = None;
+    let mut last_failed: Option<i64> = None;
+    loop {
+        if SVC_STOP.load(Ordering::Relaxed) {
+            break;
+        }
+        if !a17_direct_stat(env).is_some_and(|(ok, _, _)| ok) {
+            let _ = crate::sys::cv_set(env, "svooc_ibus_ma", "0");
+            append_log(
+                log_path,
+                "A17_DIRECT_HOOK_LOST (a17_stat missing/ok=0); clearing cap and exiting",
+            );
+            return 0;
+        }
+        let (cfg, policy) = load_config_and_policy(env);
+        let batt = read_battery_log(env);
+        let bt = batt.as_ref().map(|b| b.batt_temp);
+        let active_ct = batt.as_ref().map(|b| b.charge_type).filter(|&ct| ct > 0);
+        let tb = read_effective_temp_bounds(env, &cfg, &policy, active_ct);
+        let hold = latch_high_temp_hold(
+            env,
+            bt,
+            tb.engage_max.0,
+            tb.engage_resume.0,
+            log_path,
+        );
+        let desired = if hold {
+            0
+        } else {
+            crate::power::desired_svooc_init_cap_ma(
+                cfg.svooc_cv_enable,
+                cfg.vooc_enable,
+                true,
+                cfg.svooc_cap_max,
+                policy.svooc_cap_max().0,
+            )
+        };
+        if applied != Some(desired) {
+            if crate::sys::cv_set(env, "svooc_ibus_ma", &desired.to_string()) {
+                applied = Some(desired);
+                last_failed = None;
+                append_log(
+                    log_path,
+                    &format!(
+                        "a17 direct SVOOC cap: svooc_ibus_ma={} high_temp_hold={} temp={:?} threshold={} resume={}",
+                        desired, u8::from(hold), bt, tb.engage_max.0, tb.engage_resume.0
+                    ),
+                );
+            } else if last_failed != Some(desired) {
+                last_failed = Some(desired);
+                append_log(
+                    log_path,
+                    &format!("a17 direct SVOOC cap write failed: want={}", desired),
+                );
+            }
+        }
+        sleep_stop_aware(2000);
+    }
+    let _ = crate::sys::cv_set(env, "svooc_ibus_ma", "0");
+    append_log(
+        log_path,
+        "a17 direct service stopping; svooc_ibus_ma restored to 0",
+    );
+    0
 }
 
 pub fn run_service(mut env: SysEnv) -> i32 {
@@ -1011,19 +1179,49 @@ pub fn run_service(mut env: SysEnv) -> i32 {
     append_log(
         &log_path,
         &format!(
-            "service start (Rust / {} {} soc={} kmi={} profile={}) pid={} MODDIR={}",
+            "service start (Rust / {} {} soc={} kmi={} profile={}) pid={} MODDIR={} voter_mode={} voter_selected={}",
             dev.model,
             dev.cell_series.as_str(),
             dev.soc_vendor.as_str(),
             dev.kmi_key,
             dev.profile_label,
             std::process::id(),
-            env.mod_dir.display()
+            env.mod_dir.display(),
+            env.voter.mode_str(),
+            env.voter.selected_str()
         ),
     );
 
+    // Android17 OnePlus Open route is deliberately cap-only: it never impersonates
+    // voter capabilities and never starts the full feedback controller.
+    match platform_preflight(&env) {
+        Ok(PlatformRoute::A17DirectSvoocCap { module }) => {
+            append_log(
+                &log_path,
+                &format!(
+                    "platform route: a17-svooc-cap-only module={} voter_mode={} voter_selected={}",
+                    module.display(),
+                    env.voter.mode_str(),
+                    env.voter.selected_str()
+                ),
+            );
+            return run_a17_direct_svooc_cap(&env, &log_path, &dev);
+        }
+        Ok(PlatformRoute::Voter) => {}
+        Err(reason) => {
+            append_log(
+                &log_path,
+                &format!(
+                    "UNSUPPORTED_PLATFORM ({}); exiting cleanly without modifying charging nodes",
+                    reason
+                ),
+            );
+            return 0;
+        }
+    }
+
     // Fail-closed platform support gate: never take over non-Oplus charging stacks.
-    if let Err(reason) = caps.check_support(&env.vot_dir) {
+    if let Err(reason) = caps.check_support(&env) {
         append_log(
             &log_path,
             &format!(
@@ -1033,6 +1231,16 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         );
         return 0;
     }
+    let voter_backend = env.voter.selected.as_ref().map_or("unknown", |root| root.backend.as_str());
+    append_log(
+        &log_path,
+        &format!(
+            "platform gate ok: voter backend={} path={} mode={} read-only=false",
+            voter_backend,
+            env.vot_dir.display(),
+            env.voter.mode_str(),
+        ),
+    );
 
     // Auto-generate device-calibrated cvchg.conf on first boot if missing.
     if !env.conf_path.is_file() {
@@ -1057,53 +1265,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
     // 4. If a previous boot panicked inside insmod for this exact (size:mtime:osrelease),
     //    skip insmod and degrade safely to userspace-only mode.
     let osrel = read_trimmed(&env.osrelease_file).unwrap_or_default();
-    let ko_guard = env.ko_guard_file();
-    match plan_ko_load(&env, &osrel, controller_running(&env)) {
-        KoLoadPlan::AlreadyCurrent(abi) => {
-            let _ = fs::remove_file(&ko_guard);
-            clear_ko_last_err(&env);
-            harden_ko_sysfs_dir(&env);
-            append_log(&log_path, &format!("cvchg.ko already loaded (abi={})", abi));
-        }
-        KoLoadPlan::KeepStale { loaded_abi, reason } => {
-            harden_ko_sysfs_dir(&env);
-            append_log(
-                &log_path,
-                &format!(
-                    "stale cvchg.ko kept (loaded_abi={:?} want={} reason={})",
-                    loaded_abi, EXPECTED_KO_ABI, reason
-                ),
-            );
-        }
-        KoLoadPlan::HotReplace {
-            loaded_abi,
-            selection,
-        } => {
-            service_clear_hooks(&env);
-            if try_rmmod_cvchg(&env, &log_path) {
-                append_log(
-                    &log_path,
-                    &format!(
-                        "stale cvchg.ko unloaded (loaded_abi={:?} -> want={}); hot-loading replacement",
-                        loaded_abi, EXPECTED_KO_ABI
-                    ),
-                );
-                insmod_selected_ko(&env, &log_path, &osrel, selection);
-            } else {
-                harden_ko_sysfs_dir(&env);
-                append_log(
-                    &log_path,
-                    &format!(
-                        "stale cvchg.ko rmmod failed (loaded_abi={:?} want={}); keeping existing ko (full reboot recommended)",
-                        loaded_abi, EXPECTED_KO_ABI
-                    ),
-                );
-            }
-        }
-        KoLoadPlan::FreshLoad(selection) => {
-            insmod_selected_ko(&env, &log_path, &osrel, selection);
-        }
-    }
+    apply_ko_load_plan(&env, &log_path, &osrel);
 
     service_clear_hooks(&env);
 

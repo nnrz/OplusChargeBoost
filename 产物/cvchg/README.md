@@ -1,8 +1,8 @@
 # 恒压充电控制模块 `cvchg`（KernelSU / Magisk）
 
 - **当前版本**：`v2.4.3`（`versionCode=153`）
-- **适用环境**：欧加系（一加 / OPPO / 真我）搭载 `oplus_chg_v2` + `/proc/oplus-votable` 的高通与联发科（天玑 9300–9600）设备（ColorOS / OxygenOS / realme UI，KernelSU & Magisk），以运行时 DT + sysfs 全自动标定替代静态机型表（覆盖高通与天玑全系新老机型）与 5 世代 GKI KMI 内核模块自动路由。
-- **工作原理**：零依赖 Rust 静态统一主控（`bin/cvchg`）+ 轻量运行期可逆内核模块（`bin/ko/<kmi>.ko`），不刷分区、不改 `dtbo`、不修改原厂驱动镜像。
+- **适用环境**：欧加系（一加 / OPPO / 真我）搭载 `oplus_chg_v2`、且通过运行时发现具备可写 `oplus-votable` 接口（procfs `/proc/oplus-votable` 或已挂载可写 debugfs `<mount>/oplus-votable`）的高通与联发科（天玑 9300–9600）设备（ColorOS / OxygenOS / realme UI，KernelSU & Magisk），以运行时 DT + sysfs 全自动标定替代静态机型表。OnePlus Open / OPPO Find N3（`PHN110`）5.15 内核走 voter 用户态闭环，或精确 KMI `5.15-android13-8-4k.ko` 的 SVOOC 电流上限直连 cap-only 后端（无恒压反馈闭环），以实机 `check-platform` / `recon` 为准。
+- **工作原理**：零依赖 Rust 静态统一主控（`bin/cvchg`）+ 轻量运行期可逆内核模块（`bin/ko/<kmi>.ko`，含 6.1 / 6.6 / 6.12 / 6.18 及 5.15-android13-8-4k 的 SVOOC 上限直连模块；5.15 仅精确 KMI 可加载），不刷分区、不改 `dtbo`、不修改原厂驱动镜像。
 
 ---
 
@@ -15,7 +15,7 @@
      - **AP VOOCPHY 机型（47 款，含天玑与高通 AP 电荷泵机型）**：由 `cvchg.ko` 提供 100 mA 细步进恒压去阶梯（`svooc_ibus_ma`）、高电量首帧解锁（`svooc_init_cap_ma`）、满充判定拦截（`svooc_full_hook`）、VOOC/VPHY 双层 `49.5°C` WARM 温区抬升（`svooc_warm_hook`）及副电荷泵故障限流（`cp_fault`）。
      - **高通 ADSP 机型（如一加 13 / 12 / 15 / Find X7 Ultra / GT5 Pro / GT7 Pro）**：硬件由 ADSP 管理电芯阶梯，模块自动切换至 AP 侧温控协同（`VOOC_CURR` 闭环温控 + `T_FG` 只读防断 + `49.5°C` WARM 温区 + 门控壳温协同），完整保留原厂电压曲线与过流保护（`SVOOC_CURR_OCP_VOTER`）。
    - **PD（`6`）/ DCP（`4`）/ 未知功率**：主控直接旁路交还原厂，且绝不将快充钩子或壳温注入泄漏到普通 5V / 18W PD / 满充 100% 涓流态。
-   - **系统旁路充电（ColorOS PLC）自动让渡与可选强制 Buck 0W**：主控实时监测 `/sys/class/oplus_chg/common/plc`（缺节点时回退检查 `WIRED_CHARGING_DISABLE` 的 `PLC_VOTER`）；一旦检测到系统/游戏助手开启旁路供电（`status=3 enable` 或 `4 wait`），立即释放全部强控 votable（避免 `force_active=1` 覆盖内核 `PLC_VOTER`）、关闭全部内核钩子并还原壳温注入，完整交还原厂；内置 180s Watchdog（`status=5 timeout -> 3`）续期防抖，关闭旁路后连续确证退出即平滑恢复接管。针对第三方 UFCS/PPS 在 ≤95% 电量下被原厂拉入 CP 策略（`1000–1500 mA`）继续慢充的问题，提供可选开关 `BYPASS_FORCE_BUCK`（默认关闭，跨 C15–C17 同步 `/proc/oplus-votable/PLC_FORCE_BUCK`），开启后仅在系统旁路模式下强制切 5V Buck 实现 0W 真断充（不影响正常快充，旁路输入上限约 10W）。
+   - **系统旁路充电（ColorOS PLC）自动让渡与可选强制 Buck 0W**：主控实时监测 `/sys/class/oplus_chg/common/plc`（缺节点时回退检查 `WIRED_CHARGING_DISABLE` 的 `PLC_VOTER`）；一旦检测到系统/游戏助手开启旁路供电（`status=3 enable` 或 `4 wait`），立即释放全部强控 votable（避免 `force_active=1` 覆盖内核 `PLC_VOTER`）、关闭全部内核钩子并还原壳温注入，完整交还原厂；内置 180s Watchdog（`status=5 timeout -> 3`）续期防抖，关闭旁路后连续确证退出即平滑恢复接管。针对第三方 UFCS/PPS 在 ≤95% 电量下被原厂拉入 CP 策略（`1000–1500 mA`）继续慢充的问题，提供可选开关 `BYPASS_FORCE_BUCK`（默认关闭，在运行时选中的 voter root 下同步可选节点 `PLC_FORCE_BUCK`；节点整目录缺失时跳过），开启后仅在系统旁路模式下强制切 5V Buck 实现 0W 真断充（不影响正常快充，旁路输入上限约 10W）。
    - **三协议开关（`UFCS_ENABLE` / `VOOC_ENABLE` / `PPS_ENABLE`）**：对应控制 `{UFCS,VOOC,PPS}_DISABLE` 节点，切换后需**物理重新拔插充电器**生效；三者禁止同时关闭（前后端均拦截，运行期兜底恢复 `PPS_ENABLE=1`）。
 
 2. **闭环预测温控、门控壳温注入、只读 `T_FG` 与 49.5°C 统一高温退回**
@@ -29,7 +29,7 @@
    - **过压锁存与高电量静置恢复**：`FAILSAFE=4575 mV` 累计 `FAILSAFE_HOLD_TICKS=3` 拍（极端过压 `>= min(FAILSAFE+25, 4610) mV` 瞬锁）锁存 `CHG_DISABLE=1`；除低温压降 `< FAILSAFE_RECOVER_MV` 或拔线外，支持静置无流 `calm_ocv`（`<= warn_zone - 60 mV` 满 5s 降额复充）及高电量 30s 静置交还原厂兜底，杜绝高 SOC 死锁；单次会话连续 2 次触发自动进入原厂熔断交还。
    - **`CV_ONLY`、高 SOC 粗调超前限幅、`TIMER_RESET`（20s 稳态峰值 + 相对门槛）与 `BUS_DROP`**：高 SOC 粗调受实时实测电流超前余量约束防冲顶；`TIMER_RESET` 按协议分流（UFCS 走 `mmi_chg` 脉冲并隔离 `VOOC_DISABLE`；AP-SVOOC 走 `VOOC_DISABLE=1->0` 软退栈重握手并双禁 `UFCS_DISABLE`+`PPS_DISABLE`，含 40s/60s 恢复校验与失败熔断交还，禁止 PPS），并增强瞬时 `wired_online=0` 抗抖。
 
-4. **内核辅助 `cvchg.ko`（`ko_abi=9`）**
+4. **内核辅助 `cvchg.ko`（`ko_abi=9`；5.15 仅有精确 KMI `5.15-android13-8-4k.ko` 的 SVOOC 上限直连模块，其它 5.15 不加载）**
    - **`vote` kprobe（`full_hook` + SVOOC 满充票协同）**：严格按 `votable->name` 白名单过滤，`full_hook=1` 仅拦截 `PPS_DISABLE` / `PPS_NOT_ALLOW` / `UFCS_DISABLE` / `UFCS_NOT_ALLOW` 下的 `CHG_FULL_VOTER`（`en=0`）、`CHG_FULL_COOL_VOTER` 与 `CHG_FULL_WARM_VOTER`（`en=0, val=0`）；`svooc_full_hook=1` 独立扩展至 `VOOC_DISABLE` / `VOOC_NOT_ALLOW`，防止提前满充锁死退回 5V。
    - **`puc_strategy_get_data` kprobe（`ladder_hook`）**：通过 `puc2_strategy_register` 自动锚点定位函数与结构偏移，先校验整表再双向热同步改写末档 `target_vbat`，关钩子或卸载时恢复原值；校验或表满 fail-closed 停写（状态见 `puc_stat`）。
    - **WARM 温区改写（`warm_hook` / `svooc_warm_hook`，统一 `44.0 → 49.5°C`）**：跨 C14–C17 自动扫描 UFCS/PPS（`monitor_work` / `normal_range` / `init+reset` + `gauge_update_work` / `pps_charge_allow_check`）与 SVOOC（VOOC/VPHY 双层）滞回指纹，四重连续字段值域校验后统一将 WARM 门槛抬至 `49.5°C`（保留原厂 `50.0/51.0°C+` `OVER_HIGH` 过温强杀），消除 `44.5°C` `SWITCH_TEMP_RANGE` 与 `43.0°C` `BATT_TEMP_VOTER` 锁 5V；关闭/高温/拔线/卸载原子恢复 `44.0°C`。
@@ -54,10 +54,20 @@ cvchg/
 ├── README.md           # 本文档
 ├── bin/
 │   ├── cvchg           # 纯静态 AArch64 Rust 统一二进制（内置 service/run/wait/recon/init-conf/webui）
-│   ├── ko/<kmi>.ko     # 多世代 GKI KMI 内核辅助模块（6.1/6.6/6.12-5/6.12-6/6.18 自动路由）
+│   ├── ko/<kmi>.ko     # 多世代 GKI KMI 内核辅助模块（6.1/6.6/6.12-5/6.12-6/6.18 自动路由；5.15 仅精确 KMI 上限直连）
 │   └── webui.sh        # 命令行兼容薄包装 -> exec bin/cvchg webui
 └── webroot/            # COUI 液态玻璃风格 WebUI（index.html / style.css / app.js）
 ```
+
+---
+
+## OnePlus Open（PHN110）5.15 适配与平台门禁
+
+- **安装门禁**：`customize.sh` 调用 `bin/cvchg check-platform`。先严格校验 `oplus_chg_v2` voter 后端：自动模式从 `/proc/self/mountinfo` 识别已挂载可写 debugfs 的 `oplus-votable`，同时尝试 procfs `/proc/oplus-votable`，多候选优先 procfs；`VOT=` 显式路径严格命中、不回退。每次写节点前重新读取 `mountinfo` 复核选中根：只读、覆盖挂载不可读、卸载 debugfs 或最深覆盖挂载不再是 debugfs 均拒绝写入。若 voter 检查失败，且内核 KMI 精确为 `5.15-android13-8-4k`、`bin/ko/5.15-android13-8-4k.ko` 存在且 vermagic 为纯 `5.15.<数字>` 发布号并带精确 ABI 属性 `SMP preempt mod_unload modversions aarch64`，则通过 `route=a17-svooc-cap-only` 门禁；弱 `5.15.0-*` 串、缺属性或错误 ABI 均拒绝。两条路由都失败时逐行打印 `voter_discovery`，不写任何节点。
+- **voter 能力不降级**：仍须至少一种实际可控协议（`UFCS_CURR` / `PPS_CURR`，或 AP `VOOC_CURR` + `voocphy_support`）及 `FV_MAX`、`COOL_DOWN`、`CHG_DISABLE`，每个节点须同时存在 `status`、`force_val`、`force_active` 三个普通文件；只执行 `stat`，不读取 `status`、不试写。实际写入统一经过选中根与节点三文件复核，失败或只读时保持 fail-closed。
+- **Android17 5.15 直连 SVOOC 上限后端（cap-only）**：该 ko 的 kprobe 位于实机 `oplus_chg` 的 `oplus_voocphy_set_fastchg_current` 原厂取 min 之后，仅把 `w3` 向下 cap 到 `svooc_ibus_ma`（0 关闭，300..12700mA，100mA 步进），不抬升电流、不写 chip 字段；`a17_stat` 的 `ok=1` 才启用控制，缺失或 `ok=0` 立即写 0 并退出。仅做 SVOOC 上限与高温交还：达到 `engage_max` 写入 `logs/.ht_hold`、清 0 交还原厂，保持交还锁存直到 `<= engage_resume` 才清除恢复（与 voter 闭环共用滞回锁存，避免阈值附近反复加流）；**没有**恒压/温控反馈闭环，也不启用旧 voter 闭环路径。
+- **5.15 内核选择安全**：5.15 只接受精确 KMI 的专用模块，不回退通用 `bin/cvchg.ko`、旧版或 6.x 残留 ko；无候选时 `NoneAvailable`，不 insmod 也不 rmmod 旧候选，仅在能通过用户态门禁时继续用户态模式；其它 5.15 固件同样不加载 5.15 专用模块。旧 `full/ladder/pdo/warm/SVOOC/T_FG` 等钩子面向 6.1–6.18，不适用于 Android17 实机。
+- **实机诊断**：已在 Android17 5.15.197 OnePlus Open 只读确认 `oplus-votable` 不存在（voter 只在无线充电 WLS probe 创建）；5.15.197 `oplus_chg.ko` 的 A17 直连 ko 已离线编译并核对 13 个导入 CRC 全匹配，尚未实机加载。安装前保存 `check-platform` 的 `route=...` / `voter_discovery`；通过后 `recon` 查看 `platform_route=`、`a17_direct_candidate=`、`a17_direct_stat=` 与 `[VOTER_DISCOVERY]`（A17 路由下 `support=unsupported ... [voter route unavailable; a17-svooc-cap-only direct route available]` 表示 voter 不可用但直连可用，不是门禁失败）；重启后查 `cvchg.log` 的 `platform route: a17-svooc-cap-only`。实机日志确认前不视为已验收，门禁未过不会继续安装。
 
 ---
 
@@ -120,7 +130,7 @@ cvchg/
 
 ## 安装、日志与 WebUI 操作
 
-1. **安装 / 覆盖升级**：在 KernelSU 或 Magisk 管理器中刷入 `cvchg-universal-v2.4.3.zip`（或本地包 `cvchg-v2.4.3.zip`）并重启。覆盖升级自动保留已有 `cvchg.conf` 与 `logs/`（并自动迁移旧键 `CAP_MAX -> UFCS_CAP_MAX`）；全新安装自动执行 `bin/cvchg init-conf` 按当前机型运行时 DT + sysfs 自动写入安全标定配置。新机型可在 Root 终端（`#`）直接执行 `/data/adb/modules/cvchg/bin/cvchg recon`（不加双引号）一键采集脱敏侦察信息。
+1. **安装 / 覆盖升级**：在 KernelSU 或 Magisk 管理器中刷入 `cvchg-universal-v2.4.3.zip`（或本地包 `cvchg-v2.4.3.zip`）并重启。安装器先执行 `bin/cvchg check-platform` 校验 voter 后端、可控协议与核心节点三文件；失败会打印 `voter_discovery` 并中止，且尚未加载内核模块或写入节点。通过后覆盖升级自动保留已有 `cvchg.conf` 与 `logs/`（并自动迁移旧键 `CAP_MAX -> UFCS_CAP_MAX`）；全新安装自动执行 `bin/cvchg init-conf` 按当前机型运行时 DT + sysfs 自动写入安全标定配置。新机型可在 Root 终端（`#`）直接执行 `/data/adb/modules/cvchg/bin/cvchg recon`（不加双引号）一键采集脱敏侦察信息，优先查看 `[VOTER_DISCOVERY]`。
 2. **日志与历史记录**：
    - 运行日志：`/data/adb/modules/cvchg/logs/cvchg.log`（超过 512KB 自动轮转，固定保留 3 份：`cvchg.log`、`.1`、`.2`）。
    - 会话记录：`logs/cvchg-run-<epoch>.csv`（历史会话自动压缩为 `.csv.gz` 并**永久保留**，不会自动删除；可在 WebUI 总览卡片、会话列表或详情弹窗中手动删除，正在写入的当前会话受保护禁止误删）。

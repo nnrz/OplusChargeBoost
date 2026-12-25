@@ -209,6 +209,7 @@ PY
 infer_tm_size_for_kmi() {
     local bn="$1"
     case "$bn" in
+        5.15-*.ko|5.15.*) echo "0x3c0" ;;
         6.1-*.ko|6.1.*) echo "0x440" ;;
         6.6-*.ko|6.6.*) echo "0x600" ;;
         6.12-*.ko|6.12.*) echo "0x640" ;;
