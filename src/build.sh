@@ -9,7 +9,8 @@
 #     ./src/build.sh --pack            # 编译 cvchg.ko（并校验 bin/cvchg）后打包 zip
 #     ./src/build.sh --all --pack      # 全量编译（Rust + ko）+ 全部门禁 + 打包 zip
 #     ./src/build.sh --pack-only       # 仅校验产物门禁（bin/cvchg + ko + 脚本/JS）后打包
-#     ./src/build.sh --webui-check     # 仅校验 WebUI 模块结构、纯函数门禁与 JS 单测
+#     ./src/build.sh --webui-build     # 使用 pnpm/Vite 构建 React+Arc WebUI 到 产物/cvchg/webroot
+#     ./src/build.sh --webui-check     # 校验 WebUI 构建产物、JS 语法与 Vitest 单测
 #     ./src/build.sh --release-check   # 仅校验发版前门禁（版本/ABI/versionCode/release-notes）
 #     ./src/build.sh mymod.c [--pack]  # 编译同目录其它内核模块 .c（输出 产物/<mod>.ko）
 #
@@ -63,6 +64,7 @@ DO_BUILD_RUST=0
 DO_PACK=0
 DO_RELEASE_CHECK=0
 DO_WEBUI_CHECK=0
+DO_WEBUI_BUILD=0
 SRC_FILE=""
 EXPLICIT_RUST_ONLY=0
 
@@ -72,6 +74,7 @@ for arg in "$@"; do
         --pack-only) DO_BUILD_KO=0; DO_BUILD_RUST=0; DO_PACK=1 ;;
         --release-check) DO_BUILD_KO=0; DO_BUILD_RUST=0; DO_PACK=0; DO_RELEASE_CHECK=1 ;;
         --webui-check) DO_BUILD_KO=0; DO_BUILD_RUST=0; DO_PACK=0; DO_WEBUI_CHECK=1 ;;
+        --webui-build) DO_BUILD_KO=0; DO_BUILD_RUST=0; DO_PACK=0; DO_WEBUI_BUILD=1 ;;
         --rust) DO_BUILD_RUST=1; EXPLICIT_RUST_ONLY=1 ;;
         --ko) DO_BUILD_KO=1; EXPLICIT_RUST_ONLY=0 ;;
         --all) DO_BUILD_KO=1; DO_BUILD_RUST=1; EXPLICIT_RUST_ONLY=0 ;;
@@ -354,79 +357,97 @@ verify_rust_arch_invariants() {
     echo "-- 架构不变量门禁 OK (纯决策模块 0 I/O, 生产代码 0 allow(too_many_arguments/dead_code)) --"
 }
 
-verify_webui_invariants() {
-    local webroot="$MODPKG/webroot"
-    local js_dir="$webroot/js"
-    local index_html="$webroot/index.html"
-    local fail=0
-
-    [ -f "$index_html" ] || { echo "WebUI 门禁失败: 缺少 $index_html" >&2; exit 1; }
-    [ -d "$js_dir" ] || { echo "WebUI 门禁失败: 缺少 $js_dir" >&2; exit 1; }
-    if [ -e "$webroot/app.js" ]; then
-        echo "WebUI 门禁失败: 检测到遗留单体 $webroot/app.js，请保持 js/*.js 模块化结构" >&2
-        exit 1
-    fi
-
-    # 1. 纯逻辑模块不变量：constants.js / parsers.js 严禁 DOM / ksu / storage 及反向依赖非纯模块
-    local pure_js f hits
-    for pure_js in "$js_dir/constants.js" "$js_dir/parsers.js"; do
-        [ -f "$pure_js" ] || { echo "WebUI 门禁失败: 缺少纯模块 $pure_js" >&2; exit 1; }
-        hits="$(sed 's|//.*||' "$pure_js" | grep -nE '\b(document|window|localStorage|sessionStorage|navigator|ksu)\b|CVCHG\.(state|bridge|ui|csv|adv|tuning|status|main)' || true)"
-        if [ -n "$hits" ]; then
-            echo "WebUI 门禁失败: 纯模块 $(basename "$pure_js") 禁止 DOM / Bridge / Storage 或非纯模块依赖:" >&2
-            printf '%s\n' "$hits" >&2
-            fail=1
-        fi
-    done
-
-    # 2. index.html 脚本引用与磁盘 js/*.js 1-to-1 对齐，且 ?v=N 缓存版本号统一
-    local html_refs html_files disk_files versions ver_count
-    html_refs="$(grep -oE 'src="js/[a-z0-9_-]+\.js\?v=[0-9]+"' "$index_html" || true)"
-    if [ -z "$html_refs" ]; then
-        echo "WebUI 门禁失败: index.html 未引用 js/*.js?v=N 模块" >&2
-        exit 1
-    fi
-    versions="$(printf '%s\n' "$html_refs" | sed -E 's/.*\?v=([0-9]+)"/\1/' | sort -u)"
-    ver_count="$(printf '%s\n' "$versions" | wc -l | tr -d '[:space:]')"
-    if [ "$ver_count" != "1" ]; then
-        echo "WebUI 门禁失败: index.html 中 js/*.js 缓存版本号不一致: $(printf '%s ' $versions)" >&2
-        fail=1
-    fi
-    html_files="$(printf '%s\n' "$html_refs" | sed -E 's/src="js\/([^?]+)\?v=[0-9]+"/\1/' | sort)"
-    disk_files="$(find "$js_dir" -maxdepth 1 -type f -name '*.js' -printf '%f\n' | sort)"
-    if [ "$html_files" != "$disk_files" ]; then
-        echo "WebUI 门禁失败: index.html 脚本引用与 webroot/js/*.js 不一致" >&2
-        diff -u <(printf '%s\n' "$html_files") <(printf '%s\n' "$disk_files") >&2 || true
-        fail=1
-    fi
-
-    # 3. 语法校验与零依赖 node --test 单测
-    if command -v node >/dev/null 2>&1; then
-        for f in "$js_dir"/*.js; do
-            [ -f "$f" ] || continue
-            node -c "$f"
-        done
-        if [ -d "$REPO_ROOT/src/webui_tests" ]; then
-            node --test "$REPO_ROOT"/src/webui_tests/*.test.js
-        fi
-    elif [ "${CI:-}" = "true" ] || [ "$DO_WEBUI_CHECK" = "1" ]; then
-        echo "WebUI 门禁失败: 未找到 node（CI / --webui-check 下禁止静默跳过 JS 语法与单测校验）" >&2
-        exit 1
+find_pnpm_cmd() {
+    if [ -n "${PNPM:-}" ] && [ -x "${PNPM}" ]; then
+        echo "${PNPM}"
+    elif command -v pnpm >/dev/null 2>&1; then
+        echo "pnpm"
+    elif command -v corepack >/dev/null 2>&1; then
+        echo "corepack pnpm"
+    elif command -v npx >/dev/null 2>&1; then
+        echo "npx --yes pnpm@10"
     else
-        echo "[WARN] 宿主机未安装 node，跳过 WebUI JS 语法与单测校验" >&2
+        return 1
     fi
-
-    if [ "$fail" -ne 0 ]; then
-        exit 1
-    fi
-    echo "-- WebUI 模块与纯函数门禁 OK (v=${versions}, $(printf '%s\n' "$disk_files" | wc -l | tr -d '[:space:]') 个 js/* 模块) --"
 }
 
-if [ "$DO_WEBUI_CHECK" = "1" ]; then
+build_webui() {
+    [ -f "$REPO_ROOT/webui/package.json" ] || { echo "错误: 缺少 $REPO_ROOT/webui/package.json" >&2; exit 1; }
+    local pnpm_cmd
+    pnpm_cmd="$(find_pnpm_cmd)" || { echo "错误: 未找到 pnpm/corepack，无法构建 WebUI" >&2; exit 1; }
+    echo "== 构建 React + Arc WebUI =="
+    ( cd "$REPO_ROOT/webui" && CI=true $pnpm_cmd install --frozen-lockfile && CI=true $pnpm_cmd run build )
     verify_webui_invariants
+}
+
+verify_webui_invariants() {
+    local webroot="$MODPKG/webroot"
+    local index_html="$webroot/index.html"
+
+    [ -f "$index_html" ] || { echo "WebUI 门禁失败: 缺少 $index_html（请先运行 ./src/build.sh --webui-build）" >&2; exit 1; }
+    if [ -e "$webroot/app.js" ]; then
+        echo "WebUI 门禁失败: 检测到旧根目录单体 $webroot/app.js" >&2
+        exit 1
+    fi
+    if [ -d "$webroot/js" ] && find "$webroot/js" -type f -name "*.js" | grep -q .; then
+        echo "WebUI 门禁失败: 检测到旧 webroot/js/*.js，Arc WebUI 产物应在 webroot/assets/" >&2
+        exit 1
+    fi
+    # Classic script tags (no type="module", works on file:// and WebViewAssetLoader)
+    if grep -qE "<script[^>]+type=[\"']module" "$index_html"; then
+        echo "WebUI 门禁失败: index.html 使用了 type=module，file:// WebView 会被 CORS 拦截" >&2
+        exit 1
+    fi
+    local script_refs
+    script_refs="$(grep -oE "src=\"\./assets/[^\"]+\.js\"" "$index_html" || true)"
+    [ -n "$script_refs" ] || { echo "WebUI 门禁失败: index.html 未引用 ./assets/*.js 脚本" >&2; exit 1; }
+    # Offline gate: forbid any external http(s) scripts or stylesheets
+    if grep -E "<(script|link)[^>]+(src|href)=\"https?://" "$index_html" | grep -q .; then
+        echo "WebUI 门禁失败: index.html 引用了外部网络脚本或样式（必须完全离线打包）:" >&2
+        grep -E "<(script|link)[^>]+(src|href)=\"https?://" "$index_html" >&2
+        exit 1
+    fi
+
+    local ref asset
+    while IFS= read -r ref; do
+        [ -n "$ref" ] || continue
+        asset="${ref#src=\"./}"
+        asset="${asset%\"}"
+        [ -f "$webroot/$asset" ] || { echo "WebUI 门禁失败: 引用的脚本不存在 $webroot/$asset" >&2; exit 1; }
+        if command -v node >/dev/null 2>&1; then
+            node -c "$webroot/$asset"
+        elif [ "${CI:-}" = "true" ] || [ "$DO_WEBUI_CHECK" = "1" ] || [ "$DO_WEBUI_BUILD" = "1" ]; then
+            echo "WebUI 门禁失败: 未找到 node（CI / --webui-check / --webui-build 下禁止静默跳过语法校验）" >&2
+            exit 1
+        fi
+    done <<< "$script_refs"
+
+    local css_refs css_asset
+    css_refs="$(grep -oE "href=\"\./assets/[^\"]+\.css\"" "$index_html" || true)"
+    [ -n "$css_refs" ] || { echo "WebUI 门禁失败: index.html 未引用本地 CSS 产物" >&2; exit 1; }
+    while IFS= read -r ref; do
+        [ -n "$ref" ] || continue
+        css_asset="${ref#href=\"./}"
+        css_asset="${css_asset%\"}"
+        [ -f "$webroot/$css_asset" ] || { echo "WebUI 门禁失败: 引用的样式不存在 $webroot/$css_asset" >&2; exit 1; }
+    done <<< "$css_refs"
+
+    echo "-- WebUI 构建产物离线门禁 OK ($webroot) --"
+}
+
+if [ "$DO_WEBUI_BUILD" = "1" ]; then
+    build_webui
     exit 0
 fi
 
+if [ "$DO_WEBUI_CHECK" = "1" ]; then
+    build_webui
+    if [ -f "$REPO_ROOT/webui/package.json" ]; then
+        pnpm_cmd="$(find_pnpm_cmd)"
+        ( cd "$REPO_ROOT/webui" && CI=true $pnpm_cmd test )
+    fi
+    exit 0
+fi
 build_rust_bin() {
     command -v cargo >/dev/null 2>&1 || {
         echo "错误: 未找到 cargo，请先安装 Rust 工具链" >&2
@@ -589,8 +610,9 @@ if [ "$DO_PACK" = "1" ]; then
     echo ""
     echo "== 打包模块 $ZIP_NAME (ko_count=$KO_VERIFIED) =="
     cd "$MODPKG"
+    find "$MODPKG" -name '._*' -o -name '.DS_Store' | xargs -r rm -f
     rm -f "$OUT/$ZIP_NAME"
-    /usr/bin/zip -r "$OUT/$ZIP_NAME" . -x 'logs' 'logs/*' '*.bak' '*.swp' >/dev/null
+    /usr/bin/zip -r "$OUT/$ZIP_NAME" . -x 'logs' 'logs/*' '*.bak' '*.swp' '._*' '*/._*' '.DS_Store' '*/.DS_Store' >/dev/null
     echo "   $OUT/$ZIP_NAME  ($(stat -c%s "$OUT/$ZIP_NAME") B)"
     md5sum "$OUT/$ZIP_NAME"
 fi

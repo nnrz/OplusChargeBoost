@@ -12,6 +12,10 @@
 # build dirs / caches
 /build/
 /target/
+/webui/node_modules/
+webui/node_modules/
+/webui/dist/
+*.tsbuildinfo
 /脚本/__pycache__/
 **/__pycache__/
 *.pyc
