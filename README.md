@@ -2,7 +2,7 @@
 
 适用设备：搭载 `oplus_chg_v2`、且经运行时发现具备可写 `oplus-votable` 接口（procfs `/proc/oplus-votable`，或已挂载可写的 debugfs `<mount>/oplus-votable`）的欧加系高通（骁龙 8 Gen3-8 Elite Extreme Gen 6）与联发科（天玑 9300–9600）机型（ColorOS / OxygenOS / realme UI，KernelSU & Magisk）。当前版本 `v2.4.3`（`versionCode=153`）采用零硬编码机型表的运行时 DT + sysfs 全自动标定，配套云端 GKI KMI 自动编译内核辅助模块；已加入 OnePlus Open / OPPO Find N3（`PHN110`，内核 5.15.197）适配：voter 用户态闭环，或精确 KMI `5.15-android13-8-4k` 的 SVOOC 电流上限直连 cap-only 后端，实机仍待确认。
 
-模块不刷分区、不改 `dtbo`、不修改原厂 `oplus_chg_v2.ko` 镜像文件，因此支持**伪回锁**和**越狱模式临时ROOT**设备。模块通过 **运行时发现的可写 `oplus-votable`（procfs 或 debugfs）恒压、闭环温控控制器和运行期可逆内核辅助模块 `cvchg.ko`（`ko_abi=9`）**，实现了 **UFCS（`15`）、SVOOC（`14`，AP 机型 100 mA 步进去阶梯恒压 / 高通 ADSP 机型 锚定最高功率阶梯）与 PPS（`8`）多协议恒压充电加速**；**PD（`6`）与普通 5V DCP（`4`）默认旁路交还原厂**。停用、卸载、开启系统旁路充电（PLC）或触发 `>= 49.5°C` 突破温控上限时无残留交还原厂（电芯过压红线 `FAILSAFE` 锁存除外）。OnePlus Open / PHN110 的 5.15.197 优先走可用的用户态 voter 闭环；若 `oplus-votable` 不存在，仅当 `bin/ko/5.15-android13-8-4k.ko` 与内核精确匹配时允许 Android17 SVOOC 电流上限直连后端（仅向下 cap，无恒压反馈闭环），实际路由以 `check-platform` 与实机 `recon` 为准。
+模块不刷分区、不改 `dtbo`、不修改原厂 `oplus_chg_v2.ko` 镜像文件，因此支持**伪回锁**和**越狱模式临时ROOT**设备。模块通过 **运行时发现的可写 `oplus-votable`（procfs 或 debugfs）恒压、闭环温控控制器和运行期可逆内核辅助模块 `cvchg.ko`（`ko_abi=10`）**，实现了 **UFCS（`15`）、SVOOC（`14`，AP 机型 100 mA 步进去阶梯恒压 / 高通 ADSP 机型 锚定最高功率阶梯）与 PPS（`8`）多协议恒压充电加速**；**PD（`6`）与普通 5V DCP（`4`）默认旁路交还原厂**。停用、卸载、开启系统旁路充电（PLC）或触发 `>= 49.5°C` 突破温控上限时无残留交还原厂（电芯过压红线 `FAILSAFE` 锁存除外）。OnePlus Open / PHN110 的 5.15.197 优先走可用的用户态 voter 闭环；若 `oplus-votable` 不存在，仅当 `bin/ko/5.15-android13-8-4k.ko` 与内核精确匹配时允许 Android17 SVOOC 电流上限直连后端（仅向下 cap，无恒压反馈闭环），实际路由以 `check-platform` 与实机 `recon` 为准。
 
 **Bug反馈**请通过模块诊断页**一键导出诊断包**，优先使用**GitHub Issues**反馈，要求**必须**附带**ZIP诊断包**，尽量用**清晰的语言**描述遇到的问题，次选在原帖评论区留言或私信联系。
 
@@ -23,7 +23,7 @@
 ├── tools/
 │   └── gen_symvers.py          从 Android GKI `abi.stg` 自动生成 `Module.symvers`
 ├── src/                        源码（构建唯一输入）
-│   ├── cvchg.c                 内核辅助模块源码（full/ladder 0-2/warm/pdo + SVOOC AP/ADSP + 只读 T_FG + 运行期金丝雀，`ko_abi=9`）
+│   ├── cvchg.c                 内核辅助模块源码（full/ladder 0-2/warm/pdo + SVOOC AP/ADSP + 只读 T_FG + 运行期金丝雀，`ko_abi=10`）
 │   ├── cvchg.symvers           内核导出符号 CRC 表（modpost 强校验）
 │   ├── rust/                   Rust 统一主控源码（main/units/vot/device/sys/config/power/netlink/bundle/service/webui/tests + control/{mod,engine,arbiter,proto,thresholds,thermal,pid,sim,replay}）
 │   ├── legacy-shell/           v1.24.5 旧版 Shell + charger_wait.c 历史归档（只读留档，不参与打包）
@@ -86,7 +86,7 @@
 
 ## 核心架构
 
-### 1. 内核辅助（[src/cvchg.c](src/cvchg.c) → `bin/ko/<kmi>.ko`，`ko_abi=9`）
+### 1. 内核辅助（[src/cvchg.c](src/cvchg.c) → `bin/ko/<kmi>.ko`，`ko_abi=10`）
 
 提供 6 套运行期可逆内核机制（严格零新增 GKI 导出符号，默认加载时全关，仅由用户态按生命周期同步开关）：
 
@@ -111,7 +111,7 @@
 
 ### 2. Rust 统一静态主控（[src/rust/](src/rust/) → `bin/cvchg`）
 
-零外部 crate 依赖纯 `std` 单二进制，采用纯函数状态机 `ControlEngine::step_tick`（`ChargePhase` ADT + `DesiredHw` 声明式幂等调谐 + 两级 Min-Vote 仲裁器）、RAII `Drop` + `catch_unwind` 紧急节点释放、开机 `.ko_insmod_pending` 崩溃循环守卫、`insmod` 根因分类与 `0700` sysfs 收紧、`ko_abi=9` 软重启旧 `.ko` 自动热替换、以及纯 Rust `.zip` 脱敏诊断包导出：
+零外部 crate 依赖纯 `std` 单二进制，采用纯函数状态机 `ControlEngine::step_tick`（`ChargePhase` ADT + `DesiredHw` 声明式幂等调谐 + 两级 Min-Vote 仲裁器）、RAII `Drop` + `catch_unwind` 紧急节点释放、开机 `.ko_insmod_pending` 崩溃循环守卫、`insmod` 根因分类与 `0700` sysfs 收紧、`ko_abi=10` 软重启旧 `.ko` 自动热替换、以及纯 Rust `.zip` 脱敏诊断包导出：
 
 主控默认统一接管 `UFCS(15)`、`SVOOC(14)` 与 `PPS(8)`，`PD(6)`、`DCP(4)` 或无效功率旁路交还原厂：
 
@@ -134,8 +134,9 @@
 - **voter 后端自动发现（优先路由）**：安装期 [customize.sh](产物/cvchg/customize.sh) 统一调用 `bin/cvchg check-platform`，不再硬编码 `/proc/oplus-votable`。[src/rust/vot.rs](src/rust/vot.rs) 仅用只读 `stat` 与 `/proc/self/mountinfo` 解析 procfs `/proc/oplus-votable` 与已挂载 debugfs 的 `<mount>/oplus-votable` 候选；多个完整候选优先 procfs。`VOT=` 显式路径严格匹配、不回退；自动模式在服务重探测时刷新。mountinfo 不可读、无已知覆盖挂载、挂载只读或目录缺失时一律 fail-closed。
 - **voter 能力门禁不降级**：仍要求至少一种实际可控协议（`UFCS_CURR` / `PPS_CURR`，或 AP `VOOC_CURR` + `voocphy_support`）以及 `FV_MAX`、`COOL_DOWN`、`CHG_DISABLE`，每个控制节点须同时存在 `status`、`force_val`、`force_active` 三个普通文件。发现阶段不读取 `status`、不试写；所有写路径须经当前选中根与节点三文件复核。`check-platform` 失败与 `recon` 都会输出候选、debugfs 挂载只读标志及缺失文件诊断。
 - **Android17 5.15 直连 SVOOC 上限后端（cap-only）**：严格 voter 检查失败后，若 `osrelease` KMI 精确为 `5.15-android13-8-4k`、`bin/ko/5.15-android13-8-4k.ko` 存在且 `vermagic` 为纯 `5.15.<数字>` 发布号并带精确 ABI 属性 `SMP preempt mod_unload modversions aarch64`，`check-platform` 返回 `route=a17-svooc-cap-only`；任意 `5.15.0-*` 弱串、缺属性或错误 ABI 均拒绝。该 ko 的 kprobe 位于实机 `oplus_chg` 的 `oplus_voocphy_set_fastchg_current` 原厂取 min 之后，仅把 `w3` 向下 cap 到 `svooc_ibus_ma` 档位（0 关闭，300..12700mA，100mA 步进），不抬升电流、不写 chip 字段。服务仅在 `a17_stat` 报告 `ok=1` 时做 SVOOC 上限与高温交还：温度达到 `engage_max` 写入 `logs/.ht_hold` 并清 0 交还原厂，回落至 `engage_resume` 才清除 `.ht_hold`（与 voter 闭环共用滞回锁存），避免阈值附近反复加流；**没有**恒压/温控反馈闭环，不启用旧 voter 闭环路径，`a17_stat` 缺失或 `ok=0` 时立即写 0 并退出。
+ - **A17 低电流满充误判保护（默认关闭，需 root 显式启用）**：针对实机观察到的原厂低电流 FULL 通知（`fastchg_notify:5`）在正常温度/约 80% SOC 时触发 `fastchg_to_normal` 退出快充，`cvchg.ko` 新增 `a17_full_guard`（默认 0）与只读 `a17_full_stat`（`ok seen suppressed passed armed`）。装载时校验 `oplus_voocphy_set_status_and_notify_ap` 与 `oplus_voocphy_curr_event_handle` 两段代码指纹并记录两个精确返回地址；仅当 `w1==5`、LR 精确命中这两处且 6s 租约有效时，把 `regs->pc` 设为 LR 并跳过该次通知，其它类型/调用点/指纹不匹配一律走原厂。守护服务仅在 A17 路由、cap 钩子就绪、VOOC 与 SVOOC_CV 开启且上限有效、充电在线、未高温锁存、`15.0°C <= 电池温度 < 43.0°C`、`VBAT <= 4350mV`、UI/真实 SOC 均 `<= 90%` 时每 2s 续租；停止服务、拔线、关闭 VOOC、超出安全窗口或服务异常时停止续租，租约最长 6s 到期恢复原厂，正常停服务会立即写 0。启用：`echo 1 > /sys/module/cvchg/parameters/a17_full_guard`；关闭：`echo 0 > /sys/module/cvchg/parameters/a17_full_guard`。默认关闭，必须先做 `guard=0` 基线确认属于误判再启用；若只是高 SOC 正常降流，不要启用。WebUI 在 A17 路由显示专用概览/诊断卡与保护租约状态，隐藏旧 voter 控件。
 - **5.15 内核选择安全**：5.15 只接受按 KMI 精确匹配的专用模块，绝不回退通用 `bin/cvchg.ko`、旧版或 6.x 残留 ko；无候选时记 `NoneAvailable`，不 insmod、不 rmmod 旧候选，仅在能通过用户态门禁时继续用户态模式。其它 5.15 固件（非该精确 KMI）同样不加载 5.15 专用模块。旧 `full/ladder/pdo/warm/SVOOC/T_FG` 等钩子面向 6.1–6.18，不适用于 Android17 实机。
-- **实机状态与诊断**：已在 OnePlus Open（Android17，5.15.197）只读确认 `oplus-votable` 不存在（voter 只在无线充电 WLS probe 时创建），旧 voter 用户态路线无法通过；5.15.197 `oplus_chg.ko` 的 A17 直连 ko 已离线编译并核对 13 个导入 CRC 全匹配，尚未实机加载。安装前保存 `check-platform` 的 `route=...` / `voter_discovery`；通过后 `recon` 查看 `platform_route=`、`a17_direct_candidate=`、`a17_direct_stat=` 与 `[VOTER_DISCOVERY]`（A17 路由下 `support=unsupported ... [voter route unavailable; a17-svooc-cap-only direct route available]` 表示 voter 不可用但直连可用，不是门禁失败）；重启后查 `cvchg.log` 的 `platform route: a17-svooc-cap-only` / `a17_stat ok=1`。未通过门禁明确中止，不降低 voter 安全要求。
+ - **实机状态与诊断**：已在 OnePlus Open（Android17，5.15.197）只读确认 `oplus-votable` 不存在（voter 只在无线充电 WLS probe 时创建），旧 voter 用户态路线无法通过；已有 cap-only 直连 ko 已在实机确认 `a17_stat ok=1` 及封顶/释放生效，新增低电流满充保护默认关闭，尚需按 `guard=0` 基线→启用→回退顺序实机验证。安装前保存 `check-platform` 的 `route=...` / `voter_discovery`；通过后 `recon` 查看 `platform_route=`、`a17_direct_candidate=`、`a17_direct_stat=` 与 `[VOTER_DISCOVERY]`（A17 路由下 `support=unsupported ... [voter route unavailable; a17-svooc-cap-only direct route available]` 表示 voter 不可用但直连可用，不是门禁失败）；重启后查 `cvchg.log` 的 `platform route: a17-svooc-cap-only` / `a17_stat ok=1`。A17 路由下状态额外输出 `A17_FULL_GUARD` / `A17_FULL_STAT`；`a17_full_stat ok=1` 才表示新保护钩子可用，`armed=1` 表示 6s 租约当前有效。未通过门禁明确中止，不降低 voter 安全要求。
 
 ---
 
