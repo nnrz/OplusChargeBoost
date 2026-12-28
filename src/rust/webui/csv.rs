@@ -166,10 +166,20 @@ pub(super) fn emit_csv_list_body(env: &SysEnv) -> String {
     out
 }
 
-fn is_plain_sample_note(note: &str) -> bool {
+pub(crate) fn is_plain_sample_note(note: &str) -> bool {
     if note.is_empty()
         || note == "stock"
         || note == "stock_tail"
+        || matches!(
+            note,
+            "a17_direct"
+                | "a17_hold"
+                | "a17_wait"
+                | "generic_cap"
+                | "generic_readonly"
+                | "generic_hold"
+                | "generic"
+        )
         || note.starts_with("adsp_assist")
     {
         return true;

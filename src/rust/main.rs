@@ -7,8 +7,10 @@ mod bundle;
 mod config;
 mod control;
 mod device;
+mod generic;
 mod netlink;
 mod power;
+mod session_log;
 mod service;
 mod sys;
 mod units;
@@ -18,7 +20,7 @@ mod webui;
 
 use std::process::ExitCode;
 
-use crate::config::{check_conf_file, conf_write_default_for_policy};
+use crate::config::{check_conf_file, conf_write_default_for_policy, load_config_and_policy};
 use crate::control::run_controller;
 use crate::device::{platform_preflight, run_recon, voter_discovery_report, DevicePolicy, PlatformRoute};
 use crate::netlink::wait_for_charger;
@@ -38,7 +40,7 @@ fn usage_text() -> String {
            cvchg uninstall        Stop service, restore nodes/hooks, rmmod\n  \
            cvchg recon            Read-only hardware, topology, FV & GKI CRC reconnaissance\n  \
            cvchg bundle [csv]     Export sanitized diagnostic .zip bundle to EXPORT_DIR\n  \
-           cvchg check-platform   Verify Oplus voter or Android17 direct-cap backend (install gate)\n  \
+           cvchg check-platform   Verify Oplus voter, A17 direct-cap, or generic power_supply route (install gate)\n  \
            cvchg init-conf        Generate device-calibrated default cvchg.conf\n  \
            cvchg check-conf       Read-only safety check of cvchg.conf against active device policy\n  \
            cvchg webui <cmd> ...  WebUI backend CLI (status/nodes/diag/set_conf/...)\n  \
@@ -103,6 +105,20 @@ fn main() -> ExitCode {
                             env.vot_dir.display()
                         );
                         println!("platform gate ok: route=a17-svooc-cap-only; no feedback controller; service verifies a17_stat before control");
+                    }
+                    PlatformRoute::GenericSysfs => {
+                        let (cfg, _) = load_config_and_policy(&env);
+                        let gs = crate::generic::generic_status_snapshot(&env, true, cfg.generic_cap_ma);
+                        println!(
+                            "platform ok: model={} series={} profile={} route=generic-sysfs mode={} node={} voter={}",
+                            policy.model,
+                            policy.cell_series.as_str(),
+                            policy.profile_label,
+                            gs.mode,
+                            if gs.node.is_empty() { "none" } else { &gs.node },
+                            env.voter.mode_str(),
+                        );
+                        println!("platform gate ok: route=generic-sysfs (power_supply telemetry, lower-only current cap, no cvchg.ko)");
                     }
                 }
                 0

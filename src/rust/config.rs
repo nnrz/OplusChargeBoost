@@ -90,6 +90,8 @@ pub struct Config {
     pub uv_target_mv: i64,
     /// Suppress ColorOS 1% super power saving mode while Mode A1 is enabled (0 = off, 1 = on).
     pub uv_no_super_ps: u8,
+    /// Generic sysfs route current cap in mA (`0` = read-only / disabled, else `300..=20000`).
+    pub generic_cap_ma: i64,
 }
 
 #[cfg(test)]
@@ -192,6 +194,7 @@ impl Config {
             uv_unlock_enable: 0,
             uv_target_mv: 0,
             uv_no_super_ps: 1,
+            generic_cap_ma: 0,
         }
     }
 
@@ -307,6 +310,7 @@ impl Config {
             "UV_UNLOCK_ENABLE" => self.uv_unlock_enable = parse_bool(val)?,
             "UV_TARGET_MV" => self.uv_target_mv = parse_num(val)?,
             "UV_NO_SUPER_PS" => self.uv_no_super_ps = parse_bool(val)?,
+            "GENERIC_CAP_MA" => self.generic_cap_ma = parse_num(val)?,
             _ => {
                 return Err(ConfError {
                     code: "unknown_key",
@@ -542,6 +546,9 @@ impl Config {
                 self.uv_target_mv = 0;
             }
         }
+        if self.generic_cap_ma != 0 && !(300..=20000).contains(&self.generic_cap_ma) {
+            self.generic_cap_ma = 0;
+        }
     }
 
     #[cfg(test)]
@@ -595,6 +602,9 @@ impl Config {
         }
         if self.svooc_cv_enable > 1 {
             return err("invalid_value", "SVOOC_CV_ENABLE");
+        }
+        if self.generic_cap_ma != 0 && !(300..=20000).contains(&self.generic_cap_ma) {
+            return err("invalid_value", "GENERIC_CAP_MA");
         }
         if self.ufcs_enable == 0 && self.vooc_enable == 0 && self.pps_enable == 0 {
             return err(
@@ -780,7 +790,7 @@ impl Config {
 
     pub fn emit_cfg_kv(&self) -> String {
         let mut s = String::with_capacity(1280);
-        let pairs: [(&str, i64); 56] = [
+        let pairs: [(&str, i64); 57] = [
             ("CFG_THERMAL_TARGET", self.thermal_target),
             ("CFG_DERATE_FLOOR_MA", self.derate_floor_ma),
             ("CFG_NIGHT_THERMAL_ENABLE", self.night_thermal_enable as i64),
@@ -837,6 +847,7 @@ impl Config {
             ("CFG_UV_UNLOCK_ENABLE", self.uv_unlock_enable as i64),
             ("CFG_UV_TARGET_MV", self.uv_target_mv),
             ("CFG_UV_NO_SUPER_PS", self.uv_no_super_ps as i64),
+            ("CFG_GENERIC_CAP_MA", self.generic_cap_ma),
         ];
         for (k, v) in pairs {
             s.push_str(k);
@@ -1232,7 +1243,11 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          # {uv_range_note}\n\
          # UV_UNLOCK_ENABLE={uv_unlock_enable}\n\
          # UV_TARGET_MV={uv_target_mv}      # 0=自动取本机标称下限，或填写安全范围内的目标单芯 mV\n\
-         # UV_NO_SUPER_PS={uv_no_super_ps}    # 1=启用解容时禁止 1% 自动进入超级省电\n",
+         # UV_NO_SUPER_PS={uv_no_super_ps}    # 1=启用解容时禁止 1% 自动进入超级省电\n\
+         \n\
+         # ---- 通用 power_supply 直连限流（非 oplus-votable 平台；仅低于原厂值才生效，绝不升流）----\n\
+         # 0=只读监测记录曲线（默认）；300..20000=目标限流 mA（高温/拔线/高SOC/退出自动恢复原厂值）\n\
+         # GENERIC_CAP_MA={generic_cap_ma}\n",
         policy.model,
         series_str,
         policy.profile_label,
@@ -1300,6 +1315,7 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         uv_unlock_enable = cfg.uv_unlock_enable,
         uv_target_mv = cfg.uv_target_mv,
         uv_no_super_ps = cfg.uv_no_super_ps,
+        generic_cap_ma = cfg.generic_cap_ma,
     )
 }
 

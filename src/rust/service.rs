@@ -17,7 +17,12 @@ use crate::device::{
     a17_direct_hook_ready, a17_direct_stat, a17_full_guard_requested, a17_full_stat,
     platform_preflight, select_ko_for_kernel, DevicePolicy, KoSelection, PlatformCaps, PlatformRoute,
 };
+use crate::generic::{
+    apply_generic_cap_step, discover_generic, read_generic_telemetry, restore_generic_cap,
+    GenericGateInput,
+};
 use crate::netlink::wait_for_charger;
+use crate::session_log::{SessionCsvLogger, SessionSample};
 use crate::sys::{
     chmod_mode, classify_module_argv, clear_all_forces, clear_control_forces, clear_kernel_hooks,
     cvchg_loaded, find_cmd, find_module_pids, format_ymd_hms, ht_hold_clear, ht_hold_exists,
@@ -1026,10 +1031,7 @@ pub(crate) fn a17_full_guard_safe(obs: &A17FullGuardObs) -> bool {
     let (Some(ui_soc), Some(batt_soc)) = (obs.ui_soc, obs.batt_soc) else {
         return false;
     };
-    if ui_soc < 0 || batt_soc < 0 || ui_soc > A17_FULL_SOC_MAX || batt_soc > A17_FULL_SOC_MAX {
-        return false;
-    }
-    true
+    !(ui_soc < 0 || batt_soc < 0 || ui_soc > A17_FULL_SOC_MAX || batt_soc > A17_FULL_SOC_MAX)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1065,7 +1067,7 @@ impl A17FullGuardLease {
 
     pub(crate) fn active(&self, now_ms: u64) -> bool {
         self.last_renew_ms
-            .map_or(false, |last| now_ms.saturating_sub(last) < A17_FULL_LEASE_MS)
+            .is_some_and(|last| now_ms.saturating_sub(last) < A17_FULL_LEASE_MS)
     }
 
     pub(crate) fn clear(&mut self) {
@@ -1103,6 +1105,12 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
         "platform gate ok: route=a17-svooc-cap-only (direct SVOOC upper current cap, no full feedback controller); a17_stat ok=1",
     );
 
+    let mut session_log = SessionCsvLogger::new(env, dev.cell_series);
+    append_log(
+        log_path,
+        &format!("a17 session csv recording: {}", session_log.csv_path().display()),
+    );
+    let mut last_a17_sample: Option<SessionSample> = None;
     let mut applied: Option<i64> = None;
     let mut last_failed: Option<i64> = None;
     let loop_start = Instant::now();
@@ -1121,6 +1129,7 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
                 log_path,
                 "A17_DIRECT_HOOK_LOST (a17_stat missing/ok=0); clearing cap and exiting",
             );
+            session_log.finish(None);
             return 0;
         }
         let (cfg, policy) = load_config_and_policy(env);
@@ -1235,14 +1244,194 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
                 full_error_logged = true;
             }
         }
+        if let Some(b) = batt.as_ref() {
+            let note: &'static str = if hold {
+                "a17_hold"
+            } else if desired > 0 {
+                "a17_direct"
+            } else {
+                "a17_wait"
+            };
+            let sample = SessionSample {
+                soc: b.ui_soc,
+                vbat_mv: b.vbat_mv,
+                ibat_ma: b.ibat_raw,
+                temp01: b.batt_temp,
+                vbus_mv: b.wired_vbus_mv,
+                chgtype: b.charge_type,
+                target_ma: desired,
+                note,
+                phase: if hold { "high_temp" } else if desired > 0 { "engaged" } else { "idle" },
+                engaged: desired > 0 && !hold,
+                cv_only: false,
+                ceiling_ma: desired,
+                thermal_pred: 0,
+                timer_count: 0,
+                drop_count: 0,
+                proto_replug_mask: 0,
+            };
+            session_log.record(&sample);
+            last_a17_sample = Some(sample);
+        }
         sleep_stop_aware(2000);
     }
     let _ = crate::sys::cv_set(env, "svooc_ibus_ma", "0");
     let _ = crate::sys::cv_set(env, "a17_full_guard", "0");
+    let final_sample = last_a17_sample.map(|mut s| {
+        s.target_ma = 0;
+        s.engaged = false;
+        s
+    });
+    session_log.finish(final_sample.as_ref());
     full_lease.clear();
     append_log(
         log_path,
         "a17 direct service stopping; svooc_ibus_ma and a17_full_guard restored to 0",
+    );
+    0
+}
+
+/// Generic power_supply route: pure sysfs telemetry + optional lower-only current cap.
+/// Never loads cvchg.ko and never writes Oplus votables or kernel hooks.
+fn run_generic_sysfs(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -> i32 {
+    if !env.conf_path.is_file() {
+        let ok = conf_write_default_for_policy(env, dev, false);
+        append_log(
+            log_path,
+            &format!("generated initial cvchg.conf for generic route (ok={})", ok),
+        );
+    }
+    let initial_caps = discover_generic(env);
+    let node_desc = initial_caps
+        .as_ref()
+        .and_then(|c| c.cap_node.as_ref())
+        .map_or_else(|| "none (read-only)".to_string(), |n| n.path.display().to_string());
+    let batt_dir_desc = initial_caps
+        .as_ref()
+        .map_or_else(|| env.ps_batt_dir.display().to_string(), |c| c.batt_dir.display().to_string());
+    append_log(
+        log_path,
+        &format!(
+            "platform gate ok: route=generic-sysfs batt_dir={} node={} (no cvchg.ko, no oplus voter/hook writes)",
+            batt_dir_desc, node_desc
+        ),
+    );
+
+    let mut session_log = SessionCsvLogger::new(env, dev.cell_series);
+    append_log(
+        log_path,
+        &format!("generic session csv recording: {}", session_log.csv_path().display()),
+    );
+    let mut last_online = 0i64;
+    let mut last_sample: Option<SessionSample> = None;
+
+    loop {
+        if SVC_STOP.load(Ordering::Relaxed) {
+            break;
+        }
+        let (cfg, policy) = load_config_and_policy(env);
+        let caps_opt = discover_generic(env);
+        let t = read_generic_telemetry(env);
+        let active_ct = (t.charge_type > 0).then_some(t.charge_type);
+        let tb = read_effective_temp_bounds(env, &cfg, &policy, active_ct);
+        let hold = latch_high_temp_hold(
+            env,
+            if t.valid { Some(t.batt_temp01) } else { None },
+            tb.engage_max.0,
+            tb.engage_resume.0,
+            log_path,
+        );
+
+        let applied_ma = match caps_opt.as_ref() {
+            Some(c) if t.valid => {
+                let target_raw = c
+                    .cap_node
+                    .as_ref()
+                    .map_or(0, |n| n.ma_to_raw(cfg.generic_cap_ma));
+                let stock_raw = c
+                    .cap_node
+                    .as_ref()
+                    .map_or(0, |n| crate::generic::effective_stock_raw(env, &n.path).unwrap_or(n.stock_raw));
+                let series = if policy.cell_series.as_u8() != 0 {
+                    policy.cell_series.as_u8()
+                } else {
+                    c.cell_series
+                };
+                let input = GenericGateInput {
+                    cap_ma: cfg.generic_cap_ma,
+                    wired_online: t.wired_online == 1,
+                    high_temp_hold: hold,
+                    batt_temp01: t.batt_temp01,
+                    vbat_mv: t.vbat_mv,
+                    cell_series: series,
+                    soc: t.ui_soc,
+                    target_raw,
+                    stock_raw,
+                };
+                apply_generic_cap_step(env, c, &input)
+            }
+            _ => {
+                if !env.dry_run {
+                    let _ = restore_generic_cap(env);
+                }
+                0
+            }
+        };
+
+        let note: &'static str = if hold {
+            "generic_hold"
+        } else if applied_ma > 0 {
+            "generic_cap"
+        } else if cfg.generic_cap_ma > 0 {
+            "generic"
+        } else {
+            "generic_readonly"
+        };
+        if t.wired_online == 1 || last_online == 1 {
+            let sample = SessionSample {
+                soc: t.ui_soc,
+                vbat_mv: t.vbat_mv,
+                ibat_ma: t.ibat_ma_raw,
+                temp01: t.batt_temp01,
+                vbus_mv: t.vbus_mv,
+                chgtype: t.charge_type,
+                target_ma: applied_ma,
+                note,
+                phase: if hold {
+                    "high_temp"
+                } else if applied_ma > 0 {
+                    "engaged"
+                } else {
+                    "idle"
+                },
+                engaged: applied_ma > 0 && !hold,
+                cv_only: false,
+                ceiling_ma: applied_ma,
+                thermal_pred: 0,
+                timer_count: 0,
+                drop_count: 0,
+                proto_replug_mask: 0,
+            };
+            session_log.record(&sample);
+            last_sample = Some(sample);
+        }
+        last_online = t.wired_online;
+        sleep_stop_aware(2000);
+    }
+
+    if !env.dry_run {
+        let _ = restore_generic_cap(env);
+    }
+    let final_sample = last_sample.map(|mut s| {
+        s.target_ma = 0;
+        s.engaged = false;
+        s
+    });
+    session_log.finish(final_sample.as_ref());
+    let _ = fs::remove_file(env.thermal_file());
+    append_log(
+        log_path,
+        "generic sysfs service stopping; stock current restored and state cleaned",
     );
     0
 }
@@ -1379,6 +1568,17 @@ pub fn run_service(mut env: SysEnv) -> i32 {
                 ),
             );
             return run_a17_direct_svooc_cap(&env, &log_path, &dev);
+        }
+        Ok(PlatformRoute::GenericSysfs) => {
+            append_log(
+                &log_path,
+                &format!(
+                    "platform route: generic-sysfs voter_mode={} voter_selected={}",
+                    env.voter.mode_str(),
+                    env.voter.selected_str()
+                ),
+            );
+            return run_generic_sysfs(&env, &log_path, &dev);
         }
         Ok(PlatformRoute::Voter) => {}
         Err(reason) => {

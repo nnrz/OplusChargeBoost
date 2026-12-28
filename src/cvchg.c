@@ -5261,22 +5261,22 @@ puc_skip:;
 
 	/* 钩子 G：33W PPS 机型免 DTBO 运行期 55W 过流门槛对齐（默认关闭） */
 	pps_ibat_init_hook();
- 	} else {
- 		/* 5.15（Android17 实机）仅注册 A17 直连钩子：旧 6.x 的 puc/vote/warm/pdo/
- 		 * svooc/tfg 指纹扫描器在此构建中不执行，避免同名但布局不同的意外注册。 */
- 		a17_init_hooks();
- 	}
+	} else {
+		/* 5.15（Android17 实机）仅注册 A17 直连钩子：旧 6.x 的 puc/vote/warm/pdo/
+		 * svooc/tfg 指纹扫描器在此构建中不执行，避免同名但布局不同的意外注册。 */
+		a17_init_hooks();
+	}
 
 	/* 所有钩子都没挂上 -> 模块没有任何作用，拒绝加载（fail-safe） */
 	if (!puc_kp_ok && !vote_kp_ok && !warm_ufcs_mon_ok && !warm_pps_mon_ok &&
 	    !pdo_kp_ok && !svooc_curr_kp_ok && !svooc_notify_kp_ok && !svooc_txbuff_kp_ok &&
 	    !svooc_warm_kp_ok && !svooc_allow_warm_kp_ok && !svooc_vphy_warm_kp_ok &&
- 	    !tfg_kp_ok && !pps_ibat_kp_ok && !a17_curr_kp_ok) {
+	    !tfg_kp_ok && !pps_ibat_kp_ok && !a17_curr_kp_ok) {
 		pr_err("cvchg: 所有钩子都未注册成功，拒绝加载\n");
 		return -ENOENT;
 	}
 
- 	pr_info("cvchg: ready (abi=%d puc=%d vote=%d warm_ufcs=%d/%d warm_pps=%d/%d pdo=%d svooc=%d/%d/%d+%d/%d+tx=%d tfg=%d pps55=%d a17=%d) —— 默认全关\n",
+	pr_info("cvchg: ready (abi=%d puc=%d vote=%d warm_ufcs=%d/%d warm_pps=%d/%d pdo=%d svooc=%d/%d/%d+%d/%d+tx=%d tfg=%d pps55=%d a17=%d) —— 默认全关\n",
 		CVCHG_KO_ABI,
 		puc_kp_ok ? 1 : 0, vote_kp_ok ? 1 : 0,
 		warm_ufcs_mon_ok ? 1 : 0, warm_ufcs_gw_ok ? 1 : 0,
@@ -5285,7 +5285,7 @@ puc_skip:;
 		svooc_curr_kp_ok ? 1 : 0, svooc_notify_kp_ok ? 1 : 0,
 		svooc_warm_kp_ok ? 1 : 0, svooc_allow_warm_kp_ok ? 1 : 0,
 		svooc_vphy_warm_kp_ok ? 1 : 0, svooc_txbuff_kp_ok ? 1 : 0,
- 		tfg_kp_ok ? 1 : 0, pps_ibat_scan_ok ? 1 : 0, a17_curr_kp_ok ? 1 : 0);
+		tfg_kp_ok ? 1 : 0, pps_ibat_scan_ok ? 1 : 0, a17_curr_kp_ok ? 1 : 0);
 	return 0;
 }
 
@@ -5303,16 +5303,16 @@ static void __exit cvchg_exit(void)
 	WRITE_ONCE(svooc_init_cap_ma, 0);
 	WRITE_ONCE(pps_unlock_55w, 0);
 	WRITE_ONCE(pps_ibat_target_ma, 0);
- 	WRITE_ONCE(a17_full_guard, 0);
- 	WRITE_ONCE(a17_full_until, 0);
- 	if (a17_full_kp_ok) {
- 		unregister_kprobe(&a17_full_kp);
- 		a17_full_kp_ok = false;
- 	}
- 	if (a17_curr_kp_ok) {
- 		unregister_kprobe(&a17_curr_kp);
- 		a17_curr_kp_ok = false;
- 	}
+	WRITE_ONCE(a17_full_guard, 0);
+	WRITE_ONCE(a17_full_until, 0);
+	if (a17_full_kp_ok) {
+		unregister_kprobe(&a17_full_kp);
+		a17_full_kp_ok = false;
+	}
+	if (a17_curr_kp_ok) {
+		unregister_kprobe(&a17_curr_kp);
+		a17_curr_kp_ok = false;
+	}
 
 	/* 先反注册全部 kprobe，确保没有在途回调会在 restore 之后把改写值再写回去 */
 	if (tfg_kp_ok) {

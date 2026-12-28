@@ -131,10 +131,13 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
     let ht_active = read_ht_active_fast(env, pids.ctl_pid);
     let ht_hold = ht_hold_status(env, &cfg, &policy, None, None, pids.ctl_pid, ht_active);
 
-    // A17 direct mode has no legacy controller/votable backend. The service
-    // re-reads conf every tick, so a config change must not touch old nodes or
+    // A17 direct / generic sysfs modes have no legacy controller/votable backend. The
+    // service re-reads conf every tick, so a config change must not touch old nodes or
     // demand a replug after a harmless no-op sync.
-    if matches!(platform_preflight(env), Ok(PlatformRoute::A17DirectSvoocCap { .. })) {
+    if matches!(
+        platform_preflight(env),
+        Ok(PlatformRoute::A17DirectSvoocCap { .. } | PlatformRoute::GenericSysfs)
+    ) {
         return (
             0,
             format!(
@@ -244,7 +247,10 @@ pub fn cmd_reset_conf(env: &SysEnv) -> (i32, String) {
     let ht_active = read_ht_active_fast(env, pids.ctl_pid);
     let ht_hold = ht_hold_status(env, &cfg, &policy, None, None, pids.ctl_pid, ht_active);
 
-    if matches!(platform_preflight(env), Ok(PlatformRoute::A17DirectSvoocCap { .. })) {
+    if matches!(
+        platform_preflight(env),
+        Ok(PlatformRoute::A17DirectSvoocCap { .. } | PlatformRoute::GenericSysfs)
+    ) {
         return (
             0,
             format!(

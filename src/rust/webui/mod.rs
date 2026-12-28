@@ -20,7 +20,9 @@ pub use ops::{
 };
 pub use status::cmd_status;
 #[cfg(test)]
-pub(crate) use status::{classify_idle_phase, read_ht_active_fast};
+pub(crate) use csv::is_plain_sample_note;
+#[cfg(test)]
+pub(crate) use status::{classify_idle_phase, read_ht_active_fast, status_snapshot};
 
 pub(super) fn err_out(code: &str, detail: Option<&str>) -> String {
     let mut s = format!("RESULT=err\nCODE={}\nERR={}\n", code, code);

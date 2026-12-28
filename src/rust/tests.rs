@@ -2184,6 +2184,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_UV_UNLOCK_ENABLE=0\n",
             "CFG_UV_TARGET_MV=0\n",
             "CFG_UV_NO_SUPER_PS=1\n",
+            "CFG_GENERIC_CAP_MA=0\n",
         )
     );
 
@@ -2240,6 +2241,11 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "A17_DIRECT_READY=0\n",
         "A17_FULL_GUARD=\n",
         "A17_FULL_STAT=\n",
+        "GENERIC_MODE=readonly\n",
+        "GENERIC_NODE=\n",
+        "GENERIC_STOCK_MA=0\n",
+        "GENERIC_MAX_MA=0\n",
+        "GENERIC_APPLIED_MA=0\n",
         "PUC_PATCHED=2\n",
         "PUC_SKIPPED=0\n",
         "VBAT_MV=4420\n",
@@ -12968,6 +12974,571 @@ fn test_real_fcc_and_overview_battery_metrics_in_status() {
         crate::sys::read_trimmed(&env.oplus_mms_gauge_dir.join("item_id")).as_deref(),
         Some("3")
     );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+// ============================================================================
+// Generic power_supply route & shared session CSV logger tests
+// ============================================================================
+
+fn setup_generic_ps_tree(ps_root: &std::path::Path) -> PathBuf {
+    let batt = ps_root.join("battery");
+    let usb = ps_root.join("usb");
+    fs::create_dir_all(&batt).unwrap();
+    fs::create_dir_all(&usb).unwrap();
+    fs::write(batt.join("type"), "Battery\n").unwrap();
+    fs::write(batt.join("voltage_now"), "4250000\n").unwrap();
+    fs::write(batt.join("capacity"), "50\n").unwrap();
+    fs::write(batt.join("temp"), "320\n").unwrap();
+    fs::write(batt.join("status"), "Charging\n").unwrap();
+    fs::write(batt.join("current_now"), "3000000\n").unwrap();
+    fs::write(batt.join("voltage_max_design"), "4500000\n").unwrap();
+    fs::write(usb.join("type"), "USB\n").unwrap();
+    fs::write(usb.join("online"), "1\n").unwrap();
+    fs::write(usb.join("voltage_now"), "9000000\n").unwrap();
+    fs::write(usb.join("current_max"), "2000000\n").unwrap();
+    fs::write(usb.join("usb_type"), "DCP\n").unwrap();
+    batt
+}
+
+fn write_test_fake_ko(path: &std::path::Path, vermagic: &str) {
+    let mod_off = 64usize;
+    let modinfo = format!("vermagic={}\0name=cvchg\0\0", vermagic);
+    let modinfo = modinfo.as_bytes();
+    let shstr = b"\0.modinfo\0.mod\0.shstrtab\0";
+    let shstr_off = mod_off + modinfo.len();
+    let shoff = (shstr_off + shstr.len() + 7) & !7;
+    let mut data = vec![0u8; shoff + 3 * 64];
+    data[0..4].copy_from_slice(b"\x7fELF");
+    data[4] = 2;
+    data[5] = 1;
+    data[0x28..0x30].copy_from_slice(&(shoff as u64).to_le_bytes());
+    data[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes());
+    data[0x3c..0x3e].copy_from_slice(&3u16.to_le_bytes());
+    data[0x3e..0x40].copy_from_slice(&2u16.to_le_bytes());
+    data[mod_off..mod_off + modinfo.len()].copy_from_slice(modinfo);
+    data[shstr_off..shstr_off + shstr.len()].copy_from_slice(shstr);
+    let mut sec = |idx: usize, name: u32, ty: u32, off: usize, size: usize| {
+        let h = shoff + idx * 64;
+        data[h..h + 4].copy_from_slice(&name.to_le_bytes());
+        data[h + 4..h + 8].copy_from_slice(&ty.to_le_bytes());
+        data[h + 0x18..h + 0x20].copy_from_slice(&(off as u64).to_le_bytes());
+        data[h + 0x20..h + 0x28].copy_from_slice(&(size as u64).to_le_bytes());
+        data[h + 0x30..h + 0x38].copy_from_slice(&1u64.to_le_bytes());
+    };
+    sec(1, 1, 1, mod_off, modinfo.len());
+    sec(2, 10, 3, shstr_off, shstr.len());
+    fs::write(path, data).unwrap();
+}
+
+#[test]
+fn test_generic_cap_config_parse_validate_sanitize_persist_emit() {
+    let (base, env) = make_temp_env("gen_cfg");
+    let pol = DevicePolicy::resolve(&env, 0);
+    let def = Config::default_for(&pol);
+    assert_eq!(def.generic_cap_ma, 0);
+    assert!(def.validate_for(&pol).is_ok());
+    assert!(def.emit_cfg_kv().contains("CFG_GENERIC_CAP_MA=0\n"));
+    let tmpl = render_default_conf_for_policy(&pol);
+    assert!(tmpl.contains("# GENERIC_CAP_MA=0"), "{}", tmpl);
+
+    for good in [0, 300, 4500, 20000] {
+        let txt = format!("GENERIC_CAP_MA={}\n", good);
+        let c = Config::parse_str_for(&txt, &pol);
+        assert_eq!(c.generic_cap_ma, good);
+        assert!(c.validate_for(&pol).is_ok(), "{}", good);
+    }
+    for bad in [1, 100, 299, 20001, 50000] {
+        let mut c = def.clone();
+        c.generic_cap_ma = bad;
+        let e = c.validate_for(&pol).unwrap_err();
+        assert_eq!(e.code, "invalid_value");
+        assert_eq!(e.detail, "GENERIC_CAP_MA");
+        c.sanitize_for(&pol);
+        assert_eq!(c.generic_cap_ma, 0, "sanitize {}", bad);
+    }
+
+    let mut c = def.clone();
+    assert!(c.set_var("GENERIC_CAP_MA", "6000").is_ok());
+    assert_eq!(c.generic_cap_ma, 6000);
+    let err = c.set_var("GENERIC_CAP_MA", "abc").unwrap_err();
+    assert_eq!(err.code, "invalid_value");
+
+    // Persist through conf_update_keys + reload and emit.
+    assert!(conf_update_keys(&env, &["GENERIC_CAP_MA=3800".to_string()], false));
+    let (reloaded, _) = load_config_and_policy(&env);
+    assert_eq!(reloaded.generic_cap_ma, 3800);
+    assert!(reloaded.emit_cfg_kv().contains("CFG_GENERIC_CAP_MA=3800\n"));
+    let raw = fs::read_to_string(&env.conf_path).unwrap();
+    assert!(raw.contains("GENERIC_CAP_MA=3800\n"));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_generic_discovery_telemetry_units_and_route_preflight() {
+    use crate::device::{platform_preflight, PlatformRoute};
+    use crate::generic::{
+        discover_generic, generic_sysfs_available, read_generic_telemetry,
+    };
+
+    // Non-Oplus fixture: voter nodes absent, non-A17 KMI, standard power_supply present.
+    let (base, env) = make_temp_env("gen_disc");
+    let ps_root = base.join("ps_main");
+    let batt = setup_generic_ps_tree(&ps_root);
+    let mut env = env;
+    env.ps_batt_dir = ps_root.join("nonexistent_batt_name");
+    fs::remove_dir_all(&env.vot_dir).unwrap();
+
+    // Sibling `battery` dir discovered via parent scan with type=Battery.
+    assert_eq!(batt, ps_root.join("battery"));
+    assert!(generic_sysfs_available(&env));
+    assert_eq!(platform_preflight(&env), Ok(PlatformRoute::GenericSysfs));
+
+    // Read-only when no writable current-limit node exists.
+    let ro_caps = discover_generic(&env).unwrap();
+    assert_eq!(ro_caps.batt_dir, batt);
+    assert!(ro_caps.cap_node.is_none());
+    assert_eq!(ro_caps.cell_series, 1);
+
+    // Telemetry: uV->mV, uA->mA negative while Charging, temp tenths, charge_type DCP->4.
+    let t = read_generic_telemetry(&env);
+    assert!(t.valid);
+    assert_eq!(t.vbat_mv, 4250);
+    assert_eq!(t.ibat_ma_raw, -3000);
+    assert_eq!(t.ui_soc, 50);
+    assert_eq!(t.batt_soc, 50);
+    assert_eq!(t.batt_temp01, 320);
+    assert_eq!(t.shell_temp01, 320);
+    assert_eq!(t.wired_online, 1);
+    assert_eq!(t.charge_type, 4);
+    assert_eq!(t.vbus_mv, 9000);
+    assert_eq!(t.adp_power_mw, 18000);
+
+    // Discharging flips sign to positive; milli-C temp and charge_now/charge_full SOC work.
+    fs::write(batt.join("status"), "Discharging\n").unwrap();
+    fs::write(batt.join("current_now"), "1500000\n").unwrap();
+    fs::write(batt.join("temp"), "28900\n").unwrap();
+    fs::write(batt.join("online"), "0\n").unwrap();
+    fs::remove_file(batt.join("capacity")).unwrap();
+    fs::write(batt.join("charge_now"), "4000000\n").unwrap();
+    fs::write(batt.join("charge_full"), "8000000\n").unwrap();
+    let usb_dir = batt.parent().unwrap().join("usb");
+    fs::write(usb_dir.join("online"), "0\n").unwrap();
+    fs::write(usb_dir.join("usb_type"), "PD_PPS\n").unwrap();
+    let t2 = read_generic_telemetry(&env);
+    assert_eq!(t2.ibat_ma_raw, 1500);
+    assert_eq!(t2.batt_temp01, 289);
+    assert_eq!(t2.ui_soc, 50);
+    assert_eq!(t2.batt_soc, 50);
+    assert_eq!(t2.wired_online, 0);
+    assert_eq!(t2.charge_type, 6);
+
+    // Restore charging for charge_type mappings.
+    fs::write(batt.join("status"), "Charging\n").unwrap();
+    fs::write(batt.join("capacity"), "60\n").unwrap();
+    fs::write(usb_dir.join("online"), "1\n").unwrap();
+    for (usb_ty, want) in [("SVOOC", 14), ("UFCS", 15), ("SDP", 1)] {
+        fs::write(usb_dir.join("usb_type"), format!("{}\n", usb_ty)).unwrap();
+        assert_eq!(read_generic_telemetry(&env).charge_type, want, "{}", usb_ty);
+    }
+    fs::write(usb_dir.join("usb_type"), "DCP\n").unwrap();
+
+    // Whitelist fixed order: constant_charge_current_max > input_current_limit > ... > current_max.
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(batt.join("current_max"), "7000\n").unwrap();
+    fs::write(batt.join("input_current_limit"), "5000000\n").unwrap();
+    let c1 = discover_generic(&env).unwrap().cap_node.unwrap();
+    assert_eq!(c1.path, batt.join("input_current_limit"));
+    assert!(c1.microamp);
+    assert_eq!(c1.stock_raw, 5_000_000);
+    assert_eq!(c1.stock_ma, 5000);
+    assert_eq!(c1.ma_to_raw(3000), 3_000_000);
+    assert_eq!(c1.raw_to_ma(5_000_000), 5000);
+
+    // mA unit heuristic when raw <= 100_000, skipped when higher-priority node is 0444.
+    fs::write(batt.join("constant_charge_current_max"), "6000\n").unwrap();
+    fs::set_permissions(
+        batt.join("constant_charge_current_max"),
+        fs::Permissions::from_mode(0o444),
+    ).unwrap();
+    fs::remove_file(batt.join("input_current_limit")).unwrap();
+    fs::write(batt.join("charge_control_limit"), "4000\n").unwrap();
+    let c2 = discover_generic(&env).unwrap().cap_node.unwrap();
+    assert_eq!(c2.path, batt.join("charge_control_limit"));
+    assert!(!c2.microamp);
+    assert_eq!(c2.ma_to_raw(1500), 1500);
+    assert_eq!(c2.raw_to_ma(4000), 4000);
+
+    // Invalid battery dir (type != Battery) fails preflight closed when voter absent.
+    fs::write(batt.join("type"), "Mains\n").unwrap();
+    assert!(!generic_sysfs_available(&env));
+    assert!(platform_preflight(&env).is_err());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_decide_generic_cap_safety_boundaries() {
+    use crate::generic::{decide_generic_cap, GenericGateInput};
+    let base = GenericGateInput {
+        cap_ma: 3000,
+        wired_online: true,
+        high_temp_hold: false,
+        batt_temp01: 320,
+        vbat_mv: 4200,
+        cell_series: 1,
+        soc: 50,
+        target_raw: 3_000_000,
+        stock_raw: 5_000_000,
+    };
+    assert_eq!(decide_generic_cap(&base), Some(3_000_000));
+
+    let mut t = base;
+    t.batt_temp01 = 429;
+    assert_eq!(decide_generic_cap(&t), Some(3_000_000), "42.9C allowed");
+    t.batt_temp01 = 430;
+    assert_eq!(decide_generic_cap(&t), None, "43.0C blocked");
+    t.batt_temp01 = 150;
+    assert!(decide_generic_cap(&t).is_some());
+    t.batt_temp01 = 149;
+    assert!(decide_generic_cap(&t).is_none());
+
+    assert!(decide_generic_cap(&GenericGateInput { high_temp_hold: true, ..base }).is_none());
+    assert!(decide_generic_cap(&GenericGateInput { wired_online: false, ..base }).is_none());
+    assert!(decide_generic_cap(&GenericGateInput { cap_ma: 0, ..base }).is_none());
+
+    assert!(decide_generic_cap(&GenericGateInput { soc: 95, ..base }).is_some());
+    assert!(decide_generic_cap(&GenericGateInput { soc: 96, ..base }).is_none());
+
+    // Per-cell voltage <= 4500 mV (scaled by cell_series).
+    assert!(decide_generic_cap(&GenericGateInput { vbat_mv: 4500, cell_series: 1, ..base }).is_some());
+    assert!(decide_generic_cap(&GenericGateInput { vbat_mv: 4501, cell_series: 1, ..base }).is_none());
+    assert!(decide_generic_cap(&GenericGateInput { vbat_mv: 9000, cell_series: 2, ..base }).is_some());
+    assert!(decide_generic_cap(&GenericGateInput { vbat_mv: 9002, cell_series: 2, ..base }).is_none());
+
+    // NEVER raise current: target >= stock rejected.
+    assert!(decide_generic_cap(&GenericGateInput { target_raw: 5_000_000, ..base }).is_none());
+    assert!(decide_generic_cap(&GenericGateInput { target_raw: 6_000_000, ..base }).is_none());
+    assert!(decide_generic_cap(&GenericGateInput { target_raw: 0, ..base }).is_none());
+}
+
+#[test]
+fn test_generic_apply_and_restore_stock_only_saved_path() {
+    use crate::generic::{
+        apply_generic_cap_step, discover_generic, effective_stock_raw, restore_generic_cap,
+        GenericGateInput,
+    };
+    let (base, env) = make_temp_env("gen_restore");
+    let batt = setup_generic_ps_tree(&base.join("ps_restore"));
+    let mut env = env;
+    env.ps_batt_dir = batt.clone();
+    fs::remove_dir_all(&env.vot_dir).unwrap();
+    let node_path = batt.join("input_current_limit");
+    fs::write(&node_path, "5000000\n").unwrap();
+    let decoy = batt.join("fast_charge_current");
+    fs::write(&decoy, "8000000\n").unwrap();
+
+    let caps = discover_generic(&env).unwrap();
+    let input = GenericGateInput {
+        cap_ma: 2000,
+        wired_online: true,
+        high_temp_hold: false,
+        batt_temp01: 300,
+        vbat_mv: 4200,
+        cell_series: 1,
+        soc: 40,
+        target_raw: caps.cap_node.as_ref().unwrap().ma_to_raw(2000),
+        stock_raw: caps.cap_node.as_ref().unwrap().stock_raw,
+    };
+    assert_eq!(apply_generic_cap_step(&env, &caps, &input), 2000);
+    assert_eq!(fs::read_to_string(&node_path).unwrap().trim(), "2000000");
+    assert!(env.log_dir.join(".generic_cap_orig").is_file());
+    assert_eq!(effective_stock_raw(&env, &node_path), Some(5_000_000));
+
+    // Idempotent re-tick while already capped (live raw == target, orig stays 5000000).
+    let caps2 = discover_generic(&env).unwrap();
+    assert_eq!(apply_generic_cap_step(&env, &caps2, &input), 2000);
+    assert_eq!(fs::read_to_string(&node_path).unwrap().trim(), "2000000");
+    assert_eq!(effective_stock_raw(&env, &node_path), Some(5_000_000));
+
+    // Restore on unplug restores ONLY orig raw on the saved path.
+    let unplug = GenericGateInput { wired_online: false, target_raw: 2_000_000, stock_raw: 5_000_000, ..input };
+    assert_eq!(apply_generic_cap_step(&env, &caps2, &unplug), 0);
+    assert_eq!(fs::read_to_string(&node_path).unwrap().trim(), "5000000");
+    assert_eq!(fs::read_to_string(&decoy).unwrap().trim(), "8000000");
+
+    // Re-apply and verify dry_run never writes + explicit restore_generic_cap + stop_and_clear.
+    assert_eq!(apply_generic_cap_step(&env, &caps2, &input), 2000);
+    assert!(restore_generic_cap(&env));
+    assert_eq!(fs::read_to_string(&node_path).unwrap().trim(), "5000000");
+
+    assert_eq!(apply_generic_cap_step(&env, &caps2, &input), 2000);
+    let mut dry = env.clone();
+    dry.dry_run = true;
+    assert!(restore_generic_cap(&dry));
+    assert_eq!(fs::read_to_string(&node_path).unwrap().trim(), "2000000", "dry_run must not write");
+    assert_eq!(apply_generic_cap_step(&dry, &caps2, &GenericGateInput { target_raw: 1_500_000, ..input }), 1500);
+    assert_eq!(fs::read_to_string(&node_path).unwrap().trim(), "2000000", "dry_run apply no write");
+
+    let out = crate::webui::cmd_stop_and_clear(&env);
+    assert!(out.contains("RESULT=ok"), "{}", out);
+    assert_eq!(fs::read_to_string(&node_path).unwrap().trim(), "5000000");
+    assert_eq!(fs::read_to_string(&decoy).unwrap().trim(), "8000000");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_generic_webui_conf_reset_and_status_telemetry_phase() {
+    use crate::generic::{
+        apply_generic_cap_step, discover_generic, GenericGateInput,
+    };
+    use crate::sys::ModulePids;
+
+    let (base, env) = make_temp_env("gen_webui");
+    let batt = setup_generic_ps_tree(&base.join("ps_webui"));
+    let mut env = env;
+    env.ps_batt_dir = batt.clone();
+    fs::remove_dir_all(&env.vot_dir).unwrap();
+
+    // Sentinel hook/voter-adjacent params that must survive generic set_conf/reset_conf.
+    fs::write(env.cvchg_param_dir.join("full_hook"), "Y\n").unwrap();
+    fs::write(env.cvchg_param_dir.join("ladder_hook"), "2\n").unwrap();
+    fs::write(env.cvchg_param_dir.join("svooc_init_cap_ma"), "777\n").unwrap();
+
+    let (rc, out) = dispatch_webui(&env, &["set_conf".into(), "GENERIC_CAP_MA=2000".into()]);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("RESULT=ok\nCODE=ok\nREPLUG_REQUIRED=0\n"), "{}", out);
+    assert_eq!(fs::read_to_string(env.cvchg_param_dir.join("full_hook")).unwrap().trim(), "Y");
+    assert_eq!(fs::read_to_string(env.cvchg_param_dir.join("svooc_init_cap_ma")).unwrap().trim(), "777");
+
+    // Invalid GENERIC_CAP_MA rejected by WebUI set_conf.
+    let (rc_bad, out_bad) = dispatch_webui(&env, &["set_conf".into(), "GENERIC_CAP_MA=100".into()]);
+    assert_eq!(rc_bad, 1);
+    assert!(out_bad.contains("CODE=invalid_value"), "{}", out_bad);
+
+    // Simulate svc_pid via status_snapshot and verify generic status keys & telemetry.
+    let svc_pids = ModulePids { svc_pid: 43210, ctl_pid: 0, wait_pid: 0 };
+    let st0 = crate::webui::status_snapshot(&env, svc_pids.clone());
+    assert!(st0.contains("PLATFORM_ROUTE=generic-sysfs\n"), "{}", st0);
+    assert!(st0.contains("CTL_PHASE=generic_readonly\n"), "{}", st0);
+    assert!(st0.contains("GENERIC_MODE=readonly\n"), "{}", st0);
+    assert!(st0.contains("GENERIC_NODE=\n"), "{}", st0);
+
+    // Populate cap node and apply cap for generic_cap phase.
+    let cap_path = batt.join("input_current_limit");
+    fs::write(&cap_path, "5000000\n").unwrap();
+    let caps = discover_generic(&env).unwrap();
+    let input = GenericGateInput {
+        cap_ma: 2000,
+        wired_online: true,
+        high_temp_hold: false,
+        batt_temp01: 320,
+        vbat_mv: 4250,
+        cell_series: 1,
+        soc: 50,
+        target_raw: 2_000_000,
+        stock_raw: 5_000_000,
+    };
+    assert_eq!(apply_generic_cap_step(&env, &caps, &input), 2000);
+    let st1 = crate::webui::status_snapshot(&env, svc_pids.clone());
+    assert!(st1.contains("CTL_PHASE=generic_cap\n"), "{}", st1);
+    assert!(st1.contains("HT_HOLD=0\n"), "{}", st1);
+    assert!(st1.contains(&format!("GENERIC_NODE={}\n", cap_path.display())), "{}", st1);
+    assert!(st1.contains("GENERIC_STOCK_MA=5000\n"), "{}", st1);
+    assert!(st1.contains("GENERIC_MAX_MA=2000\n"), "{}", st1);
+    assert!(st1.contains("GENERIC_APPLIED_MA=2000\n"), "{}", st1);
+    assert!(st1.contains("VBAT_MV=4250\n"), "{}", st1);
+    assert!(st1.contains("IBAT_MA=-3000\n"), "{}", st1);
+    assert!(st1.contains("UI_SOC=50\n"), "{}", st1);
+    assert!(st1.contains("BATT_SOC=50\n"), "{}", st1);
+    assert!(st1.contains("BATT_TEMP=320\n"), "{}", st1);
+    assert!(st1.contains("SHELL_TEMP=320\n"), "{}", st1);
+    assert!(st1.contains("WIRED_ONLINE=1\n"), "{}", st1);
+    assert!(st1.contains("CHARGE_TYPE=4\n"), "{}", st1);
+    assert!(st1.contains("VBUS_MV=9000\n"), "{}", st1);
+    assert!(st1.contains("ADAPTER_POWER=18000\n"), "{}", st1);
+
+    // High temperature drives generic_hold + HT_HOLD=1.
+    fs::write(batt.join("temp"), "51500\n").unwrap();
+    let st_hot = crate::webui::status_snapshot(&env, svc_pids.clone());
+    assert!(st_hot.contains("HT_HOLD=1\n"), "{}", st_hot);
+    assert!(st_hot.contains("CTL_PHASE=generic_hold\n"), "{}", st_hot);
+    fs::write(batt.join("temp"), "320\n").unwrap();
+
+    // svc_pid == 0 -> stopped.
+    let st_stopped = crate::webui::status_snapshot(&env, ModulePids::default());
+    assert!(st_stopped.contains("CTL_PHASE=stopped\n"), "{}", st_stopped);
+
+    // reset_conf clears GENERIC_CAP_MA without touching hooks.
+    let (rc_reset, out_reset) = dispatch_webui(&env, &["reset_conf".into()]);
+    assert_eq!(rc_reset, 0, "{}", out_reset);
+    assert!(out_reset.contains("REPLUG_REQUIRED=0"), "{}", out_reset);
+    let (cfg_after, _) = load_config_and_policy(&env);
+    assert_eq!(cfg_after.generic_cap_ma, 0);
+    assert_eq!(fs::read_to_string(env.cvchg_param_dir.join("full_hook")).unwrap().trim(), "Y");
+    assert_eq!(fs::read_to_string(env.cvchg_param_dir.join("svooc_init_cap_ma")).unwrap().trim(), "777");
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_session_csv_logger_state_and_active_csv() {
+    use crate::session_log::{SessionCsvLogger, SessionSample, SESSION_CSV_HEADER};
+    use crate::sys::ModulePids;
+    use crate::units::CellSeries;
+
+    // 1. Header/init/data/state contract + old CSV prune/compress policy.
+    let (base, env) = make_temp_env("sess_csv_unit");
+    let tiny_old = env.log_dir.join("cvchg-run-100000001.csv");
+    fs::write(&tiny_old, format!("{}1,init,,,,,,,start series=2S\n", SESSION_CSV_HEADER)).unwrap();
+    let big_old = env.log_dir.join("cvchg-run-100000002.csv");
+    fs::write(&big_old, format!("{}a\nb\nc\n", SESSION_CSV_HEADER)).unwrap();
+
+    let mut logger = SessionCsvLogger::new(&env, CellSeries::S2);
+    assert!(!tiny_old.exists(), "2-line old CSV removed");
+    assert!(!big_old.exists(), "old CSV renamed to .gz");
+    assert!(env.log_dir.join("cvchg-run-100000002.csv.gz").is_file());
+
+    let sample = SessionSample {
+        soc: 55,
+        vbat_mv: 4250,
+        ibat_ma: -2800,
+        temp01: 315,
+        vbus_mv: 9000,
+        chgtype: 14,
+        target_ma: 3000,
+        note: "a17_direct",
+        phase: "engaged",
+        engaged: true,
+        cv_only: false,
+        ceiling_ma: 3000,
+        thermal_pred: 0,
+        timer_count: 0,
+        drop_count: 0,
+        proto_replug_mask: 0,
+    };
+    logger.record(&sample);
+    let csv_name = logger.csv_path().file_name().unwrap().to_str().unwrap().to_string();
+    assert!(crate::webui::validate_csv_name(&csv_name));
+
+    let txt = fs::read_to_string(logger.csv_path()).unwrap();
+    let lines: Vec<&str> = txt.lines().collect();
+    assert_eq!(lines[0], SESSION_CSV_HEADER.trim_end());
+    assert!(lines[1].ends_with(",init,,,,,,,start series=2S"), "{}", lines[1]);
+    assert!(lines[2].ends_with(",55,4250,-2800,315,9000,14,3000,a17_direct"), "{}", lines[2]);
+
+    let st_txt = fs::read_to_string(env.state_file()).unwrap();
+    assert!(st_txt.contains("PHASE=engaged\n"), "{}", st_txt);
+    assert!(st_txt.contains("ENGAGED=1\n"), "{}", st_txt);
+    assert!(st_txt.contains("TARGET_MA=3000\n"), "{}", st_txt);
+    assert!(st_txt.contains(&format!("CSV_FILE={}\n", csv_name)), "{}", st_txt);
+
+    logger.finish(None);
+    assert!(!env.state_file().exists(), "finish removes state file");
+
+    // 2. ACTIVE_CSV + state keys exposed via cmd_status logic on A17 and Generic with svc_pid simulated.
+    let pids = ModulePids { svc_pid: 54321, ctl_pid: 0, wait_pid: 0 };
+    // Generic route ACTIVE_CSV.
+    let (gbase, mut genv) = make_temp_env("sess_active_gen");
+    let gbatt = setup_generic_ps_tree(&gbase.join("ps_sg"));
+    genv.ps_batt_dir = gbatt;
+    fs::remove_dir_all(&genv.vot_dir).unwrap();
+    {
+        let mut gl = SessionCsvLogger::new(&genv, CellSeries::S1);
+        gl.record(&SessionSample { target_ma: 2500, note: "generic_cap", ..sample });
+        let st = crate::webui::status_snapshot(&genv, pids.clone());
+        assert!(st.contains(&format!("ACTIVE_CSV={}\n", gl.csv_path().file_name().unwrap().to_str().unwrap())), "{}", st);
+        assert!(st.contains("LAST_TARGET_MA=2500\n"), "{}", st);
+    }
+    assert!(!genv.state_file().exists(), "Drop cleans up owned state file");
+    let _ = fs::remove_dir_all(&gbase);
+
+    // A17 route ACTIVE_CSV with exact-KMI fake module.
+    let (abase, aenv) = make_temp_env("sess_active_a17");
+    fs::write(&aenv.osrelease_file, "5.15.197-android13-8-o-01222-g2edadc49749d\n").unwrap();
+    let ko_dir = aenv.mod_dir.join("bin/ko");
+    fs::create_dir_all(&ko_dir).unwrap();
+    write_test_fake_ko(
+        &ko_dir.join("5.15-android13-8-4k.ko"),
+        "5.15.180 SMP preempt mod_unload modversions aarch64",
+    );
+    fs::remove_dir_all(&aenv.vot_dir).unwrap();
+    {
+        let mut al = SessionCsvLogger::new(&aenv, CellSeries::S2);
+        al.record(&sample);
+        let st = crate::webui::status_snapshot(&aenv, pids);
+        assert!(st.contains("PLATFORM_ROUTE=a17-svooc-cap-only\n"), "{}", st);
+        assert!(st.contains(&format!("ACTIVE_CSV={}\n", al.csv_path().file_name().unwrap().to_str().unwrap())), "{}", st);
+        assert!(st.contains("TARGET_MA") || st.contains("LAST_TARGET_MA=3000\n"), "{}", st);
+    }
+    assert!(!aenv.state_file().exists());
+    let _ = fs::remove_dir_all(&abase);
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_session_csv_rows_parse_via_cmd_csv_read() {
+    use crate::session_log::{SessionCsvLogger, SessionSample};
+    use crate::units::CellSeries;
+    use crate::webui::{cmd_csv_read, is_plain_sample_note};
+
+    for note in ["a17_direct", "a17_hold", "a17_wait", "generic_cap", "generic_readonly", "generic_hold", "generic"] {
+        assert!(is_plain_sample_note(note), "{} must be plain sample note", note);
+    }
+    assert!(!is_plain_sample_note("FAILSAFE"));
+    assert!(!is_plain_sample_note("DONE_FULL"));
+
+    let (base, env) = make_temp_env("sess_csv_read");
+    let mut logger = SessionCsvLogger::new(&env, CellSeries::S1);
+    for (i, note) in ["a17_direct", "a17_hold", "a17_wait", "generic_cap", "generic_readonly", "generic_hold"].iter().enumerate() {
+        logger.record(&SessionSample {
+            soc: 40 + i as i64,
+            vbat_mv: 4300,
+            ibat_ma: -2500,
+            temp01: 300,
+            vbus_mv: 10000,
+            chgtype: if note.starts_with("a17") { 5 } else { 14 },
+            target_ma: 3000,
+            note,
+            phase: "engaged",
+            engaged: true,
+            cv_only: false,
+            ceiling_ma: 3000,
+            thermal_pred: 0,
+            timer_count: 0,
+            drop_count: 0,
+            proto_replug_mask: 0,
+        });
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let csv_name = logger.csv_path().file_name().unwrap().to_str().unwrap().to_string();
+    let (rc, out) = cmd_csv_read(&env, &csv_name);
+    assert_eq!(rc, 0, "{}", out);
+    assert!(out.contains("RESULT=ok\n"), "{}", out);
+    assert!(out.contains("ROWS=6\n"), "{}", out);
+    assert!(out.contains("BAD_ROWS=0\n"), "{}", out);
+    assert!(out.contains("CELL_SERIES=1\n"), "init series=1S parsed: {}", out);
+    logger.finish(None);
+
+    // >160 alternating routine notes must not be downsampled as event markers.
+    let dense_name = "cvchg-run-1777777777.csv";
+    let mut body = String::from("epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n1700000000.0,init,,,,,,,start series=2S\n");
+    for i in 0..220u64 {
+        let note = if i == 150 { "DONE_FULL" } else if i % 2 == 0 { "a17_direct" } else { "generic_cap" };
+        body.push_str(&format!("{}.{:09},50,4300,-2000,300,9000,14,3000,{}\n", 1700000010 + i, 0, note));
+    }
+    fs::write(env.log_dir.join(dense_name), body).unwrap();
+    let (rc2, out2) = cmd_csv_read(&env, dense_name);
+    assert_eq!(rc2, 0, "{}", out2);
+    assert!(out2.contains("ROWS=220\n"), "{}", out2);
+    assert!(out2.contains("BAD_ROWS=0\n"), "{}", out2);
+    let emitted = out2.split("---BEGIN---\n").nth(1).unwrap_or("");
+    assert!(emitted.lines().count() <= 160, "downsampled to <=160 rows: got {}", emitted.lines().count());
+    assert!(emitted.contains("DONE_FULL"), "real event marker kept");
 
     let _ = fs::remove_dir_all(&base);
 }

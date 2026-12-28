@@ -1654,6 +1654,8 @@ pub enum PlatformRoute {
     Voter,
     /// Android17 SVOOC cap-only direct hook; no full feedback controller.
     A17DirectSvoocCap { module: PathBuf },
+    /// Standard Linux power_supply battery telemetry + optional lower-only current cap.
+    GenericSysfs,
 }
 
 /// Find the exact-KMI direct-hook module without loading it or writing hardware.
@@ -1725,14 +1727,20 @@ pub fn a17_full_guard_requested(env: &SysEnv) -> i64 {
 }
 
 /// Installer/service/config preflight: strict voter route first, then exact-KMI
-/// Android17 direct cap route. Full feedback control remains voter-only.
+/// Android17 direct cap route, then genuine standard power_supply generic route.
+/// Full feedback control remains voter-only.
 pub fn platform_preflight(env: &SysEnv) -> Result<PlatformRoute, String> {
     match check_platform_support(env) {
         Ok(()) => Ok(PlatformRoute::Voter),
-        Err(voter_reason) => match a17_direct_candidate(env) {
-            Some(module) => Ok(PlatformRoute::A17DirectSvoocCap { module }),
-            None => Err(voter_reason),
-        },
+        Err(voter_reason) => {
+            if let Some(module) = a17_direct_candidate(env) {
+                Ok(PlatformRoute::A17DirectSvoocCap { module })
+            } else if crate::generic::generic_sysfs_available(env) {
+                Ok(PlatformRoute::GenericSysfs)
+            } else {
+                Err(voter_reason)
+            }
+        }
     }
 }
 
@@ -2015,6 +2023,7 @@ pub fn run_recon(env: &SysEnv) -> String {
         match platform_preflight(env) {
             Ok(PlatformRoute::Voter) => "voter",
             Ok(PlatformRoute::A17DirectSvoocCap { .. }) => "a17-svooc-cap-only",
+            Ok(PlatformRoute::GenericSysfs) => "generic-sysfs",
             Err(_) => "unsupported",
         }
     ));

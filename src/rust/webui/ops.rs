@@ -89,6 +89,7 @@ pub fn cmd_diag(env: &SysEnv) -> String {
 
 pub fn cmd_stop_and_clear(env: &SysEnv) -> String {
     kill_module_procs(env, true);
+    let _ = crate::generic::restore_generic_cap(env);
     clear_all_forces(env, false);
     let _ = sync_plc_force_buck(env, false);
     clear_kernel_hooks(env);

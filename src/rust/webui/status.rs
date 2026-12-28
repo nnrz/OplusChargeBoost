@@ -11,11 +11,13 @@ use crate::control::{
 use crate::device::{
     a17_direct_stat, platform_preflight, DevicePolicy, PlatformCaps, PlatformRoute,
 };
+use crate::generic::{generic_status_snapshot, read_generic_telemetry};
 use crate::power::{cap_for_proto, ProtoCapReq};
 use crate::sys::{
     find_module_pids_fast, ht_hold_is_active, parse_i64_strict, parse_kernel_bool,
     parse_u64_strict, plc_bypass_status, plc_force_buck_active, read_battery_log, read_full,
-    read_num_val, read_real_fcc, read_trimmed, shell_temp_inject_active, SysEnv, MODULE_VERSION,
+    read_num_val, read_real_fcc, read_trimmed, shell_temp_inject_active, ModulePids, SysEnv,
+    MODULE_VERSION,
 };
 use crate::units::{CellMa, CellMv};
 
@@ -125,6 +127,11 @@ pub(super) fn ht_hold_status(
 }
 
 pub fn cmd_status(env: &SysEnv) -> String {
+    status_snapshot(env, find_module_pids_fast(env))
+}
+
+/// Build the full status KV snapshot for an explicit PID observation (used by `cmd_status` and tests).
+pub(crate) fn status_snapshot(env: &SysEnv, pids: ModulePids) -> String {
     let mod_ver = read_module_version(env);
     let (cfg, policy) = load_config_and_policy(env);
     let night_active = cfg.night_thermal_enable == 1
@@ -136,7 +143,14 @@ pub fn cmd_status(env: &SysEnv) -> String {
     let eff_thermal_target = cfg.effective_thermal_target(night_active);
     let device_model = policy.model.clone();
     let mod_dis = u8::from(env.mod_dir.join("disable").is_file());
-    let pids = find_module_pids_fast(env);
+    let platform_route = match platform_preflight(env) {
+        Ok(PlatformRoute::Voter) => "voter",
+        Ok(PlatformRoute::A17DirectSvoocCap { .. }) => "a17-svooc-cap-only",
+        Ok(PlatformRoute::GenericSysfs) => "generic-sysfs",
+        Err(_) => "unsupported",
+    };
+    let is_a17_direct = platform_route == "a17-svooc-cap-only";
+    let is_generic = platform_route == "generic-sysfs";
 
     let proc_modules = read_full(&env.proc_modules);
     let hook_ld = u8::from(
@@ -222,6 +236,19 @@ pub fn cmd_status(env: &SysEnv) -> String {
         ),
         None => (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, None),
     };
+    let gt = if is_generic { Some(read_generic_telemetry(env)) } else { None };
+    let (vbat_mv, ibat_raw, ui_soc, batt_soc, batt_temp, shell_temp, online, chgtype, vbus_mv) =
+        if let Some(g) = gt.as_ref() {
+            (
+                g.vbat_mv, g.ibat_ma_raw, g.ui_soc, g.batt_soc, g.batt_temp01, g.shell_temp01,
+                g.wired_online, g.charge_type, g.vbus_mv,
+            )
+        } else {
+            (
+                vbat_mv, ibat_raw, ui_soc, batt_soc, batt_temp, shell_temp, online, chgtype,
+                vbus_mv,
+            )
+        };
     let batt_rm = if batt_rm > 0 {
         batt_rm
     } else {
@@ -247,7 +274,10 @@ pub fn cmd_status(env: &SysEnv) -> String {
         .filter(|&v| v >= 0);
     let deep_dischg_str = deep_dischg_counts.map_or_else(String::new, |v| v.to_string());
 
-    let adp_pw = read_num_val(&env.adp_file);
+    let adp_pw = match gt.as_ref() {
+        Some(g) => g.adp_power_mw,
+        None => read_num_val(&env.adp_file),
+    };
     let cpa_pw = read_num_val(&env.cpa_file);
     let pps_unlock_active = pps_55w_unlock_active(
         chgtype,
@@ -288,7 +318,7 @@ pub fn cmd_status(env: &SysEnv) -> String {
     let mut ht_active = false;
     let mut last_note = String::new();
 
-    if pids.ctl_pid != 0 {
+    if pids.ctl_pid != 0 || ((is_a17_direct || is_generic) && pids.svc_pid != 0) {
         if let Some(st_text) = read_full(&env.state_file()) {
             st_loaded = true;
             let mut st_ceiling_ma = String::new();
@@ -400,7 +430,9 @@ pub fn cmd_status(env: &SysEnv) -> String {
     }
 
     let ibat_abs = ibat_raw.unsigned_abs() as i64;
-    let pack_mw = if vbat_mv > 0 && vbat_mv < 10_000 && ibat_abs < 100_000 {
+    let pack_mw = if is_generic && vbat_mv > 0 && vbat_mv < 30_000 && ibat_abs < 100_000 {
+        vbat_mv.saturating_mul(ibat_abs) / 1000
+    } else if vbat_mv > 0 && vbat_mv < 10_000 && ibat_abs < 100_000 {
         policy
             .cell_series
             .pack_mw(CellMv(vbat_mv), CellMa(ibat_abs))
@@ -429,20 +461,15 @@ pub fn cmd_status(env: &SysEnv) -> String {
         env,
         &cfg,
         &policy,
-        batt_opt.as_ref().map(|b| b.batt_temp),
+        if is_generic { Some(batt_temp) } else { batt_opt.as_ref().map(|b| b.batt_temp) },
         active_ct,
-        pids.ctl_pid,
+        if is_generic { pids.svc_pid } else { pids.ctl_pid },
         ht_active,
     );
     let (plc_active, plc_status) = plc_bypass_status(env);
 
     let proto_managed = chgtype == 8 || chgtype == 15 || svooc_active_policy;
-    let platform_route = match platform_preflight(env) {
-        Ok(PlatformRoute::Voter) => "voter",
-        Ok(PlatformRoute::A17DirectSvoocCap { .. }) => "a17-svooc-cap-only",
-        Err(_) => "unsupported",
-    };
-    let is_a17_direct = platform_route == "a17-svooc-cap-only";
+    let generic_info = generic_status_snapshot(env, is_generic, cfg.generic_cap_ma);
     let a17_direct_ready = u8::from(a17_direct_stat(env).is_some_and(|(ok, _, _)| ok));
     let ctl_phase: String = if is_a17_direct {
         if pids.svc_pid == 0 {
@@ -453,6 +480,16 @@ pub fn cmd_status(env: &SysEnv) -> String {
             "a17_direct".into()
         } else {
             "a17_wait".into()
+        }
+    } else if is_generic {
+        if pids.svc_pid == 0 {
+            "stopped".into()
+        } else if ht_hold {
+            "generic_hold".into()
+        } else if generic_info.mode == "cap" && generic_info.applied_ma > 0 {
+            "generic_cap".into()
+        } else {
+            "generic_readonly".into()
         }
     } else if pids.svc_pid == 0 && pids.ctl_pid == 0 {
         "stopped".into()
@@ -643,6 +680,11 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("A17_DIRECT_READY={}\n", a17_direct_ready));
     out.push_str(&format!("A17_FULL_GUARD={}\n", a17_full_guard));
     out.push_str(&format!("A17_FULL_STAT={}\n", a17_full_stat));
+    out.push_str(&format!("GENERIC_MODE={}\n", generic_info.mode));
+    out.push_str(&format!("GENERIC_NODE={}\n", generic_info.node));
+    out.push_str(&format!("GENERIC_STOCK_MA={}\n", generic_info.stock_ma));
+    out.push_str(&format!("GENERIC_MAX_MA={}\n", generic_info.max_ma));
+    out.push_str(&format!("GENERIC_APPLIED_MA={}\n", generic_info.applied_ma));
     out.push_str(&format!("PUC_PATCHED={}\n", puc_patched));
     out.push_str(&format!("PUC_SKIPPED={}\n", puc_skipped));
     out.push_str(&format!("VBAT_MV={}\n", vbat_mv));
