@@ -160,6 +160,7 @@ for (const bad of ['', '1', '1 2', '2 1 2', '1 -1 2', '1 2.5 3', '1 2 3 4', '1 x
 }
 assert.equal(t.PHASE_MAP.a17_direct.text, 'SVOOC 直连限流');
 assert.equal(t.PHASE_MAP.a17_hold.cls, 'warn');
+assert.equal(t.liveProtoName(makeA17({ CHARGE_TYPE: '5' })), 'SVOOC (直连上限)');
 assert.equal(JSON.stringify(t.parseA17FullStat({ A17_FULL_STAT: '1 12 4 8 1' })), JSON.stringify({ valid: true, ok: true, seen: 12, suppressed: 4, passed: 8, armed: true }));
 for (const bad of ['', '1 2 3 4', '2 2 3 4 1', '1 2 3 4 2', '1 -1 3 4 1', '1 2 3 4 1 9']) {
   assert.equal(t.parseA17FullStat({ A17_FULL_STAT: bad }).valid, false, 'invalid full stat accepted: ' + bad);

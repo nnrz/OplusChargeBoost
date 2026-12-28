@@ -70,7 +70,7 @@
 
   function liveProtoName(d) {
     var ct = String((d && d.CHARGE_TYPE) || "0");
-    if (ct === "14") {
+    if (ct === "14" || (isA17(d) && ct === "5")) {
       if (isA17(d)) {
         if (d.CFG_SVOOC_CV_ENABLE !== "0" && d.CFG_VOOC_ENABLE !== "0") return "SVOOC (直连上限)";
         return "SVOOC (原厂)";

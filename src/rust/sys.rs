@@ -1649,7 +1649,9 @@ pub fn read_battery_log(env: &SysEnv) -> Option<BatteryLog> {
     let shell_temp = parse_i64_strict(get("shell_temp")).unwrap_or(batt_temp);
     let wired_online = parse_i64_strict(get("wired_online"))?;
     let charge_type = parse_i64_strict(get("charge_type"))?;
-    let wired_vbus_mv = parse_i64_strict(get("wired_vbus_mv"))?;
+    // Android17 PHN110 battery_log uses `vbus_mv`; older layouts use `wired_vbus_mv`.
+    let wired_vbus_mv = parse_i64_strict(get("wired_vbus_mv"))
+        .or_else(|| parse_i64_strict(get("vbus_mv")))?;
 
     // OPLUS battery_log polarity: ibat_ma < 0 means charging, > 50 means net discharging.
     let (ibat_ma, discharging) = if ibat_raw < 0 {

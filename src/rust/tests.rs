@@ -8858,6 +8858,32 @@ fn test_a17_direct_high_temp_hold_latches_hysteresis() {
 }
 
 #[test]
+fn test_a17_battery_log_vbus_mv_alias_parses_full_record() {
+    let (base, env) = make_temp_env("a17_battlog");
+    fs::write(
+        &env.head_file,
+        ",batt_temp,shell_temp,vbat_mv,vbat_min_mv,ibat_ma,input_cur_limit,charging_cur_set,batt_soc,ui_soc,wired_online,charge_type,ibus_ma,vbus_mv,smooth_soc,led_on,notify_code,stop_chg,mmi_chg,dischg_flag,user_usbtemp,float_voltage,otg_switch,cool_down,bcc_cool_down,normal_cool_down,subtype,sw_full,hw_full_by_sw,subboard_temp,in_rechging,prop_status,charging_state,pd_svooc,ac_online, [voocphy]:current_max, current_ap, current_batt_temp, current_bcc, current_slow_chg, adapter_version,fastchg_notify_status, fastchg_to_warm, oplus_voocphy_get_fastchg_to_warm, fastchg_dummy_start,fastchg_err_commu, fastchg_check_stop, fastchg_real_allow\n",
+    )
+    .unwrap();
+    fs::write(
+        &env.content_file,
+        ",321,399,4155,4155,-109,2000,2200,71,71,1,5,0,8514,71,1,0,1,1,0,0,4470,0,3,0,3,0,0,0,-2740,0,1,1,0,1,30,12,30,0,0,106,2,0,0,0,0,0,1\n",
+    )
+    .unwrap();
+    let b = crate::sys::read_battery_log(&env).expect("A17 battery_log with vbus_mv");
+    assert_eq!(b.batt_temp, 321);
+    assert_eq!(b.shell_temp, 399);
+    assert_eq!(b.vbat_mv, 4155);
+    assert_eq!(b.ibat_raw, -109);
+    assert_eq!(b.batt_soc, 71);
+    assert_eq!(b.ui_soc, 71);
+    assert_eq!(b.wired_online, 1);
+    assert_eq!(b.charge_type, 5);
+    assert_eq!(b.wired_vbus_mv, 8514);
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
 fn test_a17_full_guard_gate_and_virtual_clock_lease() {
     use crate::service::{
         a17_full_guard_safe, A17FullGuardAction, A17FullGuardLease, A17FullGuardObs,
