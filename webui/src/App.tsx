@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './components/arc/foundation.css';
 import '@/styles.css';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/arc/tabs/tabs';
+import { modelDisplayText } from '@/components/DeviceIdentityCard';
 import { Badge } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
 import { Alert } from '@/components/arc/alert/alert';
@@ -405,6 +406,7 @@ function AppInner(props: AppProps) {
             <div className="brandRow">
               <div className="brandTitleWrap">
                 <h1 className="brandTitle">cvchg</h1>
+                <span data-testid="topbar-device-model"><Badge tone="success" size="sm" pill>{modelDisplayText(status.DEVICE_MODEL)}</Badge></span>
                 <Badge tone="info" size="sm" pill>{status.MOD_VERSION || 'WebUI'}</Badge>
                 <Badge tone="neutral" size="sm" variant="outline" pill>{routeLabel}</Badge>
               </div>

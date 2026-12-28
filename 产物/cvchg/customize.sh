@@ -10,7 +10,7 @@ ui_print "- 支持 UFCS、SVOOC、PPS 自适应功率恒压充电加速，闭环
 
 set_perm_recursive "$MODPATH/bin" 0 0 0755 0755
 
-# 运行期硬拦截：Oplus voter（procfs 或已挂载可写 debugfs）、OnePlus Open 5.15 精确 KMI A17 SVOOC 直连，或标准 power_supply generic-sysfs 路由；无二进制无法执行校验，直接中止。
+# 运行期硬拦截：Oplus voter（procfs 或已挂载可写 debugfs）、Android 17 5.15 精确 KMI SVOOC 直连，或标准 power_supply generic-sysfs 路由；无二进制无法执行校验，直接中止。
 if [ ! -x "$MODPATH/bin/cvchg" ]; then
     ui_print "! 错误: 未找到可执行文件 $MODPATH/bin/cvchg，无法校验充电平台"
     abort "! 已中止安装：缺少平台校验程序"
@@ -21,7 +21,7 @@ if ! _plat_msg=$(MODDIR="$MODPATH" "$MODPATH/bin/cvchg" check-platform 2>&1); th
     printf '%s\n' "$_plat_msg" | while IFS= read -r _line; do
         [ -n "$_line" ] && ui_print "  ! ${_line}"
     done
-    ui_print "! 说明: 需要可用的 Oplus oplus-votable 接口（procfs 或已挂载可写 debugfs）及三文件节点；或 OnePlus Open 5.15-android13-8-4k A17 直连 ko；或标准 Linux power_supply 电池节点（generic-sysfs 通用路由，默认只读记录曲线，可选 GENERIC_CAP_MA 低于原厂限流）"
+    ui_print "! 说明: 需要可用的 Oplus oplus-votable 接口（procfs 或已挂载可写 debugfs）及三文件节点；或精确 KMI 5.15-android13-8-4k SVOOC 直连 ko；或标准 Linux power_supply 电池节点（generic-sysfs 通用路由，默认只读记录曲线，可选 GENERIC_CAP_MA 低于原厂限流）"
     abort "! 已中止安装：不兼容的充电平台"
 fi
 [ -n "$_plat_msg" ] && ui_print "- 平台校验通过: ${_plat_msg}"

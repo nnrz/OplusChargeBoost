@@ -642,6 +642,7 @@ pub(crate) fn status_snapshot(env: &SysEnv, pids: ModulePids) -> String {
     out.push_str("RESULT=ok\n");
     out.push_str(&format!("MOD_VERSION={}\n", mod_ver));
     out.push_str(&format!("DEVICE_MODEL={}\n", device_model));
+    out.push_str(&format!("DEVICE_PRODUCT={}\n", crate::sys::get_device_product(env)));
     out.push_str(&format!("CELL_SERIES={}\n", policy.cell_series.as_u8()));
     out.push_str(&format!("SOC_VENDOR={}\n", policy.soc_vendor.as_str()));
     out.push_str(&format!("KMI_KEY={}\n", policy.kmi_key));

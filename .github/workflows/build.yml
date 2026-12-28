@@ -149,7 +149,7 @@ jobs:
             exit_off: "0x600"
             experimental: true
 
-          # Experimental — OnePlus Open / Find N3 (PHN110) Android17 5.15.197 (5.15 KMI).
+          # Android 17 GKI 5.15 KMI SVOOC direct cap module (exact KMI gated inside cvchg.c).
           # sm8550 common tree lacks the vendor oplus_cpu/storage Kconfig sources;
           # stub only those two broken symlinks. Real A17 oplus_chg.ko fingerprint is
           # gated inside cvchg.c (A17 SVOOC cap-only hook); this is not a voter backend.
@@ -166,7 +166,7 @@ jobs:
             cfi_check: "-fsanitize=cfi"
             llvm: "18"
             kernel_stub: "true"
-            experimental: true
+            experimental: false
 
     steps:
       - name: Skip experimental matrix entries if disabled
@@ -370,8 +370,8 @@ jobs:
           ls -lh 产物/cvchg/bin/ 产物/cvchg/bin/ko/
 
           # Verify required production KMIs exist and report full production + experimental KMI matrix status
-          PROD_KMIS=(6.6-android15-8-4k 6.12-android16-6-4k 6.12-android16-5-4k)
-          EXP_KMIS=(5.15-android13-8-4k 6.1-android14-11-4k 6.18-android17-5-4k)
+          PROD_KMIS=(5.15-android13-8-4k 6.6-android15-8-4k 6.12-android16-6-4k 6.12-android16-5-4k)
+          EXP_KMIS=(6.1-android14-11-4k 6.18-android17-5-4k)
 
           REPORT_FILE="产物/KMI_MATRIX_REPORT.md"
           {

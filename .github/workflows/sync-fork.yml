@@ -90,6 +90,7 @@ jobs:
         run: |
           PROP='产物/cvchg/module.prop'
           sed -i 's/^author=.*/author=枫落1911（二改By叶子）/' "$PROP"
+          sed -i 's|^description=.*|description=全平台通用充电控制：支持 oplus-votable 恒压温控加速、5.15 内核 SVOOC 直连限流与标准 power_supply 限流/只读监控；搭载 Arc 全新界面、底层机型标识展示、充电曲线记录与多重安全保护|' "$PROP"
           sed -i 's|^updateJson=.*|updateJson=${{ github.server_url }}/${{ github.repository }}/releases/latest/download/update.json|' "$PROP"
           ./src/build.sh --webui-check
           ( cd webui && CI=true pnpm test )

@@ -4,6 +4,7 @@ import { Gauge } from '@/components/arc/gauge/gauge';
 import { Badge } from '@/components/arc/badge/badge';
 import { StatusDot } from '@/components/arc/status-dot/status-dot';
 import { Alert } from '@/components/arc/alert/alert';
+import DeviceIdentityCard from '@/components/DeviceIdentityCard';
 import { useApp } from '@/app-context';
 import {
   num, PROTO_MAP, VOTER_PHASE_MAP, a17PhaseInfo, genericPhaseInfo,
@@ -24,7 +25,7 @@ function grid3(items: Array<{ label: string; value: string; sub?: string; tone?:
   );
 }
 
-export default function OverviewView() {
+function OverviewContent() {
   const { status: d, route } = useApp();
   const powerW = Math.abs(num(d.PACK_MW, 0)) / 1000;
   const ibatRaw = num(d.IBAT_MA, 0);
@@ -192,6 +193,15 @@ export default function OverviewView() {
           { label: '电池 SOH', value: (d.BATT_SOH || '—') + '%' },
         ])}
       </Card>
+    </div>
+  );
+}
+
+export default function OverviewView() {
+  return (
+    <div className="stack">
+      <DeviceIdentityCard />
+      <OverviewContent />
     </div>
   );
 }

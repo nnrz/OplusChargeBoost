@@ -1554,7 +1554,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         ),
     );
 
-    // Android17 OnePlus Open route is deliberately cap-only: it never impersonates
+    // Android 17 5.15 direct route is deliberately cap-only: it never impersonates
     // voter capabilities and never starts the full feedback controller.
     match platform_preflight(&env) {
         Ok(PlatformRoute::A17DirectSvoocCap { module }) => {

@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::device::{PlatformCaps, ProtoDisableMode};
 use crate::vot::{self, VoterSelection};
 
-pub const MODULE_VERSION: &str = "v1.0.0";
+pub const MODULE_VERSION: &str = "v2.0.0";
 /// Monotonic kernel module ABI version; must match `CVCHG_KO_ABI` in `src/cvchg.c`.
 /// Bumped whenever hooks/params change so soft-reboot/in-place upgrades hot-replace stale `cvchg.ko`.
 pub const EXPECTED_KO_ABI: i64 = 11;
@@ -462,6 +462,10 @@ impl SysEnv {
 
     pub fn device_model_cache_file(&self) -> PathBuf {
         self.mod_dir.join("logs/.device_model")
+    }
+
+    pub fn device_product_cache_file(&self) -> PathBuf {
+        self.mod_dir.join("logs/.device_product")
     }
 
     pub fn soc_vendor_cache_file(&self) -> PathBuf {
@@ -1786,7 +1790,7 @@ pub fn read_battery_log(env: &SysEnv) -> Option<BatteryLog> {
     let shell_temp = parse_i64_strict(get("shell_temp")).unwrap_or(batt_temp);
     let wired_online = parse_i64_strict(get("wired_online"))?;
     let charge_type = parse_i64_strict(get("charge_type"))?;
-    // Android17 PHN110 battery_log uses `vbus_mv`; older layouts use `wired_vbus_mv`.
+    // Some Android 17 5.15 battery_log layouts use `vbus_mv` instead of `wired_vbus_mv`.
     let wired_vbus_mv = parse_i64_strict(get("wired_vbus_mv"))
         .or_else(|| parse_i64_strict(get("vbus_mv")))?;
 
@@ -1889,6 +1893,29 @@ pub fn get_device_model(env: &SysEnv) -> String {
     }
     if let Ok(out) = Command::new(find_cmd("getprop"))
         .arg("ro.product.model")
+        .output()
+    {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !s.is_empty() && s.len() <= 64 && !s.eq_ignore_ascii_case("UNKNOWN") {
+                let _ = write_atomic(&cache, &format!("{}\n", s), 0o644, false);
+                return s;
+            }
+        }
+    }
+    "UNKNOWN".to_string()
+}
+
+/// Read device board/product codename from underlying getprop ro.product.device (cached).
+pub fn get_device_product(env: &SysEnv) -> String {
+    let cache = env.device_product_cache_file();
+    if let Some(cached) = read_trimmed(&cache) {
+        if !cached.is_empty() && cached.len() <= 64 && !cached.eq_ignore_ascii_case("UNKNOWN") {
+            return cached;
+        }
+    }
+    if let Ok(out) = Command::new(find_cmd("getprop"))
+        .arg("ro.product.device")
         .output()
     {
         if out.status.success() {

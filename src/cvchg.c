@@ -4801,7 +4801,7 @@ static void __init pps_ibat_init_hook(void)
 }
 
 /* ============================================================================
- * 钩子 G：Android17 OnePlus Open (5.15.197) SVOOC 直连电流上限（只降不升）
+ * 钩子 G：Android 17 5.15 SVOOC 直连电流上限（只降不升）
  *
  * 实机 Android17 的 oplus_chg.ko 已重命名/重构旧 puc/voter/monitor 接口：
  *   - 有线充电路径不走 oplus-votable，显式创建点只在 WLS probe；

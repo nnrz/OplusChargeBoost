@@ -1585,7 +1585,7 @@ pub fn select_ko_for_kernel(mod_dir: &Path, osrelease: &str) -> KoSelection {
     }
 
     // 5.15 只接受按 KMI 精确匹配的专用模块；绝不回退到通用 bin/cvchg.ko 或
-    // 其它 major.minor 的残留候选（OnePlus Open 实机 ABI 与 6.x 完全不同）。
+    // 其它 major.minor 的残留候选（5.15 实机 ABI 与 6.x 完全不同）。
     if parse_kernel_major_minor(osrelease) == Some((5, 15)) {
         return KoSelection::NoneAvailable { kmi };
     }
@@ -1617,7 +1617,7 @@ pub fn check_platform_support(env: &SysEnv) -> Result<(), String> {
     PlatformCaps::probe(env).check_support(env)
 }
 
-/// Kernel key for the OnePlus Open / PHN110 Android17 5.15.197 direct cap hook.
+/// Kernel KMI key for the Android 17 5.15 direct SVOOC cap hook.
 pub const A17_DIRECT_KMI: &str = "5.15-android13-8-4k";
 
 /// Validate the exported module metadata an exact-KMI A17 direct module must

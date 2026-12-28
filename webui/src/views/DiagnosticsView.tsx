@@ -6,6 +6,7 @@ import { StatusDot } from '@/components/arc/status-dot/status-dot';
 import { EmptyState } from '@/components/arc/empty-state/empty-state';
 import SegmentedControl from '@/components/arc/segmented-control/segmented-control';
 import { Dialog, DialogContent } from '@/components/arc/dialog/dialog';
+import DeviceIdentityCard from '@/components/DeviceIdentityCard';
 import { useApp } from '@/app-context';
 import { filterLogLines, parseKV, parseA17Stat, parseA17FullStat, num } from '@/lib/parsers';
 
@@ -109,7 +110,7 @@ function CsvSummaryCard() {
   );
 }
 
-export default function DiagnosticsView() {
+function DiagnosticsContent() {
   const app = useApp();
   const { route, status: d, diag, nodesRaw, loadNodes, nodesLoading, advRaw, loadAdv, advLoading } = app;
 
@@ -224,6 +225,15 @@ export default function DiagnosticsView() {
 
       <ToolsCard />
       <LogsCard />
+    </div>
+  );
+}
+
+export default function DiagnosticsView() {
+  return (
+    <div className="stack">
+      <DeviceIdentityCard />
+      <DiagnosticsContent />
     </div>
   );
 }

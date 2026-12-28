@@ -573,6 +573,7 @@ fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
     )
     .unwrap();
     fs::write(log_dir.join(".device_model"), "PJZ110\n").unwrap();
+    fs::write(log_dir.join(".device_product"), "MOCK_BOARD\n").unwrap();
 
     for &v in VOT_NODES
         .iter()
@@ -2188,6 +2189,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         )
     );
 
+    fs::write(env.device_product_cache_file(), "MOCK_BOARD\n").unwrap();
     let mut bad_fv = cfg.clone();
     bad_fv.fv_target = 4550;
     assert_eq!(bad_fv.validate().unwrap_err().code, "fv_lt_setpoint");
@@ -2203,6 +2205,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "RESULT=ok\n",
         "MOD_VERSION=v2.1.0\n",
         "DEVICE_MODEL=PJZ110\n",
+        "DEVICE_PRODUCT=MOCK_BOARD\n",
         "CELL_SERIES=2\n",
         "SOC_VENDOR=qcom\n",
         "KMI_KEY=6.6-android15-8-4k\n",
@@ -8927,6 +8930,17 @@ fn test_a17_direct_high_temp_hold_latches_hysteresis() {
     let fallback_active = latch_high_temp_hold(&env, None, 495, 475, &log);
     assert_eq!(fallback_active, ht_hold_exists(&env));
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_device_product_reads_cache_and_env_override() {
+    let (base, env) = make_temp_env("device_product_cache");
+    assert_eq!(crate::sys::get_device_product(&env), "MOCK_BOARD");
+    fs::write(env.device_product_cache_file(), "CUSTOM_CODE\n").unwrap();
+    assert_eq!(crate::sys::get_device_product(&env), "CUSTOM_CODE");
+    fs::write(env.device_product_cache_file(), "UNKNOWN\n").unwrap();
+    assert_eq!(crate::sys::get_device_product(&env), "UNKNOWN");
+    let _ = fs::remove_dir_all(base);
 }
 
 #[test]
