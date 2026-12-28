@@ -1,0 +1,132 @@
+name: Sync Upstream Fork
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_branch:
+        description: 'Target branch in this fork to merge upstream into (PR base)'
+        required: false
+        default: 'main'
+      auto_merge:
+        description: 'Enable auto-merge on the sync PR (merged once CI checks pass)'
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    # 04:20 Asia/Shanghai = 20:20 UTC previous day
+    - cron: '20 20 * * *'
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-upstream-fork
+  cancel-in-progress: false
+
+jobs:
+  sync-fork:
+    name: Merge upstream & open adaptation PR
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout fork with full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Node.js and pnpm
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup pnpm 10
+        uses: pnpm/action-setup@v4
+        with:
+          version: '10'
+
+      - name: Setup Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustup component add clippy
+
+      - name: Fetch upstream and attempt clean merge
+        id: merge
+        env:
+          TARGET: ${{ inputs.target_branch || github.event.repository.default_branch || 'main' }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin "$TARGET"
+          git remote add upstream https://github.com/aapplle/op13-cvchg.git || true
+          git fetch upstream main
+          UP_SHA=$(git rev-parse upstream/main)
+          echo "up_sha=$UP_SHA" >> "$GITHUB_OUTPUT"
+          git checkout -B auto/upstream-sync origin/"$TARGET"
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo 'already_synced=true' >> "$GITHUB_OUTPUT"
+            echo 'Upstream main is already merged into target branch.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "already_synced=false" >> "$GITHUB_OUTPUT"
+          if ! git merge --no-ff --no-commit upstream/main; then
+            CONFLICTS=$(git diff --name-only --diff-filter=U || true)
+            git merge --abort || true
+            {
+              echo '## Upstream merge has conflicts (needs semantic adaptation)'
+              echo ''
+              echo "Upstream: $UP_SHA"
+              echo '```'
+              printf '%s\n' "$CONFLICTS"
+              echo '```'
+              echo 'Use the scheduled AI adaptation task (or local worktree session) to resolve conflicts preserving A17/generic/Arc WebUI layers.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+      - name: Preserve fork branding/update feed & run tests
+        if: steps.merge.outputs.already_synced == 'false'
+        run: |
+          PROP='产物/cvchg/module.prop'
+          sed -i 's/^author=.*/author=枫落1911（二改By叶子）/' "$PROP"
+          sed -i 's|^updateJson=.*|updateJson=${{ github.server_url }}/${{ github.repository }}/releases/latest/download/update.json|' "$PROP"
+          ./src/build.sh --webui-check
+          ( cd webui && CI=true pnpm test )
+          cargo test --locked
+          cargo clippy --all-targets -- -D warnings
+
+      - name: Push sync branch and create/update PR
+        if: steps.merge.outputs.already_synced == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TARGET: ${{ inputs.target_branch || github.event.repository.default_branch || 'main' }}
+          UP_SHA: ${{ steps.merge.outputs.up_sha }}
+        run: |
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "sync: merge upstream main ${UP_SHA} (preserve fork branding)"
+          fi
+          git push -f origin HEAD:refs/heads/auto/upstream-sync
+          BODY="$(cat <<EOF
+          ## 自动同步上游
+          - 上游：\`aapplle/op13-cvchg\` \`$UP_SHA\`
+          - 合并到目标分支：\`$TARGET\`（同步分支 \`auto/upstream-sync\`）
+          - 已保留二改署名 \`枫落1911（二改By叶子）\` 与本仓库 \`updateJson\` 更新源，并通过 WebUI 构建/Vitest、Rust 测试与 clippy。
+          - 请确认版本号一致性门禁（\`Cargo.toml\` / \`sys.rs\` / \`module.prop\`）与本仓库发版计划一致后合并。
+          EOF
+          )"
+          if gh pr view auto/upstream-sync >/dev/null 2>&1; then
+            gh pr edit auto/upstream-sync --base "$TARGET" --title "sync: upstream main $UP_SHA" --body "$BODY"
+          else
+            gh pr create --base "$TARGET" --head auto/upstream-sync --title "sync: upstream main $UP_SHA" --body "$BODY" || {
+              echo 'Could not create PR via GITHUB_TOKEN (check repo Actions settings: Allow GitHub Actions to create pull requests).' >> "$GITHUB_STEP_SUMMARY"
+              echo "Branch pushed: ${{ github.server_url }}/${{ github.repository }}/tree/auto/upstream-sync" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            }
+          fi
+          if [ '${{ inputs.auto_merge }}' = 'true' ]; then
+            gh pr merge auto/upstream-sync --auto --merge || true
+          fi
+          echo "Sync PR updated: $TARGET <- auto/upstream-sync ($UP_SHA)" >> "$GITHUB_STEP_SUMMARY"

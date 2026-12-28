@@ -1,12 +1,17 @@
-# 欧加系（一加 / OPPO / 真我）多协议恒压充电控制模块 `cvchg`
+# 恒压充电控制 `cvchg`（枫落1911 原作 · 二改 By 叶子）
 
-适用设备：搭载 `oplus_chg_v2`、且经运行时发现具备可写 `oplus-votable` 接口（procfs `/proc/oplus-votable`，或已挂载可写的 debugfs `<mount>/oplus-votable`）的欧加系高通（骁龙 8 Gen3-8 Elite Extreme Gen 6）与联发科（天玑 9300–9600）机型（ColorOS / OxygenOS / realme UI，KernelSU & Magisk）。当前版本 `v2.4.3`（`versionCode=153`）采用零硬编码机型表的运行时 DT + sysfs 全自动标定，配套云端 GKI KMI 自动编译内核辅助模块；已加入 OnePlus Open / OPPO Find N3（`PHN110`，内核 5.15.197）适配：voter 用户态闭环，或精确 KMI `5.15-android13-8-4k` 的 SVOOC 电流上限直连 cap-only 后端，实机仍待确认。
+> - **原作者**：枫落1911 ｜ **二改**：By 叶子（`author=枫落1911（二改By叶子）`）
+> - **本仓库（二改版）**：[nnrz/op13-cvchg](https://github.com/nnrz/op13-cvchg) ｜ **云端构建与发布**：GitHub Actions（[Releases 下载](https://github.com/nnrz/op13-cvchg/releases)）
+> - **上游项目**：[aapplle/op13-cvchg](https://github.com/aapplle/op13-cvchg)
+> - **模块简介**：全平台充电适配——兼容 `oplus-votable` 恒压温控加速、一加 Open（`PHN110`）A17 SVOOC 直连限流与非 Oplus 标准 `power_supply` 限流/只读监控；搭载全新 Arc 组件界面、充电会话曲线记录与高温/异常安全交还保护。
 
-模块不刷分区、不改 `dtbo`、不修改原厂 `oplus_chg_v2.ko` 镜像文件，因此支持**伪回锁**和**越狱模式临时ROOT**设备。模块通过 **运行时发现的可写 `oplus-votable`（procfs 或 debugfs）恒压、闭环温控控制器和运行期可逆内核辅助模块 `cvchg.ko`（`ko_abi=10`）**，实现了 **UFCS（`15`）、SVOOC（`14`，AP 机型 100 mA 步进去阶梯恒压 / 高通 ADSP 机型 锚定最高功率阶梯）与 PPS（`8`）多协议恒压充电加速**；**PD（`6`）与普通 5V DCP（`4`）默认旁路交还原厂**。停用、卸载、开启系统旁路充电（PLC）或触发 `>= 49.5°C` 突破温控上限时无残留交还原厂（电芯过压红线 `FAILSAFE` 锁存除外）。OnePlus Open / PHN110 的 5.15.197 优先走可用的用户态 voter 闭环；若 `oplus-votable` 不存在，仅当 `bin/ko/5.15-android13-8-4k.ko` 与内核精确匹配时允许 Android17 SVOOC 电流上限直连后端（仅向下 cap，无恒压反馈闭环），实际路由以 `check-platform` 与实机 `recon` 为准。
+**版本**：`v1.0.0`（`versionCode=1`，Git tag `v1`），已同步上游 v2.5.0 核心能力并按多平台路由适配：① 支持 `oplus_chg_v2` / `oplus-votable` 的欧加系机型沿用原项目恒压温控闭环方案（含夜间温控、55W PPS 运行期解锁、Mode A1 关机电压解容与 `stock_tail` 尾段记录）；② OnePlus Open（`PHN110`）Android 17 5.15 走精确 KMI `5.15-android13-8-4k` 的 SVOOC 电流上限直连后端（已在实机验证）；③ 不支持 `oplus_chg_v2` 的设备自动进入通用标准 `power_supply` sysfs 路线（有白名单可写限流节点时向下限流并自动恢复原值，否则只读监控与曲线记录）。
 
-**Bug反馈**请通过模块诊断页**一键导出诊断包**，优先使用**GitHub Issues**反馈，要求**必须**附带**ZIP诊断包**，尽量用**清晰的语言**描述遇到的问题，次选在原帖评论区留言或私信联系。
+模块不刷分区、不改 `dtbo`、不修改原厂驱动镜像，支持 **KernelSU** 与 **Magisk**。支持 voter 的设备仍默认旁路 PD（`6`）与 5V DCP（`4`）交还原厂；停用、卸载、高温触发上限或开启系统旁路时自动释放并交还原厂充电策略。
 
-> 模块使用、完整 48 项配置说明与操作指南见：[产物/cvchg/README.md](产物/cvchg/README.md)
+**反馈问题**：请在模块诊断页点击 **一键导出诊断包**，前往本仓库的 [Issues](https://github.com/nnrz/op13-cvchg/issues) 附带 ZIP 包反馈。
+
+> 完整配置项与操作指南见：[产物/cvchg/README.md](产物/cvchg/README.md)
 
 ---
 
@@ -20,17 +25,18 @@
 ├── abi/                        6.1 / 6.18 实机 11 符号 CRC 覆盖表（`*.symvers`）
 ├── docs/
 │   └── multi-device-refactor-spec.md  v2.2 -> v2.3 多机型架构重构设计归档
+├── webui/                       React 19 + TypeScript + Vite + Arc（uiarc.dev MIT 免费组件）WebUI 源码与 Vitest 测试
 ├── tools/
 │   └── gen_symvers.py          从 Android GKI `abi.stg` 自动生成 `Module.symvers`
 ├── src/                        源码（构建唯一输入）
-│   ├── cvchg.c                 内核辅助模块源码（full/ladder 0-2/warm/pdo + SVOOC AP/ADSP + 只读 T_FG + 运行期金丝雀，`ko_abi=10`）
+│   ├── cvchg.c                 内核辅助模块源码（full/ladder 0-2/warm/pdo + SVOOC AP/ADSP + 只读 T_FG + 运行期金丝雀，`ko_abi=11`）
 │   ├── cvchg.symvers           内核导出符号 CRC 表（modpost 强校验）
-│   ├── rust/                   Rust 统一主控源码（main/units/vot/device/sys/config/power/netlink/bundle/service/webui/tests + control/{mod,engine,arbiter,proto,thresholds,thermal,pid,sim,replay}）
+│   ├── rust/                   Rust 统一主控源码（main/units/vot/device/generic/session_log/sys/config/power/netlink/bundle/service/uv_unlock/adv_info/webui/{mod,status,csv,conf,ops}.rs + control/*）
 │   ├── legacy-shell/           v1.24.5 旧版 Shell + charger_wait.c 历史归档（只读留档，不参与打包）
 │   └── build.sh                唯一编译、测试与打包入口（支持单机与多 KMI）
 ├── 产物/
 │   └── cvchg/                  KernelSU / Magisk 模块根目录（编译二进制不入库，构建/CI 生成）
-│       ├── module.prop         模块元信息（v2.4.3 / versionCode=153）
+│       ├── module.prop         模块元信息（v1.0.0 / versionCode=1，二改By叶子）
 │       ├── customize.sh        安装权限设置、平台门禁；覆盖升级保留 cvchg.conf 与 logs/ 并自动迁移旧键
 │       ├── service.sh          薄包装 -> exec bin/cvchg service
 │       ├── post-fs-data.sh     薄包装 -> exec bin/cvchg post-fs-data
@@ -39,7 +45,7 @@
 │       ├── README.md           模块侧配置与使用文档
 │       ├── bin/
 │       │   └── webui.sh        命令行兼容薄包装 -> exec bin/cvchg webui（构建期同目录生成 `cvchg` 与 `ko/<kmi>.ko`）
-│       └── webroot/            COUI 液态玻璃风格三页 WebUI（ksu.spawn 真异步 + 策略/能力自适应）
+│       └── webroot/            由 webui/ 构建生成的离线 Arc WebUI（IIFE 经典脚本，无外部网络依赖）
 ├── 归档/
 │   └── lcffix-legacy/lcffix.c  早期 LCF 修复内核模块历史源码归档（不参与当前构建）
 └── .gitignore                  忽略 build/、target/、编译二进制（bin/cvchg、*.ko）与打包产物 产物/*.zip 等
@@ -56,7 +62,11 @@
 ./src/build.sh --rust            # 跑 cargo test + clippy 并交叉编译静态 产物/cvchg/bin/cvchg (0755)
 ./src/build.sh --all --pack      # 编译 Rust 静态主控 + cvchg.ko，通过全套门禁后打包 zip
 ./src/build.sh --pack-only       # 跳过编译，执行全套门禁后直接打包 产物/cvchg-<version>.zip
+./src/build.sh --webui-build     # 用 pnpm/Vite 构建 React + Arc WebUI 到 产物/cvchg/webroot
+./src/build.sh --webui-check     # 构建 WebUI 并执行 JS 语法检查与 Vitest 单元/组件测试
 ```
+
+WebUI 源码位于 `webui/`，使用 `uiarc.dev` 的 MIT 免费组件（无 Pro 组件），构建时执行 `pnpm install --frozen-lockfile` 与 `pnpm run build`；门禁 `verify_webui_invariants` 要求产物为离线本地 IIFE 经典脚本（`<script defer src="./assets/...">`），禁止 `type="module"` 与任何外部 http(s) 脚本/样式引用。
 
 常用环境变量（按本机环境配置）：
 
@@ -79,14 +89,14 @@
 2. `readelf` 校验 `产物/cvchg/bin/cvchg` 为 AArch64 纯静态可执行文件（不含 `PT_INTERP`）；
 3. `pyelftools` 校验全部内置 `.ko` 的 `__versions` / `__version_ext_crcs` 节完整（非空、全部 CRC 非零）且 `.gnu.linkonce.this_module` 大小匹配对应 GKI 世代（`6.1=0x440`、`6.6=0x600`、`6.12=0x640`、`6.18=0x680`）；
 4. 若存在顶层 `产物/cvchg.ko`，校验其与 `产物/cvchg/bin/cvchg.ko` 字节一致；
-5. 对模块内全部 5 个薄包装 `.sh` 脚本执行 `mksh -n`（宿主机无 `mksh` 时回退 `sh -n` 并警告）；同时执行 WebUI 模块门禁（纯模块 `constants.js`/`parsers.js` 零 DOM 校验、`index.html` 与 `webroot/js/*.js` 1-to-1 及统一 `?v=` 校验；若存在 `node` 则跑全量 `node -c` 与 `node --test src/webui_tests/*.test.js`）；
-6. 打包时排除 `logs` / `logs/*` / `*.bak` / `*.swp`，生成的 `产物/*.zip` 已被 `.gitignore` 忽略。
+5. 对模块内全部薄包装 `.sh` 脚本执行 `mksh -n`（宿主机无 `mksh` 时回退 `sh -n` 并警告）；同时执行 WebUI 离线构建产物门禁（本地 `./assets/*.js` 与 `./assets/*.css` 存在、经典 IIFE 脚本、零外部 http(s) 引用、`node -c` 语法校验；CI 构建阶段另跑 Vitest）；
+6. 打包时排除 `logs` / `logs/*` / `*.bak` / `*.swp` / `.DS_Store` / `._*`，生成的 `产物/*.zip` 已被 `.gitignore` 忽略。
 
 ---
 
 ## 核心架构
 
-### 1. 内核辅助（[src/cvchg.c](src/cvchg.c) → `bin/ko/<kmi>.ko`，`ko_abi=10`）
+### 1. 内核辅助（[src/cvchg.c](src/cvchg.c) → `bin/ko/<kmi>.ko`，`ko_abi=11`）
 
 提供 6 套运行期可逆内核机制（严格零新增 GKI 导出符号，默认加载时全关，仅由用户态按生命周期同步开关）：
 
@@ -111,7 +121,7 @@
 
 ### 2. Rust 统一静态主控（[src/rust/](src/rust/) → `bin/cvchg`）
 
-零外部 crate 依赖纯 `std` 单二进制，采用纯函数状态机 `ControlEngine::step_tick`（`ChargePhase` ADT + `DesiredHw` 声明式幂等调谐 + 两级 Min-Vote 仲裁器）、RAII `Drop` + `catch_unwind` 紧急节点释放、开机 `.ko_insmod_pending` 崩溃循环守卫、`insmod` 根因分类与 `0700` sysfs 收紧、`ko_abi=10` 软重启旧 `.ko` 自动热替换、以及纯 Rust `.zip` 脱敏诊断包导出：
+零外部 crate 依赖纯 `std` 单二进制，采用纯函数状态机 `ControlEngine::step_tick`（`ChargePhase` ADT + `DesiredHw` 声明式幂等调谐 + 两级 Min-Vote 仲裁器）、RAII `Drop` + `catch_unwind` 紧急节点释放、开机 `.ko_insmod_pending` 崩溃循环守卫、`insmod` 根因分类与 `0700` sysfs 收紧、`ko_abi=11` 软重启旧 `.ko` 自动热替换、以及纯 Rust `.zip` 脱敏诊断包导出：
 
 主控默认统一接管 `UFCS(15)`、`SVOOC(14)` 与 `PPS(8)`，`PD(6)`、`DCP(4)` 或无效功率旁路交还原厂：
 
@@ -125,11 +135,15 @@
 
 - **零轮询插电等待（[src/rust/netlink.rs](src/rust/netlink.rs) → `bin/cvchg wait`）**：直接绑定 `AF_NETLINK` / `NETLINK_KOBJECT_UEVENT` 并复核 `/sys/class/power_supply/usb/online`，未插电时阻塞在 `recvfrom()` 上几乎零 CPU 占用（历史 C 版 `charger_wait.c` 归档于 `src/legacy-shell/`）。
 - **守护与生命周期（[src/rust/service.rs](src/rust/service.rs) + 薄包装 `.sh`）**：直接解析 `/proc/<pid>/{stat,cmdline}` 进程树 + 原子 `.service.lock` 防双开、`.ko_insmod_pending` 防开机 `insmod` 崩溃循环、`ko_abi` 软重启旧 `.ko` 自动热替换、`cvchg.log` 按 512KB 轮转并保留 3 份；`.csv`/`.csv.gz` 永久保留；覆盖升级自动保留 `cvchg.conf` 与 `logs/`；卸载自动停服、清钩子、还原壳温、`rmmod cvchg` 并释放全部节点。
-- **WebUI（[src/rust/webui.rs](src/rust/webui.rs) + `webroot/`）**：COUI 液态玻璃三页 WebUI（总览、调参、诊断）采用 `window.ksu.spawn` 真异步直调 `bin/cvchg webui`，由后端统一下发 `POLICY_*` 与 `CAPS_*` 实现跨机型零硬编码适配、1S/2S 口径区分、按功能聚合的进程/钩子诊断卡片、一键脱敏诊断包导出与同帧主题切换。
+- **WebUI（`webui/` 前端源码 + `src/rust/webui/{mod,status,csv,conf,ops}.rs` 后端 + `webroot/` 构建产物）**：基于 React 19 + TypeScript + Vite 与 `https://uiarc.dev/` 免费组件重写的四页界面（概览 / 调参 / 记录 / 诊断），经 KernelSU `window.ksu.exec` / `spawn` 异步调用 `bin/cvchg webui`。支持亮暗主题与 Arc 设计令牌；信息（蓝色）提示支持一键关闭并按内容指纹记忆到本地（关键状态变化可重现，且可一键恢复已隐藏提示），警告/危险提示不可关闭；充电会话记录实时刷新曲线、支持多指标切换、空记录过滤与清理、导出与删除，且在 voter 释放尾段（`stock_tail`）、A17 直连与通用 sysfs 路线下都能持续生成和展示会话 CSV。
 
 ---
 
-## OnePlus Open（PHN110）5.15 适配与平台门禁
+## 多平台路由（voter / A17 直连 / 通用 sysfs）
+
+- **平台选择顺序**：严格 voter 门禁 → 精确 KMI A17 SVOOC 直连 → 通用 `power_supply` sysfs → unsupported；实际路由以 `check-platform`、`status` 的 `PLATFORM_ROUTE` 和 `recon` 为准。
+- **不支持 oplus_chg_v2 的通用 sysfs 后端（`route=generic-sysfs`）**：不加载 `cvchg.ko`、不读写任何 Oplus votable 或私有节点，只读取标准 `/sys/class/power_supply` 的电池电压/电流/容量/温度与 USB 在线/电压。若探测到白名单内可安全写入的标准限流节点（如 `constant_charge_current_max`、`input_current_limit` 等，自动处理 µA/mA 单位），可在 WebUI 设置 `GENERIC_CAP_MA`（默认 `0` = 关闭并交还原厂，`300..20000 mA`）：仅在充电在线、非高温锁存、电池温度 `<43°C`、电压/SOC 安全窗口内**向下**限流（绝不抬升原厂上限），保存原始值并在关闭、拔线、高温、超窗口或停止服务时恢复原值；未找到安全可写节点时自动降级为只读监控与充电会话曲线记录，不修改任何充电参数。
+
 
 - **voter 后端自动发现（优先路由）**：安装期 [customize.sh](产物/cvchg/customize.sh) 统一调用 `bin/cvchg check-platform`，不再硬编码 `/proc/oplus-votable`。[src/rust/vot.rs](src/rust/vot.rs) 仅用只读 `stat` 与 `/proc/self/mountinfo` 解析 procfs `/proc/oplus-votable` 与已挂载 debugfs 的 `<mount>/oplus-votable` 候选；多个完整候选优先 procfs。`VOT=` 显式路径严格匹配、不回退；自动模式在服务重探测时刷新。mountinfo 不可读、无已知覆盖挂载、挂载只读或目录缺失时一律 fail-closed。
 - **voter 能力门禁不降级**：仍要求至少一种实际可控协议（`UFCS_CURR` / `PPS_CURR`，或 AP `VOOC_CURR` + `voocphy_support`）以及 `FV_MAX`、`COOL_DOWN`、`CHG_DISABLE`，每个控制节点须同时存在 `status`、`force_val`、`force_active` 三个普通文件。发现阶段不读取 `status`、不试写；所有写路径须经当前选中根与节点三文件复核。`check-platform` 失败与 `recon` 都会输出候选、debugfs 挂载只读标志及缺失文件诊断。
@@ -140,6 +154,13 @@
 
 ---
 
+## 云端构建发布与上游同步
+
+- **GitHub Action 构建与发布（[.github/workflows/build.yml](.github/workflows/build.yml)）**：推送 `main` 或 `v*` tag 会自动构建 WebUI（pnpm + Vite）、执行 Vitest 与 Rust 测试/clippy、编译多 KMI GKI 内核矩阵并组装通用 ZIP。推送 `v*` tag（如 `v1`）或在 Actions 页面手动运行 `Build Multi-KMI Universal cvchg` 并填写 `release_tag`，即可自动发布 GitHub Release，附带 `cvchg-universal-<version>.zip`、`SHA256SUMS.txt`、`changelog.md` 与 `update.json`。模块内 `updateJson` 指向本仓库 `releases/latest/download/update.json`，在 KernelSU 中可直接检测正式版更新（Cloudflare Pages 发布默认关闭，仅在仓库变量 `DEPLOY_CLOUDFLARE_PAGES=true` 时启用）。
+- **Fork 同步 Action（[.github/workflows/sync-fork.yml](.github/workflows/sync-fork.yml)）**：在 GitHub Actions 页面手动运行 `Sync Upstream Fork` 可将 `aapplle/op13-cvchg` 最新 `main` 合并到 `auto/upstream-sync` 分支，自动保留二改署名与更新源、跑构建测试并创建/更新 PR 到 `main`；合并冲突时会在摘要中列出冲突文件，交由下方的智能适配定时任务或人工处理。
+- **定时同步上游并智能适配（每日定时任务）**：已配置每日定时任务在独立 git worktree 中拉取上游新提交、语义化解决冲突并适配二改专有模块（A17 直连与 guard、通用 sysfs 后端、共享 CSV 记录器、`webui/` React + Arc 界面），在 VM 跑通构建测试后推送同步分支并更新 PR（不强推 `main`、不推上游）。
+
+---
 ## 快速安装
 
 1. 直接使用 Release 或通过 `./src/build.sh --all --pack`（或 `--pack-only`）生成的 `产物/cvchg-<version>.zip`。

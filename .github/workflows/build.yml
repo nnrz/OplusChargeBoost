@@ -32,6 +32,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Node.js and pnpm
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup pnpm 10
+        uses: pnpm/action-setup@v4
+        with:
+          version: "10"
+
+      - name: Build and test React + Arc WebUI
+        run: |
+          ./src/build.sh --webui-check
+
       - name: Setup Rust stable + clippy + aarch64-unknown-linux-musl
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
@@ -308,6 +322,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends zip binutils mksh nodejs python3-pyelftools
 
+      - name: Setup Node.js and pnpm
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup pnpm 10
+        uses: pnpm/action-setup@v4
+        with:
+          version: "10"
+
+      - name: Build and test React + Arc WebUI
+        run: |
+          ./src/build.sh --webui-check
+
       - name: Download Rust binary & all KMI .ko artifacts
         uses: actions/download-artifact@v4
         with:
@@ -455,7 +483,7 @@ jobs:
               echo "::error::Invalid versionCode in 产物/cvchg/module.prop: '$VERSION_CODE'"
               exit 1
             fi
-            MOD_VER="$MOD_VER" VERSION_CODE="$VERSION_CODE" python3 - <<'PY'
+            MOD_VER="$MOD_VER" VERSION_CODE="$VERSION_CODE" RELEASE_BASE_URL="${{ github.server_url }}/${{ github.repository }}/releases/download/$TAG" python3 - <<'PY'
           import json, os
 
           ver = os.environ["MOD_VER"]
@@ -486,7 +514,7 @@ jobs:
           fi
 
       - name: Prepare Cloudflare Pages bundle
-        if: (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) && env.DEPLOY_UPDATE_FEED == 'true'
+        if: vars.DEPLOY_CLOUDFLARE_PAGES == 'true' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) && env.DEPLOY_UPDATE_FEED == 'true'
         run: |
           rm -rf cf_dist
           mkdir -p cf_dist
@@ -509,18 +537,18 @@ jobs:
           <html lang="zh-CN">
           <head>
             <meta charset="utf-8">
-            <meta http-equiv="refresh" content="0;url=https://github.com/aapplle/op13-cvchg/releases">
+            <meta http-equiv="refresh" content="0;url=https://github.com/${{ github.repository }}/releases">
             <title>cvchg Updates</title>
           </head>
           <body>
-            <a href="https://github.com/aapplle/op13-cvchg/releases">cvchg Releases</a>
+            <a href="https://github.com/${{ github.repository }}/releases">cvchg Releases</a>
           </body>
           </html>
           EOF
           ls -la cf_dist
 
       - name: Deploy update feed to Cloudflare Pages
-        if: (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) && env.DEPLOY_UPDATE_FEED == 'true'
+        if: vars.DEPLOY_CLOUDFLARE_PAGES == 'true' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')) && env.DEPLOY_UPDATE_FEED == 'true'
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}

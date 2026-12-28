@@ -1,8 +1,8 @@
 # 恒压充电控制模块 `cvchg`（KernelSU / Magisk）
 
-- **当前版本**：`v2.4.3`（`versionCode=153`）
-- **适用环境**：欧加系（一加 / OPPO / 真我）搭载 `oplus_chg_v2`、且通过运行时发现具备可写 `oplus-votable` 接口（procfs `/proc/oplus-votable` 或已挂载可写 debugfs `<mount>/oplus-votable`）的高通与联发科（天玑 9300–9600）设备（ColorOS / OxygenOS / realme UI，KernelSU & Magisk），以运行时 DT + sysfs 全自动标定替代静态机型表。OnePlus Open / OPPO Find N3（`PHN110`）5.15 内核走 voter 用户态闭环，或精确 KMI `5.15-android13-8-4k.ko` 的 SVOOC 电流上限直连 cap-only 后端（无恒压反馈闭环），以实机 `check-platform` / `recon` 为准。
-- **工作原理**：零依赖 Rust 静态统一主控（`bin/cvchg`）+ 轻量运行期可逆内核模块（`bin/ko/<kmi>.ko`，含 6.1 / 6.6 / 6.12 / 6.18 及 5.15-android13-8-4k 的 SVOOC 上限直连模块；5.15 仅精确 KMI 可加载），不刷分区、不改 `dtbo`、不修改原厂驱动镜像。
+- **当前版本**：`v1.0.0`（`versionCode=1`）｜ **作者**：`枫落1911（二改By叶子）`（原作者：枫落1911）
+- **适用环境与自动路由**：按平台门禁自动选择 3 条路线之一：① 支持 `oplus-votable` 的欧加系（一加 / OPPO / 真我）设备走原项目 voter 恒压温控加速；② OnePlus Open（`PHN110`）5.15 且精确匹配 KMI `5.15-android13-8-4k` 时走 A17 SVOOC 电流上限直连后端；③ 其他不支持 `oplus_chg_v2` 的设备走通用标准 `/sys/class/power_supply` 路线（有安全可写标准限流节点时向下限流，否则只读监控与记录）。以实机 `check-platform` / WebUI 路由徽标 / `recon` 为准。
+- **工作原理与界面**：零依赖 Rust 静态统一主控（`bin/cvchg`）+ 按需加载的轻量可逆内核模块（voter/A17 路线使用 `ko_abi=11`；通用 sysfs 路线不加载 ko）+ 基于 `uiarc.dev` 免费组件重写的 React 四页界面（概览 / 调参 / 记录 / 诊断）。蓝色信息提示可关闭并按内容记忆，警告/危险提示保持常显；支持亮暗主题与实时充电曲线记录。不刷分区、不改 `dtbo`、不修改原厂驱动镜像。
 
 ---
 
@@ -29,7 +29,7 @@
    - **过压锁存与高电量静置恢复**：`FAILSAFE=4575 mV` 累计 `FAILSAFE_HOLD_TICKS=3` 拍（极端过压 `>= min(FAILSAFE+25, 4610) mV` 瞬锁）锁存 `CHG_DISABLE=1`；除低温压降 `< FAILSAFE_RECOVER_MV` 或拔线外，支持静置无流 `calm_ocv`（`<= warn_zone - 60 mV` 满 5s 降额复充）及高电量 30s 静置交还原厂兜底，杜绝高 SOC 死锁；单次会话连续 2 次触发自动进入原厂熔断交还。
    - **`CV_ONLY`、高 SOC 粗调超前限幅、`TIMER_RESET`（20s 稳态峰值 + 相对门槛）与 `BUS_DROP`**：高 SOC 粗调受实时实测电流超前余量约束防冲顶；`TIMER_RESET` 按协议分流（UFCS 走 `mmi_chg` 脉冲并隔离 `VOOC_DISABLE`；AP-SVOOC 走 `VOOC_DISABLE=1->0` 软退栈重握手并双禁 `UFCS_DISABLE`+`PPS_DISABLE`，含 40s/60s 恢复校验与失败熔断交还，禁止 PPS），并增强瞬时 `wired_online=0` 抗抖。
 
-4. **内核辅助 `cvchg.ko`（`ko_abi=10`；5.15 仅有精确 KMI `5.15-android13-8-4k.ko` 的 SVOOC 上限直连模块，其它 5.15 不加载）**
+4. **内核辅助 `cvchg.ko`（`ko_abi=11`；5.15 仅有精确 KMI `5.15-android13-8-4k.ko` 的 SVOOC 上限直连模块，其它 5.15 不加载）**
    - **`vote` kprobe（`full_hook` + SVOOC 满充票协同）**：严格按 `votable->name` 白名单过滤，`full_hook=1` 仅拦截 `PPS_DISABLE` / `PPS_NOT_ALLOW` / `UFCS_DISABLE` / `UFCS_NOT_ALLOW` 下的 `CHG_FULL_VOTER`（`en=0`）、`CHG_FULL_COOL_VOTER` 与 `CHG_FULL_WARM_VOTER`（`en=0, val=0`）；`svooc_full_hook=1` 独立扩展至 `VOOC_DISABLE` / `VOOC_NOT_ALLOW`，防止提前满充锁死退回 5V。
    - **`puc_strategy_get_data` kprobe（`ladder_hook`）**：通过 `puc2_strategy_register` 自动锚点定位函数与结构偏移，先校验整表再双向热同步改写末档 `target_vbat`，关钩子或卸载时恢复原值；校验或表满 fail-closed 停写（状态见 `puc_stat`）。
    - **WARM 温区改写（`warm_hook` / `svooc_warm_hook`，统一 `44.0 → 49.5°C`）**：跨 C14–C17 自动扫描 UFCS/PPS（`monitor_work` / `normal_range` / `init+reset` + `gauge_update_work` / `pps_charge_allow_check`）与 SVOOC（VOOC/VPHY 双层）滞回指纹，四重连续字段值域校验后统一将 WARM 门槛抬至 `49.5°C`（保留原厂 `50.0/51.0°C+` `OVER_HIGH` 过温强杀），消除 `44.5°C` `SWITCH_TEMP_RANGE` 与 `43.0°C` `BATT_TEMP_VOTER` 锁 5V；关闭/高温/拔线/卸载原子恢复 `44.0°C`。
@@ -61,7 +61,12 @@ cvchg/
 
 ---
 
-## OnePlus Open（PHN110）5.15 适配与平台门禁
+## 多平台路由（voter 闭环 / A17 直连 / 通用 sysfs）
+
+- **不支持 oplus_chg_v2 的通用 sysfs 路线（`PLATFORM_ROUTE=generic-sysfs`）**：设备没有可用的 Oplus voter 且不是精确 KMI 的 A17 直连时，自动进入通用标准 `/sys/class/power_supply` 后端。该路线不加载 `cvchg.ko`、不触碰任何 Oplus 私有节点；若发现白名单内可写标准电流上限节点（自动识别 µA/mA），可设置 `GENERIC_CAP_MA`（默认 `0` 关闭/交还原厂，或 `300..20000 mA`）做向下限流，并保留高温/电压/SOC 安全门控与停止/拔线自动恢复原值；没有安全可写节点时为只读监控模式，仅提供遥测展示和充电会话曲线记录。
+- **WebUI 与提示/记录**：WebUI 已升级为基于 `uiarc.dev` 免费组件的 React 界面（概览 / 调参 / 记录 / 诊断），支持亮暗主题；蓝色信息提示可关闭并记忆（警告/危险提示不可关闭，提供“恢复已隐藏提示”）。充电会话记录覆盖 voter（含原厂收尾 `stock_tail` 尾段）、A17 直连与通用 sysfs 路线。
+
+### OnePlus Open（PHN110）5.15 专用说明
 
 - **安装门禁**：`customize.sh` 调用 `bin/cvchg check-platform`。先严格校验 `oplus_chg_v2` voter 后端：自动模式从 `/proc/self/mountinfo` 识别已挂载可写 debugfs 的 `oplus-votable`，同时尝试 procfs `/proc/oplus-votable`，多候选优先 procfs；`VOT=` 显式路径严格命中、不回退。每次写节点前重新读取 `mountinfo` 复核选中根：只读、覆盖挂载不可读、卸载 debugfs 或最深覆盖挂载不再是 debugfs 均拒绝写入。若 voter 检查失败，且内核 KMI 精确为 `5.15-android13-8-4k`、`bin/ko/5.15-android13-8-4k.ko` 存在且 vermagic 为纯 `5.15.<数字>` 发布号并带精确 ABI 属性 `SMP preempt mod_unload modversions aarch64`，则通过 `route=a17-svooc-cap-only` 门禁；弱 `5.15.0-*` 串、缺属性或错误 ABI 均拒绝。两条路由都失败时逐行打印 `voter_discovery`，不写任何节点。
 - **voter 能力不降级**：仍须至少一种实际可控协议（`UFCS_CURR` / `PPS_CURR`，或 AP `VOOC_CURR` + `voocphy_support`）及 `FV_MAX`、`COOL_DOWN`、`CHG_DISABLE`，每个节点须同时存在 `status`、`force_val`、`force_active` 三个普通文件；只执行 `stat`，不读取 `status`、不试写。实际写入统一经过选中根与节点三文件复核，失败或只读时保持 fail-closed。
@@ -93,7 +98,8 @@ cvchg/
 | 高温交还 | `ENGAGE_RESUME_TEMP` | `475` | `300..< ENGAGE_MAX_TEMP`（滞回恢复门限） |
 | 电流上限 | `UFCS_CAP_MAX` | `9100` | `500..13700`（mA，仅控制 UFCS；按机型 DTBO 标定，向后兼容旧键 `CAP_MAX`） |
 | 电流上限 | `PPS_CAP_MAX` | `5000` | `500..6000`（mA，独立控制 PPS 电流上限，与机型表解耦） |
-| 电流上限 | `SVOOC_CAP_MAX` | `9100` | `500..12700`（mA，独立控制 SVOOC 11V 总线电流上限，100mA 步进） |
+| 电流上限 | `SVOOC_CAP_MAX` | `9100` | `500..12700`（mA，独立控制 SVOOC 11V 总线电流上限，100mA 步进；A17 直连主用此键） |
+| 通用限流 | `GENERIC_CAP_MA` | `0` | `0` 关闭/交还原厂，或 `300..20000`（mA，仅 `generic-sysfs` 通用路线生效，向下限流并自动恢复原值） |
 | 起始爬升 | `RAMP_COARSE_MA` | `500` | `0..2000`（mA/拍，`0` 表示关闭粗调爬升） |
 | 起始爬升 | `RAMP_COARSE_BELOW_PCT` | `100` | `0..100`（`%`，低于 cap 此比例且端压低于预警区走粗调爬升） |
 | 恒压目标 | `SETPOINT` | `4560` | `4300..4585`（mV，UFCS 目标单芯电压） |
@@ -143,7 +149,9 @@ cvchg/
 
 ## 近期版本演进
 
-- **`v2.4.3`（`versionCode=153`，`ko_abi=10`）**：① **UFCS Power-Ready（PR）全表阶梯改写（`ladder_hook=2`）**：新增 DT `oplus,ufcs_charge/oplus,support_pr` 探测与 `LadderMode`（0/1/2），对 PR 机型 UFCS 解除 `vbat_target_by_ibus` 全表锁压（`PUC_MAXSAVE=512`，`puc_stat` 追加向后兼容第 9 列 `orig_last_vbat`），兼容滞留旧版 `.ko` 自动回退模式 1 零刷屏，WebUI 全位置补齐模式 2 状态展示；② **零机型表运行时 DT + sysfs 全自动标定**：移除 59 款静态 `BUILTIN_PROFILES` 硬编码表，按「运行期 `MAX_VOTER` / `device_power` + 过滤 `status != okay` 节点的 DT 7 项属性（含正负缓存）」统一自动标定 `1S/2S`、`FV`、`PPS` 曲线钳位、三协议功率上限与 `OVER_HIGH`（保留 `fv<=4540 => +20 mV` / `fv>=4550 => +15 mV` 分段 `FAILSAFE` 护栏）；③ **内核运行期金丝雀与运维加固**：`svooc_curr_pre` 与 `warm_handle_gated` 新增运行期值域金丝雀熔断（零新增内核符号，同步导出只读 `svooc_canary` 且用户态自动短路、恢复放宽 `cur_ap <= 250` 兼容 1S 高流机型）；新增 `insmod` 失败 `dmesg`/`stderr` 根因分类器（落盘 `.ko_last_err` 并暴露至 `KO_LAST_ERR` / `recon`）及 `/sys/module/cvchg` 目录权限 `0700` 收紧；④ **控制与诊断细节修复**：新增 `TrThrottleTracker` 抑制降流回升坡期误触发 `TIMER_RESET`；导出电池循环次数 `BATT_CYCLE`（含 `ps_battery/cycle_count` 兜底）并明确 5V UFCS/PPS 涓流等待态 `CTL_PHASE=waiting_hv`。
+- **`v1.0.0`（`versionCode=1`，tag `v1`，二改 By 叶子）**：同步上游 v2.5.0（夜间温控、`adv_info`、Mode A1 关机电压解容、55W PPS 运行期解锁、`stock_tail` CSV 尾段续记）；WebUI 以 React 19 + Arc 免费组件重写（蓝色提示可关闭记忆、四页布局、IIFE 离线产物）；新增非 `oplus_chg_v2` 通用 `power_supply` 路线与共享会话 CSV 记录器；完成一加 Open PHN110 A17 直连限流与默认关闭的低电流满充保护实机适配（`KO_ABI=11`）；`updateJson` 切换至本仓库 GitHub Releases 更新源，新增 GitHub Actions 云端构建发布与 Fork 同步工作流及每日上游同步适配定时任务。
+
+- **`v2.4.3`（`versionCode=153`，`ko_abi=11`）**：① **UFCS Power-Ready（PR）全表阶梯改写（`ladder_hook=2`）**：新增 DT `oplus,ufcs_charge/oplus,support_pr` 探测与 `LadderMode`（0/1/2），对 PR 机型 UFCS 解除 `vbat_target_by_ibus` 全表锁压（`PUC_MAXSAVE=512`，`puc_stat` 追加向后兼容第 9 列 `orig_last_vbat`），兼容滞留旧版 `.ko` 自动回退模式 1 零刷屏，WebUI 全位置补齐模式 2 状态展示；② **零机型表运行时 DT + sysfs 全自动标定**：移除 59 款静态 `BUILTIN_PROFILES` 硬编码表，按「运行期 `MAX_VOTER` / `device_power` + 过滤 `status != okay` 节点的 DT 7 项属性（含正负缓存）」统一自动标定 `1S/2S`、`FV`、`PPS` 曲线钳位、三协议功率上限与 `OVER_HIGH`（保留 `fv<=4540 => +20 mV` / `fv>=4550 => +15 mV` 分段 `FAILSAFE` 护栏）；③ **内核运行期金丝雀与运维加固**：`svooc_curr_pre` 与 `warm_handle_gated` 新增运行期值域金丝雀熔断（零新增内核符号，同步导出只读 `svooc_canary` 且用户态自动短路、恢复放宽 `cur_ap <= 250` 兼容 1S 高流机型）；新增 `insmod` 失败 `dmesg`/`stderr` 根因分类器（落盘 `.ko_last_err` 并暴露至 `KO_LAST_ERR` / `recon`）及 `/sys/module/cvchg` 目录权限 `0700` 收紧；④ **控制与诊断细节修复**：新增 `TrThrottleTracker` 抑制降流回升坡期误触发 `TIMER_RESET`；导出电池循环次数 `BATT_CYCLE`（含 `ps_battery/cycle_count` 兜底）并明确 5V UFCS/PPS 涓流等待态 `CTL_PHASE=waiting_hv`。
 - **`v2.4.2`（`versionCode=152`）**：① **UFCS 功率封顶纳入 `BASE_MAX_VOTER`（纯 PDO 真值）**：跨 ColorOS 15–17（1S/2S、高通/联发科）核验 `UFCS_CURR/status` 的 `BASE_MAX_VOTER` 为纯 PDO 电流真值、无 DTBO 截断，仅在 UFCS（`15`）路径与 `cap` 取 `min`，修复部分生态充电宝/充电器虚报 `adapter_power` 与 `ADAPTER_IMAX_VOTER` 导致的过流断充（PPS/SVOOC 路径不变），并在 `recon.txt` 旁补导出 `ufcs_base_max_line`；② **统一泛化 `TIMER_RESET` 复位验收与按协议隔离熔断（UFCS + AP-SVOOC）**：将 40s 恢复 / 60s 稳态校验与单会话熔断推广至 UFCS（熔断按协议隔离互不串扰），增加 8s 电荷泵启动期瞬态放电免疫（避免启动期误取消验收），修复大电池/主动散热机型在充电头热饱和后反复无效伪插拔导致充电与风扇中断的问题；WebUI 同步补齐 `TR_VERIFY` / `TR_LATCH` 日志过滤与曲线事件标签（兼容旧版 `SVOOC_TR_LATCH`）；③ **修复 AP-SVOOC 软退栈识别**：解析 `battery_log` 的 `vooc_started`/`vooc_charging`/`vooc_online_keep`，识别插线软退栈时 `charge_type` 保持 `14` 且 `vooc_online_keep: 1->0`（及缺列 3.5s 低 VBUS 兜底），修复 `PKJ110` 等机型首次软退栈误判超时并提前熔断导致后续降挡不再伪插拔的问题；④ **`SHELL_INJECT` 重注入日志节流**：对联发科 `horae` 等系统服务周期覆写 `shell_back/emul_temp` 导致的频繁重注入做 5 分钟节流汇总（`SHELL_INJECT rearm ... count=N` / 退出汇总 `rearms=N`），消除运行日志刷屏；⑤ **修复 ColorOS `17.0.2.30x+` PPS `warm_hook` 稳态不捕获（PR #7）**：`warm_scan_work_off()` 支持多候选 `sub xR, x0, #imm` 按 64 位 `mov x0, xR` 实参频次消歧并迁移 PPS 探针至周期 `oplus_pps_monitor_work`（跨 6.1–6.18 全部 41 份 30x 固件 100% 命中，506 份旧版固件零回归）。
 - **`v2.4.1`（`versionCode=151`）**：① **修复 AP-SVOOC `TIMER_RESET` 锁死 5V 回归**：将 `TIMER_RESET` 按协议解耦（UFCS 保持 `mmi_chg` 脉冲，AP-SVOOC 改走 4 阶段 `VOOC_DISABLE=1->0` 软退栈重握手，严禁对 PPS 触发）；SVOOC 复位期双禁 `UFCS_DISABLE` + `PPS_DISABLE` 防多协议头 CPA 抢跑，闭环等待 `charge_type != 14 && vbus < 6V`（覆盖 3.0s 延迟 `check_charger_out_work`）并校验 `ap_seen` 增量防尾帧误判，失败立即退回原厂并会话熔断，成功经 40s 恢复 / 60s 稳态校验区分热衰减与定时限流；同步修复全协议 `renego=0` 宽限期满仍停 5V 的死锁，并在主循环每拍自动重试瞬态恢复失败的禁用节点；② **修复 PPS 55W 高电量掉 5V 死锁与 1S/2S 预刹车换算**：`compute_pps_envelope()` 停升区预刹车按 `CellSeries`（1S 2:1 CP / 2S 1:1）精确折算；新增 `PpsVbusFloorGuard`（`PPS_FLOOR_RELIEF`），识别 `CV_ONLY` 下内核 `vbus_min = 2 * vbat` 触底拒降 40 mV 引发的 `request vbus too low` 5 次退充死锁，单次受限对齐至内核 `±200 mA` 死区内；③ **WebUI 与 Magisk 刷入修复**：补齐 `META-INF/com/google/android/{update-binary,updater-script}` 与打包门禁，修复 Magisk / Kitsune Mask 刷入报 `! Unzip error` 的问题；补齐 `SVOOC_TR_VERIFY` / `SVOOC_TR_LATCH` / `TR_GRACE_EXIT` / `PPS_FLOOR_RELIEF` 日志过滤与曲线事件标签，并标注断充脉冲仅 UFCS 生效。
 - **`v2.4.0`（`versionCode=150`）**：① **SVOOC 充电加速全面融入默认体系**：无需额外 WebUI 开关，随 `VOOC_ENABLE=1` 默认生效——47 款 AP VOOCPHY 机型支持 100 mA 去阶梯恒压、高电量首帧解锁（`svooc_init_cap_ma`）、满充判定拦截、VOOC/VPHY 双层 `49.5°C` WARM 抬升与副 CP 故障限流；高通 ADSP 机型自动进入 `VOOC_CURR` 闭环温控 + `49.5°C` WARM + 壳温协同（锁定原厂最高档位并保留电芯阶梯）；② **全协议安全护栏升级**：新增 102/102 跨代验证的保护板电量计 `T_FG` 只读防断（72.0–77.5°C 平滑降流，保留 80.0°C 原厂红线，覆盖 UFCS/PPS/SVOOC）、11V 电荷泵 VBUS 余量保护（`9780/9850 mV`）与开路尖峰跌落收敛、高 SOC 粗调超前限幅、`calm_ocv` 与高电量 30s 静置交还原厂恢复、OEM OCP 选票（`IBUS_OVER_VOTER`/`IBAT_OVER_VOTER`/`SVOOC_CURR_OCP_VOTER`）尊重、以及 `ko_abi=7` 软重启自动热替换与 C16.0.10.600 5-load 指令扫描修复；③ **配置与 WebUI 整合**：`CAP_MAX` 更名为 `UFCS_CAP_MAX`（零破坏自动迁移旧配置），`PPS_CAP_MAX`（放开至 `500..6000 mA`）与 `SVOOC_CAP_MAX` 三协议彻底解耦；壳温注入升级为默认开启 + 滞回温度门控（UFCS/PPS ≥37°C / SVOOC ≥33°C），WebUI 实时准确展示门控状态；诊断页进程与内核钩子卡片全面按功能聚合展示。
