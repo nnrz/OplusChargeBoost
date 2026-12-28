@@ -56,7 +56,7 @@ cvchg/
 │   ├── cvchg           # 纯静态 AArch64 Rust 统一二进制（内置 service/run/wait/recon/init-conf/webui）
 │   ├── ko/<kmi>.ko     # 多世代 GKI KMI 内核辅助模块（6.1/6.6/6.12-5/6.12-6/6.18 自动路由；5.15 仅精确 KMI 上限直连）
 │   └── webui.sh        # 命令行兼容薄包装 -> exec bin/cvchg webui
-└── webroot/            # COUI 液态玻璃风格 WebUI（index.html / style.css / app.js）
+└── webroot/            # COUI 液态玻璃风格 WebUI（index.html / style.css / js/*.js 零构建模块）
 ```
 
 ---

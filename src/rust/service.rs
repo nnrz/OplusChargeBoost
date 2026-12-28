@@ -1446,6 +1446,11 @@ pub fn run_service(mut env: SysEnv) -> i32 {
     if let Some(warn) = cfg0.above_device_fv_warning(&policy0) {
         append_log(&log_path, &warn);
     }
+    let uv_boot_msg =
+        crate::uv_unlock::sync_on_boot(&env, cfg0.uv_config(), policy0.cell_series, &SVC_STOP);
+    if uv_boot_msg != "disabled" {
+        append_log(&log_path, &format!("uv_unlock boot sync: {}", uv_boot_msg));
+    }
     let boot_batt = read_battery_log(&env);
     let boot_bt = boot_batt.as_ref().map(|b| b.batt_temp);
     let boot_ct = boot_batt.as_ref().map(|b| b.charge_type).filter(|&ct| ct > 0);
@@ -1475,11 +1480,13 @@ pub fn run_service(mut env: SysEnv) -> i32 {
                 read_trimmed(&env.cvchg_param_dir.join("pdo_stat")).unwrap_or_else(|| "NA".into());
             let svs = read_trimmed(&env.cvchg_param_dir.join("svooc_stat"))
                 .unwrap_or_else(|| "NA".into());
+            let pus = read_trimmed(&env.cvchg_param_dir.join("pps_unlock_stat"))
+                .unwrap_or_else(|| "NA".into());
             append_log(
                 &log_path,
                 &format!(
-                    "hooks ready: puc_stat={} warm_stat={} pdo_stat={} svooc_stat={}",
-                    ps, ws, pds, svs
+                    "hooks ready: puc_stat={} warm_stat={} pdo_stat={} svooc_stat={} pps_unlock_stat={}",
+                    ps, ws, pds, svs, pus
                 ),
             );
         }
@@ -1512,8 +1519,9 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         }
         let _ = service_sync_lifecycle(&env, &log_path, false);
 
-        if read_trimmed(&env.usb_online_file).as_deref() == Some("1") {
+        let plug_ktime_s = if read_trimmed(&env.usb_online_file).as_deref() == Some("1") {
             append_log(&log_path, "usb online, skip netlink wait");
+            None
         } else {
             // Run `cvchg wait` as a child process and record .wait.pid so WebUI can observe CW_PID in O(1).
             let wait_err = OpenOptions::new()
@@ -1559,7 +1567,8 @@ pub fn run_service(mut env: SysEnv) -> i32 {
                 sleep_stop_aware(30_000);
                 continue;
             }
-        }
+            crate::sys::uptime_secs()
+        };
 
         sleep_stop_aware(3000);
         if SVC_STOP.load(Ordering::Relaxed) {
@@ -1602,6 +1611,11 @@ pub fn run_service(mut env: SysEnv) -> i32 {
                     .env("CONF", &env.conf_path)
                     .stdin(Stdio::null())
                     .stdout(Stdio::from(f));
+                if let Some(kt) = plug_ktime_s {
+                    cmd.env("CVCHG_PLUG_KTIME_S", format!("{:.3}", kt));
+                } else {
+                    cmd.env_remove("CVCHG_PLUG_KTIME_S");
+                }
                 if let Some(ferr) = f2 {
                     cmd.stderr(Stdio::from(ferr));
                 }
@@ -1613,6 +1627,9 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             service_clear_hooks(&env);
             let _ = fs::remove_file(env.thermal_file());
             let _ = fs::remove_file(env.state_file());
+            if read_trimmed(&env.usb_online_file).as_deref() != Some("1") {
+                let _ = fs::remove_file(env.session_adv_file());
+            }
             break;
         }
 
@@ -1654,11 +1671,15 @@ pub fn run_service(mut env: SysEnv) -> i32 {
                 break;
             }
             append_log(&log_path, "FAILSAFE_LATCH_ENDED -> release forces");
+            let _ = fs::remove_file(env.session_adv_file());
             let _ = service_sync_lifecycle(&env, &log_path, true);
             rotate_log_if_large(&log_path);
             continue;
         }
 
+        if read_trimmed(&env.usb_online_file).as_deref() != Some("1") {
+            let _ = fs::remove_file(env.session_adv_file());
+        }
         let _ = service_sync_lifecycle(&env, &log_path, true);
         rotate_log_if_large(&log_path);
         if read_trimmed(&env.usb_online_file).as_deref() == Some("1") {
@@ -1709,6 +1730,7 @@ pub fn run_uninstall(env: SysEnv) -> i32 {
     }
     clear_all_forces(&env, false);
     let _ = sync_plc_force_buck(&env, false);
+    let _ = crate::uv_unlock::cleanup_on_uninstall(&env);
     ht_hold_clear(&env);
     cleanup_transient_files(&env, true);
     0
@@ -1719,6 +1741,8 @@ fn cleanup_transient_files(env: &SysEnv, include_ko_guard: bool) {
     let _ = fs::remove_dir_all(logs.join(".cvchg.lock"));
     let _ = fs::remove_dir_all(logs.join(".service.lock"));
     let _ = fs::remove_dir_all(logs.join(".conf.lock"));
+    let _ = fs::remove_dir_all(logs.join(".uv.lock"));
+    let _ = fs::remove_dir_all(logs.join(".fcc.lock"));
     let _ = fs::remove_file(logs.join(".thermal"));
     let _ = fs::remove_file(logs.join(".state"));
     let _ = fs::remove_file(logs.join(".shell_inject"));
@@ -1730,6 +1754,9 @@ fn cleanup_transient_files(env: &SysEnv, include_ko_guard: bool) {
     let _ = fs::remove_file(logs.join(".voocphy_support"));
     let _ = fs::remove_file(logs.join(".ufcs_pr"));
     let _ = fs::remove_file(logs.join(".dt_chg_fv"));
+    let _ = fs::remove_file(logs.join(".dt_ddrc"));
+    let _ = fs::remove_file(logs.join(".fcc_cache"));
+    let _ = fs::remove_file(env.session_adv_file());
     let _ = fs::remove_file(env.ko_last_err_file());
     if include_ko_guard {
         let _ = fs::remove_file(env.ko_guard_file());

@@ -42,8 +42,10 @@ pub use engine::{
 };
 #[cfg(test)]
 pub use engine::{
-    compute_failsafe_derate_cap, post_timer_reset_target, ChargePhase, CvStage,
-    ADSP_VOOC_RATCHET_SOC, FAILSAFE_MAX_TRIPS, SHELL_GATE_OFF_01C, SHELL_GATE_SVOOC_OFF_01C,
+    compute_failsafe_derate_cap, post_timer_reset_target, ChargePhase, CvStage, StockCsvSample,
+    StockCsvTracker, ADSP_VOOC_RATCHET_SOC, FAILSAFE_MAX_TRIPS, SHELL_GATE_OFF_01C,
+    SHELL_GATE_SVOOC_OFF_01C, STOCK_CSV_INTERVAL_MS, STOCK_CSV_QUIET_MAX_IBAT_MA,
+    STOCK_CSV_QUIET_STOP_MS, STOCK_CSV_RESUME_IBAT_MA,
 };
 #[cfg(test)]
 pub use pid::{
@@ -65,10 +67,10 @@ use proto::TimerResetStrategy as TrStrategy;
 #[cfg(test)]
 pub use thermal::{thermal_anti_windup_margin, TfgGuardState, ThermalInput, ThermalState};
 pub use thresholds::{
-    effective_temp_bounds_with_svooc, file_meta_sig, parse_svooc_stat, parse_warm_stat,
-    read_effective_temp_bounds, read_proto_status_votes, read_svooc_stat, read_tfg_stat,
-    read_warm_stat, timer_reset_poll_should_break, LadderMode, SvoocSoftExitTracker,
-    SVOOC_EXIT_LOW_VBUS_FALLBACK_MS,
+    effective_temp_bounds_with_svooc, file_meta_sig, parse_pps_unlock_stat, parse_svooc_stat,
+    parse_warm_stat, pps_55w_unlock_active, read_effective_temp_bounds, read_proto_status_votes,
+    read_svooc_stat, read_tfg_stat, read_warm_stat, timer_reset_poll_should_break, LadderMode,
+    SvoocSoftExitTracker, SVOOC_EXIT_LOW_VBUS_FALLBACK_MS,
 };
 #[cfg(test)]
 pub use thresholds::{
@@ -77,9 +79,9 @@ pub use thresholds::{
     eval_timer_reset_throttle, ibat_to_ibus_ma, need_ladder_hook, parse_kernel_safety_votes,
     parse_tfg_stat, read_kernel_safety, should_conservative_engage, timer_reset_floor,
     timer_reset_peak_drop_req, EffThresholds, FullTermOutcome, FullTermSample, FullTermTracker,
-    KernelSafetyShadowTracker, SustainedPeakTracker, TrThrottleObs, TrThrottleTracker,
-    PPS_SAFE_CLAMP_NO_LADDER_MV, SUSTAINED_PEAK_WINDOW_MS, TR_DIP_RECOVERY_GRACE_MS,
-    TR_RECOVERY_RISE_MA, UFCS_PR_FULL_TABLE_MIN_TEMP_01C,
+    KernelSafetyShadowTracker, PpsUnlockStat, SustainedPeakTracker, TrThrottleObs,
+    TrThrottleTracker, PPS_SAFE_CLAMP_NO_LADDER_MV, SUSTAINED_PEAK_WINDOW_MS,
+    TR_DIP_RECOVERY_GRACE_MS, TR_RECOVERY_RISE_MA, UFCS_PR_FULL_TABLE_MIN_TEMP_01C,
 };
 
 use proto::FastProto as ActiveProto;
@@ -353,6 +355,8 @@ struct HwReconciler {
     ladder_mode: LadderMode,
     warm_on: bool,
     pdo_on: bool,
+    pps_unlock_on: bool,
+    pps_ibat_target_ma: i64,
     svooc_full_on: bool,
     svooc_warm_on: bool,
     svooc_init_cap_ma: i64,
@@ -362,6 +366,7 @@ struct HwReconciler {
     ladder_mode2_unsupported: bool,
     ladder_pr_fallback_logged: bool,
     svooc_canary_logged: bool,
+    pps_canary_logged: bool,
 }
 
 fn svooc_canary_tripped(env: &SysEnv) -> bool {
@@ -412,6 +417,8 @@ impl HwReconciler {
         self.ladder_mode = LadderMode::Off;
         self.warm_on = false;
         self.pdo_on = false;
+        self.pps_unlock_on = false;
+        self.pps_ibat_target_ma = 0;
         self.svooc_full_on = false;
         self.svooc_warm_on = false;
         let rearms = self.shell_inject.clear();
@@ -531,6 +538,46 @@ impl HwReconciler {
 
         sync_bool_hook(env, "warm_hook", h.warm, &mut self.warm_on, "WARM_HOOK");
         sync_bool_hook(env, "pdo_hook", h.pdo, &mut self.pdo_on, "PDO_HOOK");
+        let pps_u_path = env.cvchg_param_dir.join("pps_unlock_55w");
+        let pps_t_path = env.cvchg_param_dir.join("pps_ibat_target_ma");
+        if pps_u_path.exists() && pps_t_path.exists() {
+            let cur_u = parse_kernel_bool(&read_trimmed(&pps_u_path).unwrap_or_default());
+            let cur_t = read_num_val(&pps_t_path);
+            if h.pps_unlock_canary && !self.pps_canary_logged {
+                self.pps_canary_logged = true;
+                log_line("PPS_UNLOCK_55W_CANARY_TRIPPED -> disabling pps_unlock_55w");
+            }
+            if h.pps_unlock_55w && h.pps_ibat_target_ma > 0 {
+                let tgt_ok = if cur_t == h.pps_ibat_target_ma
+                    && self.pps_ibat_target_ma == h.pps_ibat_target_ma
+                {
+                    true
+                } else {
+                    cv_set(env, "pps_ibat_target_ma", &h.pps_ibat_target_ma.to_string())
+                };
+                if tgt_ok {
+                    self.pps_ibat_target_ma = h.pps_ibat_target_ma;
+                    if (!self.pps_unlock_on || !cur_u) && cv_set(env, "pps_unlock_55w", "1") {
+                        self.pps_unlock_on = true;
+                        log_line(&format!(
+                            "PPS_UNLOCK_55W on ibat_target={}mA",
+                            h.pps_ibat_target_ma
+                        ));
+                    }
+                }
+            } else if self.pps_unlock_on || cur_u || self.pps_ibat_target_ma != 0 || cur_t != 0 {
+                let _ = cv_set(env, "pps_unlock_55w", "0");
+                let _ = cv_set(env, "pps_ibat_target_ma", "0");
+                if (self.pps_unlock_on || cur_u) && !h.pps_unlock_canary {
+                    log_line("PPS_UNLOCK_55W off");
+                }
+                self.pps_unlock_on = false;
+                self.pps_ibat_target_ma = 0;
+            }
+        } else {
+            self.pps_unlock_on = false;
+            self.pps_ibat_target_ma = 0;
+        }
         sync_bool_hook(
             env,
             "svooc_full_hook",
@@ -862,6 +909,8 @@ pub(crate) struct Controller {
     pub(crate) temp_disabled_nodes: Vec<&'static str>,
     last_thermal_line: String,
     last_state_line: String,
+    adv_tracker: crate::adv_info::AdvCaptureTracker,
+    adv_worker: crate::adv_info::AdvAsyncWorker,
     cleanup_done: bool,
 }
 
@@ -877,6 +926,10 @@ impl Controller {
         for line in init_logs {
             log_line(&line);
         }
+        let initial_plug_ktime_s = std::env::var("CVCHG_PLUG_KTIME_S")
+            .ok()
+            .and_then(|s| s.trim().parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v >= 0.0);
         Self {
             env,
             engine,
@@ -887,11 +940,15 @@ impl Controller {
             temp_disabled_nodes: Vec::new(),
             last_thermal_line: String::new(),
             last_state_line: String::new(),
+            adv_tracker: crate::adv_info::AdvCaptureTracker::with_initial_plug_ktime(
+                initial_plug_ktime_s,
+            ),
+            adv_worker: crate::adv_info::AdvAsyncWorker::default(),
             cleanup_done: false,
         }
     }
 
-    fn compress_old_csvs(&self) {
+    pub(crate) fn compress_old_csvs(&self) {
         let gzip_cmd = find_cmd("gzip");
         let Ok(entries) = fs::read_dir(&self.env.log_dir) else { return };
         for entry in entries.flatten() {
@@ -1002,7 +1059,7 @@ impl Controller {
     fn fetch_valid_batt(&self) -> Option<BatteryLog> {
         let b = read_battery_log(&self.env)?;
         if !is_valid_cell_vbat_mv(b.vbat_mv) {
-            log_line(&format!("ABNORMAL_VBAT vbat_mv={} (expected single-cell 2500..5200mV)", b.vbat_mv));
+            log_line(&format!("ABNORMAL_VBAT vbat_mv={} (expected single-cell 2350..5200mV)", b.vbat_mv));
             return None;
         }
         ((-200..=800).contains(&b.batt_temp)
@@ -1031,20 +1088,37 @@ impl Controller {
             )
         });
         let (plc_on, plc_status) = plc_bypass_status(&self.env);
+        // Single-read per-tick sysfs snapshots shared by both decision parsing and 60s health logs.
+        let warm_stat_raw = read_trimmed(&self.env.cvchg_param_dir.join("warm_stat"));
+        let svooc_stat_raw = read_trimmed(&self.env.cvchg_param_dir.join("svooc_stat"));
+        let pps_unlock_stat_raw = read_trimmed(&self.env.cvchg_param_dir.join("pps_unlock_stat"));
+        let warm_stat = warm_stat_raw.as_deref().and_then(parse_warm_stat);
+        let svooc_stat = svooc_stat_raw.as_deref().and_then(parse_svooc_stat);
+        let pps_unlock_stat = pps_unlock_stat_raw
+            .as_deref()
+            .and_then(parse_pps_unlock_stat);
         let health = self.engine.needs_health_check(now).then(|| HealthSample {
             puc_stat: read_trimmed(&self.env.cvchg_param_dir.join("puc_stat")),
-            warm_stat_raw: read_trimmed(&self.env.cvchg_param_dir.join("warm_stat")),
+            warm_stat_raw,
             pdo_stat: read_trimmed(&self.env.cvchg_param_dir.join("pdo_stat")),
-            svooc_stat_raw: read_trimmed(&self.env.cvchg_param_dir.join("svooc_stat")),
+            svooc_stat_raw,
+            pps_unlock_stat_raw,
             ladder_mode: self.rec.ladder_mode,
             full_hook_on: self.rec.full_on,
             warm_hook_on: self.rec.warm_on,
             pdo_hook_on: self.rec.pdo_on,
+            pps_unlock_on: self.rec.pps_unlock_on,
             svooc_full_on: self.rec.svooc_full_on,
             svooc_warm_on: self.rec.svooc_warm_on,
             svooc_init_cap_ma: read_num_val(&self.env.cvchg_param_dir.join("svooc_init_cap_ma")),
             shell_inject_on: self.rec.shell_inject.is_active(),
         });
+        let night_active = self.engine.cfg.night_thermal_enable == 1
+            && crate::config::is_night_window(
+                crate::sys::local_hhmm_if_locked(),
+                self.engine.cfg.night_thermal_start,
+                self.engine.cfg.night_thermal_end,
+            );
         TickObs {
             now_ms: now,
             usb_online,
@@ -1053,15 +1127,17 @@ impl Controller {
             cpa_power: cpa,
             adapter_imax: votes.adapter_imax,
             ufcs_base_max: votes.ufcs_base_max,
-            warm_stat: read_warm_stat(&self.env),
-            svooc_stat: read_svooc_stat(&self.env),
+            warm_stat,
+            svooc_stat,
             tfg_stat: read_tfg_stat(&self.env),
+            pps_unlock_stat,
             cvchg_loaded: cvchg_loaded(&self.env),
             plc_on,
             plc_status,
             ht_hold_exists: ht_hold_exists(&self.env),
             kernel_safety: votes.kernel_safety,
             health,
+            night_active,
         }
     }
 
@@ -1179,14 +1255,22 @@ impl Controller {
             .map(|a| a.proto)
             .or_else(|| ActiveProto::from_chgtype(self.engine.batt.charge_type))
             .unwrap_or(ActiveProto::Ufcs);
-        match tr_proto.timer_reset_strategy() {
+        let pre_tr_ktime_s = crate::sys::uptime_secs();
+        let did_renego = match tr_proto.timer_reset_strategy() {
             TrStrategy::MmiPulse => self.run_ufcs_mmi_timer_reset_io(tr_proto, reason),
             TrStrategy::VoocDisableCycle => self.run_svooc_disable_timer_reset_io(tr_proto, reason),
-            TrStrategy::None => {}
+            TrStrategy::None => false,
+        };
+        if did_renego {
+            self.adv_tracker.schedule_renegotiation(
+                now_ms(),
+                pre_tr_ktime_s,
+                self.engine.batt.charge_type,
+            );
         }
     }
 
-    fn run_ufcs_mmi_timer_reset_io(&mut self, tr_proto: ActiveProto, reason: &str) {
+    fn run_ufcs_mmi_timer_reset_io(&mut self, tr_proto: ActiveProto, reason: &str) -> bool {
         self.log_timer_reset_start(reason);
 
         if let CurrentActuator::Votable(node) = tr_proto.current_actuator() {
@@ -1214,7 +1298,7 @@ impl Controller {
             let _ = mmi_restore(&self.env);
             self.restore_temp_proto_disable();
             self.engine.session.thermal.reset_window(self.engine.batt.batt_temp, t);
-            return;
+            return false;
         }
 
         let pulse_ms = self.engine.cfg.timer_reset_pulse_ms.clamp(1000, 5000) as u64;
@@ -1225,7 +1309,7 @@ impl Controller {
             log_line("TIMER_RESET write1 retry failed -> write_fail");
             self.restore_temp_proto_disable();
             self.engine.mark_write_fail();
-            return;
+            return false;
         }
 
         let (mut poll, mut renego_ok, mut latest_batt) = (0u32, self.env.dry_run, None);
@@ -1263,6 +1347,7 @@ impl Controller {
             latest_batt, now_ms(), renego_ok, pulse_ms, poll, cvchg_loaded(&self.env),
         );
         self.handle_events(done_ev);
+        true
     }
 
     /// Stage 2 helper: poll until AP-VOOCPHY exits and 3.0s `check_charger_out_work` completes.
@@ -1364,13 +1449,13 @@ impl Controller {
     /// Stage 2: force `VOOC_DISABLE=1` and wait for soft exit (`vbus < 6000` with `ct != 14`, or `ct == 14` with `vooc_started=0`, `vooc_charging=0`, `vooc_online_keep: 1->0` / 3.5s fallback) + 500ms settle (8000ms cap).
     /// Stage 3: sample `pre_ap_seen` AFTER exit settles, release only `VOOC_DISABLE`, and poll up to 12s for `ct == 14 && vbus > 7000 && ap_seen > pre_ap_seen`.
     /// Stage 4: restore competing disables and commit outcome (`renego=0` exits to `Idle` if dropped, or keeps `Active` if still HV `ct==14`, and latches session).
-    pub(crate) fn run_svooc_disable_timer_reset_io(&mut self, tr_proto: ActiveProto, reason: &str) {
+    pub(crate) fn run_svooc_disable_timer_reset_io(&mut self, tr_proto: ActiveProto, reason: &str) -> bool {
         if PlatformCaps::probe_votables(&self.env).disable_mode_for(tr_proto.disable_node())
             == ProtoDisableMode::StockOnlySkip
         {
             log_line("TIMER_RESET SKIP VOOC_DISABLE missing (StockOnlySkip)");
             self.engine.latch_tr_unavailable(tr_proto);
-            return;
+            return false;
         }
 
         self.log_timer_reset_start(reason);
@@ -1399,7 +1484,7 @@ impl Controller {
             }
             self.restore_temp_proto_disable();
             self.engine.session.thermal.reset_window(self.engine.batt.batt_temp, t);
-            return;
+            return false;
         }
 
         let (exit_ok, exit_batt) = self.wait_svooc_soft_exit(8000, 250, 500);
@@ -1431,7 +1516,7 @@ impl Controller {
                 cvchg_loaded(&self.env),
             );
             self.handle_events(done_ev);
-            return;
+            return false;
         }
 
         // Sample `pre_ap_seen` only after old session exit + settle so tail frames cannot forge re-handshake.
@@ -1444,7 +1529,7 @@ impl Controller {
             log_line("TIMER_RESET SVOOC VOOC_DISABLE=0 retry failed -> write_fail");
             self.restore_temp_proto_disable();
             self.engine.mark_write_fail();
-            return;
+            return false;
         }
 
         let (renego_ok, poll_ms, poll_batt) =
@@ -1463,6 +1548,7 @@ impl Controller {
             cvchg_loaded(&self.env),
         );
         self.handle_events(done_ev);
+        true
     }
 
     fn handle_events(&mut self, events: Vec<TickEvent>) {
@@ -1512,6 +1598,9 @@ impl Controller {
         }
         let _ = fs::remove_file(self.env.thermal_file());
         let _ = fs::remove_file(self.env.state_file());
+        if self.engine.clean_unplug_exit {
+            self.adv_worker.cancel_and_clear(&self.env);
+        }
         self.last_thermal_line.clear();
         self.last_state_line.clear();
     }
@@ -1522,6 +1611,58 @@ impl Controller {
         self.reload_conf_if_changed();
         if !self.temp_disabled_nodes.is_empty() {
             let _ = self.restore_temp_proto_disable();
+        }
+    }
+
+    fn observe_adv_capture(&mut self, obs: &TickObs) {
+        if let Some(done) = self.adv_worker.poll_outcome() {
+            log_line(&format!(
+                "ADV_CAPTURE retry={} captured={} sid={} adp={} id={} emark={} pdo={} r_mos={} ktime={}",
+                u8::from(done.is_retry),
+                u8::from(done.info.captured),
+                if done.info.session_id.is_empty() { "-" } else { &done.info.session_id },
+                if done.info.adapter_t.is_empty() { "-" } else { &done.info.adapter_t },
+                if done.info.adapter_id.is_empty() { "-" } else { &done.info.adapter_id },
+                if done.info.emark_cable_type.is_empty() { "-" } else { &done.info.emark_cable_type },
+                u8::from(done.info.has_any_pdo()),
+                done.info
+                    .mos_r_mohm
+                    .map_or_else(|| "-".to_string(), |v| v.to_string()),
+                done.plug_ktime_s
+                    .map_or_else(|| "none".to_string(), |v| format!("{:.1}", v)),
+            ));
+            self.adv_tracker
+                .note_capture_result(done.charge_type, obs.now_ms, &done.info);
+        }
+
+        let ct = obs.batt.as_ref().map_or(0, |b| b.charge_type);
+        match self.adv_tracker.observe(
+            obs.usb_online,
+            ct,
+            obs.now_ms,
+            crate::sys::uptime_secs(),
+        ) {
+            crate::adv_info::AdvCaptureAction::None => {}
+            crate::adv_info::AdvCaptureAction::Clear => {
+                self.adv_worker.cancel_and_clear(&self.env);
+            }
+            crate::adv_info::AdvCaptureAction::Capture {
+                plug_ktime_s,
+                is_retry,
+            } => {
+                if self.env.dry_run {
+                    return;
+                }
+                if !self
+                    .adv_worker
+                    .spawn_capture(self.env.clone(), ct, plug_ktime_s, is_retry)
+                    && self.adv_worker.is_in_flight()
+                {
+                    // Avoid silently dropping a due capture while a previous worker is still busy.
+                    self.adv_tracker
+                        .schedule_renegotiation(obs.now_ms, plug_ktime_s, ct);
+                }
+            }
         }
     }
 
@@ -1564,6 +1705,8 @@ impl Controller {
             if let Some(code) = exit_code {
                 return code;
             }
+            // Run optional handshake dmesg capture after PID actuation so it never stalls control ticks.
+            self.observe_adv_capture(&obs);
             if sleep_ms > 0 {
                 sleep_interruptible(sleep_ms);
             }

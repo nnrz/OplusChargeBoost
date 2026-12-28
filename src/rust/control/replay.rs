@@ -571,6 +571,7 @@ fn replay_csv_records(
             warm_stat: None,
             svooc_stat,
             tfg_stat: None,
+            pps_unlock_stat: None,
             cvchg_loaded: true,
             plc_on: row.note == "PLC_BYPASS",
             plc_status: if row.note == "PLC_BYPASS" {
@@ -581,6 +582,7 @@ fn replay_csv_records(
             ht_hold_exists: engine.is_high_temp_hold(),
             kernel_safety: Default::default(),
             health: None,
+            night_active: false,
         };
 
         let pre_eff_cap = engine.effective_cap_ma();
@@ -889,6 +891,7 @@ fn replay_csv_counterfactual(
             warm_stat: None,
             svooc_stat,
             tfg_stat: None,
+            pps_unlock_stat: None,
             cvchg_loaded: true,
             plc_on: row.note == "PLC_BYPASS",
             plc_status: if row.note == "PLC_BYPASS" {
@@ -899,6 +902,7 @@ fn replay_csv_counterfactual(
             ht_hold_exists: engine.is_high_temp_hold(),
             kernel_safety: Default::default(),
             health: None,
+            night_active: false,
         };
 
         let pre_eff_cap = engine.effective_cap_ma();

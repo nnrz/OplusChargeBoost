@@ -24,6 +24,13 @@ pub struct ConfError {
 pub struct Config {
     pub thermal_target: i64,
     pub derate_floor_ma: i64,
+    pub night_thermal_enable: u8,
+    /// Night thermal window start in local `HHMM` (e.g. `2300` = `23:00`).
+    pub night_thermal_start: i64,
+    /// Night thermal window end in local `HHMM` (e.g. `700` = `07:00`). Supports cross-midnight.
+    pub night_thermal_end: i64,
+    /// Independent night closed-loop thermal equilibrium target (`0.1°C`, e.g. `380` = `38.0°C`).
+    pub night_thermal_target: i64,
     pub shell_temp_inject: u8,
     pub shell_temp_inject_val: i64,
     pub bypass_force_buck: u8,
@@ -39,6 +46,8 @@ pub struct Config {
     pub svooc_cv_enable: u8,
     pub ufcs_cap_max: i64,
     pub pps_cap_max: i64,
+    /// Opt-in runtime 55W PPS unlock for 33W-DTBO SKUs with >= 5A CP hardware (`0`=off, `1`=on).
+    pub pps_55w_unlock: u8,
     pub svooc_cap_max: i64,
     pub soc_cv_only: i64,
     pub vbat_cv_only: i64,
@@ -75,12 +84,43 @@ pub struct Config {
     pub votable_div: i64,
     /// Optional battery series override: 0 = auto (profile/sysfs), 1 = 1S, 2 = 2S.
     pub cell_series: u8,
+    /// Opt-in Mode A1 pure-userspace shutdown voltage unlock (0 = stock default, 1 = enable).
+    pub uv_unlock_enable: u8,
+    /// Mode A1 target shutdown voltage in mV (0 = auto DT `deep_spec,uv_thr`, else `[min_mv, max_mv]`).
+    pub uv_target_mv: i64,
+    /// Suppress ColorOS 1% super power saving mode while Mode A1 is enabled (0 = off, 1 = on).
+    pub uv_no_super_ps: u8,
 }
 
 #[cfg(test)]
 impl Default for Config {
     fn default() -> Self {
         Self::default_for(&DevicePolicy::op13_baseline())
+    }
+}
+
+/// Valid local wall-clock `HHMM` (`0000..=2359` with minutes `00..=59`).
+pub const fn is_valid_hhmm(v: i64) -> bool {
+    v >= 0 && v <= 2359 && (v % 100) < 60
+}
+
+/// Pure check whether local wall-clock `HHMM` falls in `[start_hhmm, end_hhmm)` (supports cross-midnight).
+/// Returns `false` if `hhmm` is `None` (early-boot unlocked timezone), invalid, or `start == end`.
+pub const fn is_night_window(hhmm: Option<u16>, start_hhmm: i64, end_hhmm: i64) -> bool {
+    let Some(now_u16) = hhmm else {
+        return false;
+    };
+    let now = now_u16 as i64;
+    if !is_valid_hhmm(now) || !is_valid_hhmm(start_hhmm) || !is_valid_hhmm(end_hhmm) {
+        return false;
+    }
+    if start_hhmm == end_hhmm {
+        return false;
+    }
+    if start_hhmm < end_hhmm {
+        now >= start_hhmm && now < end_hhmm
+    } else {
+        now >= start_hhmm || now < end_hhmm
     }
 }
 
@@ -98,6 +138,10 @@ impl Config {
         Self {
             thermal_target: 450,
             derate_floor_ma: 910,
+            night_thermal_enable: 0,
+            night_thermal_start: 2300,
+            night_thermal_end: 700,
+            night_thermal_target: 380,
             shell_temp_inject: 1,
             shell_temp_inject_val: 360,
             bypass_force_buck: 0,
@@ -109,6 +153,7 @@ impl Config {
             svooc_cv_enable: 1,
             ufcs_cap_max: policy.ufcs_cap_max.0,
             pps_cap_max: policy.pps_cap_max.0,
+            pps_55w_unlock: 0,
             svooc_cap_max: policy.svooc_cap_max().0,
             soc_cv_only: 85,
             vbat_cv_only: policy.setpoint.0,
@@ -144,6 +189,17 @@ impl Config {
             gauge_rate: 1000,
             votable_div: default_div,
             cell_series: 0,
+            uv_unlock_enable: 0,
+            uv_target_mv: 0,
+            uv_no_super_ps: 1,
+        }
+    }
+
+    pub const fn uv_config(&self) -> crate::uv_unlock::UvConfig {
+        crate::uv_unlock::UvConfig {
+            enable: self.uv_unlock_enable == 1,
+            target_mv: self.uv_target_mv,
+            no_super_ps: self.uv_no_super_ps == 1,
         }
     }
 
@@ -195,6 +251,11 @@ impl Config {
             "LADDER_HOOK_ENABLE" => self.ladder_hook_enable = parse_bool(val)?,
             "SHELL_TEMP_INJECT" => self.shell_temp_inject = parse_bool(val)?,
             "BYPASS_FORCE_BUCK" => self.bypass_force_buck = parse_bool(val)?,
+            "NIGHT_THERMAL_ENABLE" => self.night_thermal_enable = parse_bool(val)?,
+            "NIGHT_THERMAL_START" => self.night_thermal_start = parse_num(val)?,
+            "NIGHT_THERMAL_END" => self.night_thermal_end = parse_num(val)?,
+            "NIGHT_THERMAL_TARGET" => self.night_thermal_target = parse_num(val)?,
+            "PPS_55W_UNLOCK" => self.pps_55w_unlock = parse_bool(val)?,
             "THERMAL_TARGET" => self.thermal_target = parse_num(val)?,
             "DERATE_FLOOR_MA" => self.derate_floor_ma = parse_num(val)?,
             "SHELL_TEMP_INJECT_VAL" => self.shell_temp_inject_val = parse_num(val)?,
@@ -243,6 +304,9 @@ impl Config {
                 }
                 self.cell_series = n as u8;
             }
+            "UV_UNLOCK_ENABLE" => self.uv_unlock_enable = parse_bool(val)?,
+            "UV_TARGET_MV" => self.uv_target_mv = parse_num(val)?,
+            "UV_NO_SUPER_PS" => self.uv_no_super_ps = parse_bool(val)?,
             _ => {
                 return Err(ConfError {
                     code: "unknown_key",
@@ -310,6 +374,23 @@ impl Config {
         if !(300..=2000).contains(&self.derate_floor_ma) {
             self.derate_floor_ma = 910;
         }
+        if self.night_thermal_enable > 1 {
+            self.night_thermal_enable = 0;
+        }
+        if !is_valid_hhmm(self.night_thermal_start) {
+            self.night_thermal_start = 2300;
+        }
+        if !is_valid_hhmm(self.night_thermal_end) {
+            self.night_thermal_end = 700;
+        }
+        if self.night_thermal_start == self.night_thermal_end {
+            self.night_thermal_enable = 0;
+            self.night_thermal_start = 2300;
+            self.night_thermal_end = 700;
+        }
+        if !(300..=max_engage_t).contains(&self.night_thermal_target) {
+            self.night_thermal_target = 380;
+        }
         if self.shell_temp_inject > 1 {
             self.shell_temp_inject = 1;
         }
@@ -330,6 +411,9 @@ impl Config {
         }
         if !(500..=PPS_CAP_MAX_LIMIT).contains(&self.pps_cap_max) {
             self.pps_cap_max = max_pps_cap.clamp(500, PPS_CAP_MAX_LIMIT);
+        }
+        if self.pps_55w_unlock > 1 {
+            self.pps_55w_unlock = 0;
         }
         if self.svooc_cv_enable > 1 {
             self.svooc_cv_enable = 1;
@@ -438,6 +522,26 @@ impl Config {
         if self.cell_series > 2 {
             self.cell_series = 0;
         }
+        if self.uv_unlock_enable > 1 {
+            self.uv_unlock_enable = 0;
+        }
+        if self.uv_no_super_ps > 1 {
+            self.uv_no_super_ps = 1;
+        }
+        if self.uv_target_mv != 0 {
+            if let Some(uv) = policy.uv_policy {
+                if !(2000..=4500).contains(&self.uv_target_mv) {
+                    self.uv_target_mv = 0;
+                } else {
+                    self.uv_target_mv = self.uv_target_mv.clamp(uv.min_mv.0, uv.max_mv.0);
+                }
+            } else if !(crate::uv_unlock::policy::UV_MIN_FLOOR_MV
+                ..=crate::uv_unlock::policy::UV_MAX_CEIL_MV)
+                .contains(&self.uv_target_mv)
+            {
+                self.uv_target_mv = 0;
+            }
+        }
     }
 
     #[cfg(test)]
@@ -519,6 +623,21 @@ impl Config {
         if !(300..=2000).contains(&self.derate_floor_ma) {
             return err("invalid_value", "DERATE_FLOOR_MA");
         }
+        if self.night_thermal_enable > 1 {
+            return err("invalid_value", "NIGHT_THERMAL_ENABLE");
+        }
+        if !is_valid_hhmm(self.night_thermal_start) {
+            return err("invalid_value", "NIGHT_THERMAL_START");
+        }
+        if !is_valid_hhmm(self.night_thermal_end) {
+            return err("invalid_value", "NIGHT_THERMAL_END");
+        }
+        if self.night_thermal_enable == 1 && self.night_thermal_start == self.night_thermal_end {
+            return err("invalid_value", "NIGHT_THERMAL_WINDOW");
+        }
+        if !(300..=max_engage_t).contains(&self.night_thermal_target) {
+            return err("invalid_value", "NIGHT_THERMAL_TARGET");
+        }
         if !(350..=450).contains(&self.shell_temp_inject_val) {
             return err("invalid_value", "SHELL_TEMP_INJECT_VAL");
         }
@@ -536,6 +655,9 @@ impl Config {
         }
         if !(500..=PPS_CAP_MAX_LIMIT).contains(&self.pps_cap_max) {
             return err("invalid_value", "PPS_CAP_MAX");
+        }
+        if self.pps_55w_unlock > 1 {
+            return err("invalid_value", "PPS_55W_UNLOCK");
         }
         if !(500..=SVOOC_CAP_MAX_LIMIT).contains(&self.svooc_cap_max) {
             return err("invalid_value", "SVOOC_CAP_MAX");
@@ -614,6 +736,32 @@ impl Config {
         if self.cell_series > 2 {
             return err("invalid_value", "CELL_SERIES");
         }
+        if self.uv_unlock_enable > 1 {
+            return err("invalid_value", "UV_UNLOCK_ENABLE");
+        }
+        if self.uv_no_super_ps > 1 {
+            return err("invalid_value", "UV_NO_SUPER_PS");
+        }
+        // Validate numeric domain only (like `PPS_55W_UNLOCK`), so migrating a conf with
+        // `UV_UNLOCK_ENABLE=1` to a non-DDRC device never blocks saving unrelated charging keys;
+        // hardware support & conflict gates are enforced in `uv_unlock` whenever UV keys change.
+        if self.uv_target_mv != 0 {
+            match policy.uv_policy {
+                Some(uv) => {
+                    if !(uv.min_mv.0..=uv.max_mv.0).contains(&self.uv_target_mv) {
+                        return err("uv_target_out_of_range", "UV_TARGET_MV");
+                    }
+                }
+                None => {
+                    if !(crate::uv_unlock::policy::UV_MIN_FLOOR_MV
+                        ..=crate::uv_unlock::policy::UV_MAX_CEIL_MV)
+                        .contains(&self.uv_target_mv)
+                    {
+                        return err("invalid_value", "UV_TARGET_MV");
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -622,11 +770,23 @@ impl Config {
         self.validate_for(&DevicePolicy::op13_baseline())
     }
 
+    pub const fn effective_thermal_target(&self, night_active: bool) -> i64 {
+        if self.night_thermal_enable == 1 && night_active {
+            self.night_thermal_target
+        } else {
+            self.thermal_target
+        }
+    }
+
     pub fn emit_cfg_kv(&self) -> String {
-        let mut s = String::with_capacity(1152);
-        let pairs: [(&str, i64); 48] = [
+        let mut s = String::with_capacity(1280);
+        let pairs: [(&str, i64); 56] = [
             ("CFG_THERMAL_TARGET", self.thermal_target),
             ("CFG_DERATE_FLOOR_MA", self.derate_floor_ma),
+            ("CFG_NIGHT_THERMAL_ENABLE", self.night_thermal_enable as i64),
+            ("CFG_NIGHT_THERMAL_START", self.night_thermal_start),
+            ("CFG_NIGHT_THERMAL_END", self.night_thermal_end),
+            ("CFG_NIGHT_THERMAL_TARGET", self.night_thermal_target),
             ("CFG_SHELL_TEMP_INJECT", self.shell_temp_inject as i64),
             ("CFG_SHELL_TEMP_INJECT_VAL", self.shell_temp_inject_val),
             ("CFG_BYPASS_FORCE_BUCK", self.bypass_force_buck as i64),
@@ -640,6 +800,7 @@ impl Config {
             ("CFG_LADDER_HOOK_ENABLE", self.ladder_hook_enable as i64),
             ("CFG_UFCS_CAP_MAX", self.ufcs_cap_max),
             ("CFG_PPS_CAP_MAX", self.pps_cap_max),
+            ("CFG_PPS_55W_UNLOCK", self.pps_55w_unlock as i64),
             ("CFG_SVOOC_CAP_MAX", self.svooc_cap_max),
             ("CFG_SOC_CV_ONLY", self.soc_cv_only),
             ("CFG_VBAT_CV_ONLY", self.vbat_cv_only),
@@ -673,6 +834,9 @@ impl Config {
             ("CFG_GAUGE_RATE", self.gauge_rate),
             ("CFG_VOTABLE_DIV", self.votable_div),
             ("CFG_CELL_SERIES", self.cell_series as i64),
+            ("CFG_UV_UNLOCK_ENABLE", self.uv_unlock_enable as i64),
+            ("CFG_UV_TARGET_MV", self.uv_target_mv),
+            ("CFG_UV_NO_SUPER_PS", self.uv_no_super_ps as i64),
         ];
         for (k, v) in pairs {
             s.push_str(k);
@@ -956,6 +1120,13 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
     let series_str = policy.cell_series.as_str();
     let over_high = policy.over_high_temp.0;
     let max_t = policy.default_engage_max_temp_01c().0;
+    let uv_range_note = match policy.uv_policy {
+        Some(uv) => format!(
+            "本机 DTBO 安全范围 {}..{}mV，标称下限 {}mV",
+            uv.min_mv.0, uv.max_mv.0, uv.uv_thr.0
+        ),
+        None => "当前设备未检测到硅碳 ddrc_strategy 表（保持关闭）".to_string(),
+    };
 
     format!(
         "# cvchg 配置（{} / {} / profile={} / 标定 FV={}mV — Rust 统一多机型恒压充电控制器）\n\
@@ -969,6 +1140,11 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          # THERMAL_TARGET: 目标温度（0.1°C；450=45.0°C；本机范围 300..{max_t}）\n\
          THERMAL_TARGET={thermal_target}\n\
          # DERATE_FLOOR_MA={derate_floor_ma}  # 温控允许的最低电流上限（mA；范围 300..2000）\n\
+         # 夜间温控（默认关闭，仅切换目标平衡温度，其余护栏与日常一致；支持跨午夜，HHMM 格式）\n\
+         # NIGHT_THERMAL_ENABLE={night_thermal_enable}\n\
+         # NIGHT_THERMAL_START={night_thermal_start}\n\
+         # NIGHT_THERMAL_END={night_thermal_end}\n\
+         # NIGHT_THERMAL_TARGET={night_thermal_target}  # 夜间目标平衡温度（0.1°C；380=38.0°C；范围 300..{max_t}）\n\
          \n\
          # ---- 协议使能开关（1=启用并接入加速，0=禁用协议；三者不可全关，切换后需重新拔插生效）----\n\
          UFCS_ENABLE={ufcs_enable}\n\
@@ -996,6 +1172,7 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          UFCS_CAP_MAX={ufcs_cap_max}\n\
          # 三方 PPS 11V 总线 IBUS 上限（500..6000，与机型表及 UFCS/SVOOC 解耦；本机 DTBO 默认 {pps_cap_max}）\n\
          PPS_CAP_MAX={pps_cap_max}\n\
+         # PPS_55W_UNLOCK={pps_55w_unlock}  # 仅硬件具备 5A+ 电荷泵但原厂锁 33W PPS 机型有效：免刷 DTBO 运行期对齐 55W 电芯 OCP（保留原厂过流保护，3A 线自动回落 33W）\n\
          # SVOOC_CAP_MAX={svooc_cap_max}  # SVOOC 11V 总线 IBUS 上限（500..12700，100mA 步进）\n\
          # MAX_REENGAGE={max_reengage}\n\
          \n\
@@ -1048,13 +1225,24 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          # GAUGE_RATE={gauge_rate}\n\
          # VOTABLE_DIV={votable_div}\n\
          # 0=自动探测(推荐), 1=单电芯(1S), 2=双电芯(2S)\n\
-         CELL_SERIES={cell_series}\n",
+         CELL_SERIES={cell_series}\n\
+         \n\
+         # ---- 关机截止电压解容 Mode A1（可选，默认关闭；纯用户态免 .ko、零写芯片、卸载无残留）----\n\
+         # 仅对具备硅碳 ddrc_strategy 表的欧加机型开放；与独立 uvctl/uv2800 互斥。\n\
+         # {uv_range_note}\n\
+         # UV_UNLOCK_ENABLE={uv_unlock_enable}\n\
+         # UV_TARGET_MV={uv_target_mv}      # 0=自动取本机标称下限，或填写安全范围内的目标单芯 mV\n\
+         # UV_NO_SUPER_PS={uv_no_super_ps}    # 1=启用解容时禁止 1% 自动进入超级省电\n",
         policy.model,
         series_str,
         policy.profile_label,
         policy.fv_default.0,
         thermal_target = cfg.thermal_target,
         derate_floor_ma = cfg.derate_floor_ma,
+        night_thermal_enable = cfg.night_thermal_enable,
+        night_thermal_start = cfg.night_thermal_start,
+        night_thermal_end = cfg.night_thermal_end,
+        night_thermal_target = cfg.night_thermal_target,
         ufcs_enable = cfg.ufcs_enable,
         vooc_enable = cfg.vooc_enable,
         pps_enable = cfg.pps_enable,
@@ -1068,6 +1256,7 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         engage_resume_temp = cfg.engage_resume_temp,
         ufcs_cap_max = cfg.ufcs_cap_max,
         pps_cap_max = cfg.pps_cap_max,
+        pps_55w_unlock = cfg.pps_55w_unlock,
         svooc_cap_max = cfg.svooc_cap_max,
         max_reengage = cfg.max_reengage,
         series_str = series_str,
@@ -1107,6 +1296,10 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         gauge_rate = cfg.gauge_rate,
         votable_div = cfg.votable_div,
         cell_series = cfg.cell_series,
+        uv_range_note = uv_range_note,
+        uv_unlock_enable = cfg.uv_unlock_enable,
+        uv_target_mv = cfg.uv_target_mv,
+        uv_no_super_ps = cfg.uv_no_super_ps,
     )
 }
 

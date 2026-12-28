@@ -79,7 +79,7 @@
 2. `readelf` 校验 `产物/cvchg/bin/cvchg` 为 AArch64 纯静态可执行文件（不含 `PT_INTERP`）；
 3. `pyelftools` 校验全部内置 `.ko` 的 `__versions` / `__version_ext_crcs` 节完整（非空、全部 CRC 非零）且 `.gnu.linkonce.this_module` 大小匹配对应 GKI 世代（`6.1=0x440`、`6.6=0x600`、`6.12=0x640`、`6.18=0x680`）；
 4. 若存在顶层 `产物/cvchg.ko`，校验其与 `产物/cvchg/bin/cvchg.ko` 字节一致；
-5. 对模块内全部 5 个薄包装 `.sh` 脚本执行 `mksh -n`（宿主机无 `mksh` 时回退 `sh -n` 并警告）；若存在 `node`，同时执行 `node -c webroot/app.js`；
+5. 对模块内全部 5 个薄包装 `.sh` 脚本执行 `mksh -n`（宿主机无 `mksh` 时回退 `sh -n` 并警告）；同时执行 WebUI 模块门禁（纯模块 `constants.js`/`parsers.js` 零 DOM 校验、`index.html` 与 `webroot/js/*.js` 1-to-1 及统一 `?v=` 校验；若存在 `node` 则跑全量 `node -c` 与 `node --test src/webui_tests/*.test.js`）；
 6. 打包时排除 `logs` / `logs/*` / `*.bak` / `*.swp`，生成的 `产物/*.zip` 已被 `.gitignore` 忽略。
 
 ---

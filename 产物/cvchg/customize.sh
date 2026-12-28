@@ -34,14 +34,19 @@ if [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/cvchg" ];
         cp -af /data/adb/modules/cvchg/cvchg.conf "$MODPATH/cvchg.conf"
         _kept_conf=1
     fi
+    if [ -f /data/adb/modules/cvchg/devicepolicy.orig.xml ]; then
+        cp -af /data/adb/modules/cvchg/devicepolicy.orig.xml "$MODPATH/devicepolicy.orig.xml" 2>/dev/null || true
+    fi
     if [ -d /data/adb/modules/cvchg/logs ]; then
         ui_print "- 保留历史日志与充电记录: logs/"
         mkdir -p "$MODPATH/logs"
         cp -af /data/adb/modules/cvchg/logs/. "$MODPATH/logs/" 2>/dev/null
-        # 清理瞬态锁、缓存与运行期状态文件（含 insmod 崩溃守卫，升级后允许重新尝试加载新 ko）
+        # 清理瞬态锁、缓存与运行期状态文件（含 insmod 崩溃守卫，升级后允许重新尝试加载新 ko；保留 .uv_policy_state）
         rm -rf "$MODPATH/logs/.cvchg.lock" \
                "$MODPATH/logs/.service.lock" \
                "$MODPATH/logs/.conf.lock" \
+               "$MODPATH/logs/.uv.lock" \
+               "$MODPATH/logs/.fcc.lock" \
                "$MODPATH/logs"/.*.lock.stale.* 2>/dev/null
         rm -f "$MODPATH/logs/.ht_hold" \
               "$MODPATH/logs/.thermal" \
@@ -53,9 +58,18 @@ if [ -n "$_modpath_norm" ] && [ "$_modpath_norm" != "/data/adb/modules/cvchg" ];
               "$MODPATH/logs/.soc_vendor" \
               "$MODPATH/logs/.batt_num" \
               "$MODPATH/logs/.voocphy_support" \
+              "$MODPATH/logs/.ufcs_pr" \
+              "$MODPATH/logs/.dt_chg_fv" \
+              "$MODPATH/logs/.dt_ddrc" \
+              "$MODPATH/logs/.fcc_cache" \
               "$MODPATH/logs/.ko_insmod_pending" \
               "$MODPATH/logs"/.*.tmp.* 2>/dev/null
     fi
+fi
+
+if { [ -d /data/adb/modules/uvctl ] && [ ! -e /data/adb/modules/uvctl/disable ]; } || \
+   { [ -d /data/adb/modules/uv2800 ] && [ ! -e /data/adb/modules/uv2800/disable ]; }; then
+    ui_print "- 提示: 检测到独立解容模块 (uvctl/uv2800) 已启用，内置 Mode A1 将自动让渡避免冲突"
 fi
 
 [ -f "$MODPATH/bin/cvchg.ko" ] && set_perm "$MODPATH/bin/cvchg.ko" 0 0 0644
@@ -127,3 +141,4 @@ set_perm "$MODPATH/service.sh" 0 0 0755
 set_perm "$MODPATH/post-fs-data.sh" 0 0 0755
 [ -f "$MODPATH/uninstall.sh" ] && set_perm "$MODPATH/uninstall.sh" 0 0 0755
 [ -f "$MODPATH/cvchg.conf" ] && set_perm "$MODPATH/cvchg.conf" 0 0 0644
+[ -f "$MODPATH/devicepolicy.orig.xml" ] && set_perm "$MODPATH/devicepolicy.orig.xml" 0 0 0600

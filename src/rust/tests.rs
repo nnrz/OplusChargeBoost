@@ -15,14 +15,16 @@ use crate::control::{
     timer_reset_poll_should_break, CandidateKind, ChargePhase, Controller, CvStage, EffThresholds,
     FastProto, FullTermOutcome, FullTermSample, FullTermTracker, GaugeTracker,
     KernelSafetyShadowTracker, LadderMode, PidState, PpsEnvContext, PpsEnvInput, RegInput,
-    StageACandidate, StageBVotes, SustainedPeakTracker, ThermalInput, ThermalState, TickObs,
-    TrThrottleObs, TrThrottleTracker, TwoStageArbiter, VoteSource, COOL_TEMP_MAX_01C,
-    FAILSAFE_MAX_TRIPS, HARD_RED_LOCK_EPISODES, HARD_RED_REPEAT_WINDOW_MS, HIGH_R_COARSE_CAP_MA,
-    HIGH_SOC_GENTLE_COARSE_CAP_MA, LOW_TEMP_HOLD_01C, LOW_TEMP_RESUME_01C, PPS_HOLD_MAX_MS,
-    PPS_PRE_WARN_HIGH_R_MARGIN_MV, PPS_PRE_WARN_MARGIN_MV, PPS_RAMP_SETTLE_MS,
-    PPS_SAFE_CLAMP_NO_LADDER_MV, SHELL_GATE_OFF_01C, SHELL_GATE_ON_01C, SHELL_GATE_SVOOC_OFF_01C,
-    SHELL_GATE_SVOOC_ON_01C, SUSTAINED_PEAK_WINDOW_MS, TR_DIP_RECOVERY_GRACE_MS,
-    TR_RECOVERY_RISE_MA, UFCS_PR_FULL_TABLE_MIN_TEMP_01C, WIDE_R_MIN_DI_MA, WIDE_R_MOHM_THRESH,
+    StageACandidate, StageBVotes, StockCsvSample, StockCsvTracker, SustainedPeakTracker,
+    ThermalInput, ThermalState, TickObs, TrThrottleObs, TrThrottleTracker, TwoStageArbiter,
+    VoteSource, COOL_TEMP_MAX_01C, FAILSAFE_MAX_TRIPS, HARD_RED_LOCK_EPISODES,
+    HARD_RED_REPEAT_WINDOW_MS, HIGH_R_COARSE_CAP_MA, HIGH_SOC_GENTLE_COARSE_CAP_MA,
+    LOW_TEMP_HOLD_01C, LOW_TEMP_RESUME_01C, PPS_HOLD_MAX_MS, PPS_PRE_WARN_HIGH_R_MARGIN_MV,
+    PPS_PRE_WARN_MARGIN_MV, PPS_RAMP_SETTLE_MS, PPS_SAFE_CLAMP_NO_LADDER_MV, SHELL_GATE_OFF_01C,
+    SHELL_GATE_ON_01C, SHELL_GATE_SVOOC_OFF_01C, SHELL_GATE_SVOOC_ON_01C, STOCK_CSV_INTERVAL_MS,
+    STOCK_CSV_QUIET_MAX_IBAT_MA, STOCK_CSV_QUIET_STOP_MS, STOCK_CSV_RESUME_IBAT_MA,
+    SUSTAINED_PEAK_WINDOW_MS, TR_DIP_RECOVERY_GRACE_MS, TR_RECOVERY_RISE_MA,
+    UFCS_PR_FULL_TABLE_MIN_TEMP_01C, WIDE_R_MIN_DI_MA, WIDE_R_MOHM_THRESH,
 };
 use crate::device::{
     check_platform_support, detect_ufcs_pr, dt_node_enabled, find_elf64_defined_symbols,
@@ -639,8 +641,11 @@ fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
         proc_modules: base.join("modules"),
         export_dir,
         ps_batt_dir,
+        oplus_mms_gauge_dir: base.join("oplus_mms_gauge"),
         dt_root,
         osrelease_file,
+        policy_xml: base.join("policy.xml"),
+        modules_root: base.join("modules_root"),
         dry_run: false,
         env_overrides: SysEnvOverrides::all(),
     };
@@ -2125,6 +2130,10 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         concat!(
             "CFG_THERMAL_TARGET=450\n",
             "CFG_DERATE_FLOOR_MA=910\n",
+            "CFG_NIGHT_THERMAL_ENABLE=0\n",
+            "CFG_NIGHT_THERMAL_START=2300\n",
+            "CFG_NIGHT_THERMAL_END=700\n",
+            "CFG_NIGHT_THERMAL_TARGET=380\n",
             "CFG_SHELL_TEMP_INJECT=1\n",
             "CFG_SHELL_TEMP_INJECT_VAL=360\n",
             "CFG_BYPASS_FORCE_BUCK=0\n",
@@ -2138,6 +2147,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_LADDER_HOOK_ENABLE=1\n",
             "CFG_UFCS_CAP_MAX=9100\n",
             "CFG_PPS_CAP_MAX=5000\n",
+            "CFG_PPS_55W_UNLOCK=0\n",
             "CFG_SVOOC_CAP_MAX=9100\n",
             "CFG_SOC_CV_ONLY=85\n",
             "CFG_VBAT_CV_ONLY=4560\n",
@@ -2171,6 +2181,9 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_GAUGE_RATE=1000\n",
             "CFG_VOTABLE_DIV=1\n",
             "CFG_CELL_SERIES=0\n",
+            "CFG_UV_UNLOCK_ENABLE=0\n",
+            "CFG_UV_TARGET_MV=0\n",
+            "CFG_UV_NO_SUPER_PS=1\n",
         )
     );
 
@@ -2199,6 +2212,8 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "ZW_PID=0\n",
         "CW_PID=0\n",
         "CTL_PHASE=stopped\n",
+        "ACTIVE_CSV=\n",
+        "ADV_SIG=\n",
         "HT_HOLD=0\n",
         "PLC_BYPASS=0\n",
         "PLC_STATUS=2\n",
@@ -2208,6 +2223,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "LADDER_HOOK=0\n",
         "WARM_HOOK=0\n",
         "PDO_HOOK=0\n",
+        "PPS_UNLOCK_55W=0\n",
         "SVOOC_FULL_HOOK=0\n",
         "SVOOC_WARM_HOOK=0\n",
         "SVOOC_IBUS_MA=0\n",
@@ -2218,6 +2234,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "PDO_STAT=1 456 24 0 10880 1 0 0 0\n",
         "SVOOC_STAT=\n",
         "TFG_STAT=\n",
+        "PPS_UNLOCK_STAT=\n",
         "A17_STAT=\n",
         "PLATFORM_ROUTE=voter\n",
         "A17_DIRECT_READY=0\n",
@@ -2237,12 +2254,17 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "VBUS_MV=10800\n",
         "BATT_RM=3800\n",
         "BATT_FCC=5900\n",
+        "BATT_REAL_FCC=5900\n",
+        "BATT_REAL_FCC_SRC=display\n",
         "BATT_SOH=98\n",
         "BATT_CYCLE=\n",
+        "DEEP_DISCHG_COUNTS=\n",
         "ADAPTER_POWER=100000\n",
         "DYN_CAP=9100\n",
         "DYN_CEILING=\n",
         "THERMAL_PRED=\n",
+        "NIGHT_ACTIVE=0\n",
+        "EFF_THERMAL_TARGET=450\n",
         "UFCS_DIS_ACTIVE=0\n",
         "UFCS_DIS_VAL=0\n",
         "VOOC_DIS_ACTIVE=0\n",
@@ -2269,6 +2291,9 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "POLICY_SVOOC_MAX_W=100\n",
         "POLICY_UFCS_LT_SVOOC=0\n",
         "POLICY_PPS_CAP_MAX=5000\n",
+        "POLICY_PPS_55W_UNLOCKABLE=0\n",
+        "POLICY_PPS_CP_MAX_MA=0\n",
+        "POLICY_PPS_IBAT_TARGET_MA=6400\n",
         "POLICY_SVOOC_CAP_MAX=9100\n",
         "POLICY_WARM_TARGET=495\n",
         "POLICY_OVER_HIGH=510\n",
@@ -2285,6 +2310,23 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "CAPS_PPS_DISABLE=1\n",
         "CAPS_SHELL_INJECT=1\n",
         "CAPS_PLC_BUCK=1\n",
+        "UV_SUPPORTED=0\n",
+        "UV_UNSUPPORTED_REASON=no_votable\n",
+        "UV_CONFLICT=none\n",
+        "UV_UV_THR_MV=0\n",
+        "UV_FRESH_V0_MV=0\n",
+        "UV_FRESH_V1_MV=0\n",
+        "UV_MIN_MV=0\n",
+        "UV_MAX_MV=0\n",
+        "UV_DEFAULT_TARGET_MV=0\n",
+        "UV_ACTIVE=0\n",
+        "UV_TARGET_EFF_MV=0\n",
+        "UV_EFF_SHUTDOWN_MV=0\n",
+        "UV_ORIG_VBAT0_MV=0\n",
+        "UV_ORIG_VBAT1_MV=0\n",
+        "UV_VBAT_UV_MV=0\n",
+        "UV_POLICY_APPLIED=0\n",
+        "UV_POLICY_WARN=\n",
     );
     let expected_full = format!("{}{}{}", expected_prefix, cfg.emit_cfg_kv(), expected_suffix);
     assert_eq!(status, expected_full);
@@ -5502,6 +5544,7 @@ fn test_svooc_ap_unit_gates_quantization_cap_and_cleanup() {
         svooc_cap_max: 7300,
         adapter_imax: 0,
         ufcs_base_max: 0,
+        ..Default::default()
     })
     .unwrap();
     assert_eq!(pc.cap_ma, 7300);
@@ -5514,6 +5557,7 @@ fn test_svooc_ap_unit_gates_quantization_cap_and_cleanup() {
         svooc_cap_max: 12700,
         adapter_imax: 0,
         ufcs_base_max: 0,
+        ..Default::default()
     })
     .unwrap();
     assert_eq!(pc_hi.cap_ma, 12700);
@@ -6480,6 +6524,7 @@ fn test_ufcs_adapter_imax_and_oem_ocp_voters_respected() {
         svooc_cap_max: 9100,
         adapter_imax: 9100,
         ufcs_base_max: 9100,
+        ..Default::default()
     })
     .unwrap();
     assert_eq!(op13_100w.cap_ma, 9100);
@@ -6494,6 +6539,7 @@ fn test_ufcs_adapter_imax_and_oem_ocp_voters_respected() {
         svooc_cap_max: 10_900,
         adapter_imax: 10_900,
         ufcs_base_max: 10_950,
+        ..Default::default()
     })
     .unwrap();
     assert_eq!(op15_120w.cap_ma, 10_900);
@@ -6509,6 +6555,7 @@ fn test_ufcs_adapter_imax_and_oem_ocp_voters_respected() {
         svooc_cap_max: 9100,
         adapter_imax: 10_950,
         ufcs_base_max: 4100,
+        ..Default::default()
     })
     .unwrap();
     assert_eq!(pb_ufcs.cap_ma, 4100);
@@ -6522,6 +6569,7 @@ fn test_ufcs_adapter_imax_and_oem_ocp_voters_respected() {
         svooc_cap_max: 9100,
         adapter_imax: 9100,
         ufcs_base_max: 10_950,
+        ..Default::default()
     })
     .unwrap();
     assert_eq!(pb_ufcs_hi.cap_ma, 10_950);
@@ -6535,6 +6583,7 @@ fn test_ufcs_adapter_imax_and_oem_ocp_voters_respected() {
         svooc_cap_max: 9100,
         adapter_imax: 4100,
         ufcs_base_max: 4100,
+        ..Default::default()
     })
     .unwrap();
     assert_eq!(pps_untouched.cap_ma, 5000);
@@ -6547,6 +6596,7 @@ fn test_ufcs_adapter_imax_and_oem_ocp_voters_respected() {
         svooc_cap_max: 9100,
         adapter_imax: 4100,
         ufcs_base_max: 4100,
+        ..Default::default()
     })
     .unwrap();
     assert_eq!(svooc_untouched.cap_ma, 9100);
@@ -7139,8 +7189,8 @@ fn test_hook_gates_zero_leak_on_5v_dcp_pd_and_post_full_trickle() {
     assert_eq!(o_hot.hw.hooks.shell_inject_val, Some(360));
 
     // 5. desired_hw(&self) purity: repeated calls return identical snapshots without mutating state
-    let hw_a = ctl.engine.desired_hw(None, sv_ok.as_ref(), true, false);
-    let hw_b = ctl.engine.desired_hw(None, sv_ok.as_ref(), true, false);
+    let hw_a = ctl.engine.desired_hw(None, sv_ok.as_ref(), None, true, false);
+    let hw_b = ctl.engine.desired_hw(None, sv_ok.as_ref(), None, true, false);
     assert_eq!(hw_a, hw_b);
 
     let _ = fs::remove_dir_all(&base);
@@ -8764,6 +8814,22 @@ fn test_batt_cycle_export_and_waiting_hv_phase_label() {
     assert!(recon2.contains("ps_battery_cycle_count=412\n"), "{}", recon2);
     assert!(recon2.contains("blog_cycle=NA\n"), "{}", recon2);
 
+    // 2b. battery_cc takes priority over battery_log chg_cycle (guards against fake 0 on wireless-debug dev units)
+    fs::write(
+        &env.head_file,
+        ",batt_temp,shell_temp,vbat_mv,ibat_ma,batt_soc,ui_soc,wired_online,charge_type,wired_vbus_mv,chg_cycle,batt_rm,batt_fcc,batt_soh\n",
+    )
+    .unwrap();
+    fs::write(
+        &env.content_file,
+        ",380,380,4340,300,90,90,0,0,14,0,4390,4830,90\n",
+    )
+    .unwrap();
+    fs::write(env.batt_dir.join("battery_cc"), "344\n").unwrap();
+    let (rc2b, st2b) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc2b, 0);
+    assert!(st2b.contains("BATT_CYCLE=344\n"), "{}", st2b);
+
     // 3. Issue #10 PLK110 5V UFCS trickle phase classification (waiting_hv vs idle)
     assert_eq!(classify_idle_phase(1, 15, 5189), "waiting_hv");
     assert_eq!(classify_idle_phase(1, 8, 5050), "waiting_hv");
@@ -9646,6 +9712,7 @@ fn test_dt_status_filter_vbatt_num_fallback_and_auto_dt_calibration() {
             pps_third_nh_vbat: Some(4540),
             ufcs_curr_max_ma: Some(10950),
             pps_curr_max_ma: Some(5000),
+            pps_cp_max_ma: None,
             vooc_max_w: Some(120),
             over_high_temp: Some(500),
         }
@@ -9715,9 +9782,9 @@ fn test_dt_status_filter_vbatt_num_fallback_and_auto_dt_calibration() {
 }
 
 #[test]
-fn test_ko_abi10_canary_recon_and_stat_compat() {
+fn test_ko_abi11_canary_recon_and_stat_compat() {
     let (base, env) = make_temp_env("ko_abi9_canary");
-    assert_eq!(EXPECTED_KO_ABI, 10);
+    assert_eq!(EXPECTED_KO_ABI, 11);
 
     // 1. 9-col puc_stat (with orig_last_vbat) remains 100% compatible with existing 8-col consumers
     fs::write(
@@ -9927,4 +9994,2980 @@ fn test_audit_fixes_stale_ko_ladder_fallback_dt_neg_cache_svooc_canary_and_fs_pi
     );
 
     let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn test_active_csv_exported_in_live_status() {
+    let (base, env) = make_temp_env("active_csv_status");
+    // No running controller -> ACTIVE_CSV must be empty
+    let (rc0, st0) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc0, 0);
+    assert!(st0.contains("ACTIVE_CSV=\n"), "{}", st0);
+
+    // Invalid filename in state.txt must be ignored (path traversal guard)
+    fs::write(
+        env.state_file(),
+        "PHASE=engaged\nCSV_FILE=../evil.csv\n",
+    )
+    .unwrap();
+    let (rc1, st1) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc1, 0);
+    assert!(st1.contains("ACTIVE_CSV=\n"), "{}", st1);
+
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn test_night_thermal_window_config_and_engine_smooth_switch() {
+    use crate::config::{is_night_window, is_valid_hhmm};
+    use crate::control::{ControlEngine, StartupObs, TickObs};
+
+    // 1. Pure HHMM validation and cross-midnight / daytime window semantics
+    assert!(is_valid_hhmm(0));
+    assert!(is_valid_hhmm(700));
+    assert!(is_valid_hhmm(2359));
+    assert!(!is_valid_hhmm(-1));
+    assert!(!is_valid_hhmm(2360));
+    assert!(!is_valid_hhmm(2400));
+
+    // Cross-midnight: 23:00 -> 07:00
+    assert!(is_night_window(Some(2300), 2300, 700));
+    assert!(is_night_window(Some(2359), 2300, 700));
+    assert!(is_night_window(Some(0), 2300, 700));
+    assert!(is_night_window(Some(659), 2300, 700));
+    assert!(!is_night_window(Some(700), 2300, 700));
+    assert!(!is_night_window(Some(2259), 2300, 700));
+    assert!(!is_night_window(Some(1200), 2300, 700));
+    // Same-day: 01:00 -> 05:30
+    assert!(is_night_window(Some(100), 100, 530));
+    assert!(is_night_window(Some(529), 100, 530));
+    assert!(!is_night_window(Some(530), 100, 530));
+    assert!(!is_night_window(Some(59), 100, 530));
+    // Fail-safe on unlocked timezone or equal/invalid bounds
+    assert!(!is_night_window(None, 2300, 700));
+    assert!(!is_night_window(Some(2330), 2300, 2300));
+    assert!(!is_night_window(Some(2330), 2500, 700));
+
+    // 2. Config round-trip, validation & sanitize
+    let pol = DevicePolicy::op13_baseline();
+    let mut cfg = Config::default_for(&pol);
+    assert_eq!(cfg.night_thermal_enable, 0);
+    assert_eq!(cfg.effective_thermal_target(true), 450);
+    cfg.set_var("NIGHT_THERMAL_ENABLE", "1").unwrap();
+    cfg.set_var("NIGHT_THERMAL_START", "2230").unwrap();
+    cfg.set_var("NIGHT_THERMAL_END", "630").unwrap();
+    cfg.set_var("NIGHT_THERMAL_TARGET", "380").unwrap();
+    assert!(cfg.validate_for(&pol).is_ok());
+    assert_eq!(cfg.effective_thermal_target(false), 450);
+    assert_eq!(cfg.effective_thermal_target(true), 380);
+
+    let mut bad_win = cfg.clone();
+    bad_win.night_thermal_end = 2230;
+    assert_eq!(
+        bad_win.validate_for(&pol).unwrap_err().detail,
+        "NIGHT_THERMAL_WINDOW"
+    );
+    // Equal start/end window is rejected when enabled or when explicitly updated via cmd_set_conf,
+    // while sanitize_for resets both window bounds to 2300/700 to avoid self-deadlock when disabled.
+    let mut bad_win_off = bad_win.clone();
+    bad_win_off.night_thermal_enable = 0;
+    assert!(bad_win_off.validate_for(&pol).is_ok());
+    bad_win.sanitize_for(&pol);
+    assert_eq!(bad_win.night_thermal_enable, 0);
+    assert_eq!(bad_win.night_thermal_start, 2300);
+    assert_eq!(bad_win.night_thermal_end, 700);
+
+    let (wbase, wenv) = make_temp_env("night_win_deadlock");
+    fs::write(
+        &wenv.conf_path,
+        "THERMAL_TARGET=450\nNIGHT_THERMAL_ENABLE=0\nNIGHT_THERMAL_START=2200\nNIGHT_THERMAL_END=2200\n",
+    )
+    .unwrap();
+    // Unrelated edits must NOT be deadlocked by pre-existing equal disabled window.
+    let (rc_ok, out_ok) = dispatch_webui(&wenv, &["set_conf".into(), "THERMAL_TARGET=440".into()]);
+    assert_eq!(rc_ok, 0, "{}", out_ok);
+    // Explicitly submitting equal start/end must still be rejected even when switch is off.
+    let (rc_bad, out_bad) = dispatch_webui(
+        &wenv,
+        &[
+            "set_conf".into(),
+            "NIGHT_THERMAL_START=2100".into(),
+            "NIGHT_THERMAL_END=2100".into(),
+        ],
+    );
+    assert_ne!(rc_bad, 0);
+    assert!(out_bad.contains("NIGHT_THERMAL_WINDOW"), "{}", out_bad);
+    let _ = fs::remove_dir_all(wbase);
+
+    let mut bad_min = cfg.clone();
+    bad_min.night_thermal_start = 1299;
+    assert_eq!(
+        bad_min.validate_for(&pol).unwrap_err().detail,
+        "NIGHT_THERMAL_START"
+    );
+
+    let mut bad_tgt = cfg.clone();
+    bad_tgt.night_thermal_target = 510;
+    assert_eq!(
+        bad_tgt.validate_for(&pol).unwrap_err().detail,
+        "NIGHT_THERMAL_TARGET"
+    );
+
+    // 3. ControlEngine switches thermal target smoothly day -> night -> day without dropping ActiveSession
+    let (tbase, tenv) = make_temp_env("night_thermal_eng");
+    let caps = PlatformCaps::probe(&tenv);
+    let (mut eng, _) = ControlEngine::new(cfg, pol, caps, true);
+    let _ = eng.init_session(&StartupObs {
+        now_ms: 1000,
+        dry_run: false,
+        cvchg_loaded: true,
+        init_temp: Some(360),
+        ht_hold_exists: false,
+        plc_on: false,
+        plc_status: "0".to_string(),
+        warm_stat: None,
+        svooc_stat: None,
+    });
+    let mk_batt = |temp: i64| BatteryLog {
+        charge_type: 15,
+        wired_online: 1,
+        wired_vbus_mv: 9200,
+        ui_soc: 45,
+        vbat_mv: 4200,
+        ibat_ma: 8000,
+        batt_temp: temp,
+        ..Default::default()
+    };
+    let o_day = eng.step_tick(&TickObs {
+        now_ms: 2000,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        batt: Some(mk_batt(390)),
+        night_active: false,
+        ..TickObs::default()
+    });
+    assert!(eng.active().is_some());
+    assert!(!eng.session.night_active);
+    let _ = o_day;
+
+    let o_night = eng.step_tick(&TickObs {
+        now_ms: 3000,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        batt: Some(mk_batt(405)),
+        night_active: true,
+        ..TickObs::default()
+    });
+    assert!(eng.active().is_some(), "night switch must keep ActiveSession alive");
+    assert!(eng.session.night_active);
+    assert!(
+        o_night
+            .events
+            .iter()
+            .any(|e| matches!(e, crate::control::TickEvent::Log(s) if s.contains("NIGHT_THERMAL active=1 eff_tgt=380"))),
+        "{:?}",
+        o_night.events
+    );
+    assert!(eng.active().unwrap().target.0 < 9100 || eng.session.thermal.ceil < 9100);
+
+    let o_day2 = eng.step_tick(&TickObs {
+        now_ms: 4000,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        batt: Some(mk_batt(405)),
+        night_active: false,
+        ..TickObs::default()
+    });
+    assert!(eng.active().is_some());
+    assert!(!eng.session.night_active);
+    assert!(
+        o_day2
+            .events
+            .iter()
+            .any(|e| matches!(e, crate::control::TickEvent::Log(s) if s.contains("NIGHT_THERMAL active=0 eff_tgt=450"))),
+        "{:?}",
+        o_day2.events
+    );
+    let _ = fs::remove_dir_all(tbase);
+}
+
+#[test]
+fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
+    use crate::control::{ControlEngine, StartupObs, TickEvent, TickObs, VoteSource};
+    use crate::units::BusMa;
+
+    let (tbase, tenv) = make_temp_env("thermal_anchor_recover");
+    let caps = PlatformCaps::probe(&tenv);
+    let pol = DevicePolicy::op13_baseline();
+    let mut cfg = Config::default_for(&pol);
+    cfg.thermal_target = 495;
+    cfg.engage_max_temp = 495;
+    cfg.engage_resume_temp = 475;
+    cfg.night_thermal_enable = 1;
+    cfg.night_thermal_target = 350;
+    cfg.soc_cv_only = 85;
+    cfg.vbat_cv_only = 4560;
+
+    let (mut eng, _) = ControlEngine::new(cfg, pol, caps, true);
+    let _ = eng.init_session(&StartupObs {
+        now_ms: 1000,
+        dry_run: false,
+        cvchg_loaded: true,
+        init_temp: Some(365),
+        ht_hold_exists: false,
+        plc_on: false,
+        plc_status: "0".to_string(),
+        warm_stat: None,
+        svooc_stat: None,
+    });
+
+    let mk_batt = |soc: i64, vbat: i64, ibat_ma: i64, temp: i64| BatteryLog {
+        charge_type: 15,
+        ui_soc: soc,
+        batt_soc: soc,
+        vbat_mv: vbat,
+        ibat_ma,
+        ibat_raw: -ibat_ma,
+        batt_temp: temp,
+        shell_temp: temp,
+        wired_online: 1,
+        wired_vbus_mv: 9000,
+        discharging: false,
+        led_on: false,
+        ..Default::default()
+    };
+
+    // 1. Engage in daytime (`49.5°C`), then hit CV_ONLY at `vbat=4560` with `ibat≈2800mA`
+    let _ = eng.step_tick(&TickObs {
+        now_ms: 2000,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        batt: Some(mk_batt(84, 4560, 2800, 373)),
+        night_active: false,
+        ..TickObs::default()
+    });
+    assert!(eng.active().unwrap().cv_stage.is_cv_only());
+    assert_eq!(eng.session.thermal.ith_cur, 9100);
+
+    // 2. Enter night thermal (`35.0°C`) while `temp=37.3°C >= 35.0°C` -> must anchor immediately
+    //    to live charging current (`<= 2800mA`), NOT slew down from `9100mA`!
+    let o_drop = eng.step_tick(&TickObs {
+        now_ms: 3000,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        batt: Some(mk_batt(86, 4555, 2700, 373)),
+        night_active: true,
+        ..TickObs::default()
+    });
+    assert!(
+        o_drop
+            .events
+            .iter()
+            .any(|e| matches!(e, TickEvent::Log(s) if s.contains("THERMAL_ANCHOR 9100->"))),
+        "{:?}",
+        o_drop.events
+    );
+    assert!(
+        eng.session.thermal.ith_cur <= 2700,
+        "ith_cur={} should anchor immediately to <=2700mA",
+        eng.session.thermal.ith_cur
+    );
+
+    // 3. Simulate thermal smoothly pulling charging down to floor (`910mA`) and vbat settling to 4380mV
+    let mut now = 4000u64;
+    for i in 0..20i64 {
+        let v = (4555 - i * 9).max(4380);
+        let ib = (2700 - i * 95).max(910);
+        let _ = eng.step_tick(&TickObs {
+            now_ms: now,
+            usb_online: Some(true),
+            adapter_power: 100_000,
+            cpa_power: 100_000,
+            cvchg_loaded: true,
+            batt: Some(mk_batt(87, v, ib, 372)),
+            night_active: true,
+            ..TickObs::default()
+        });
+        now += 1000;
+    }
+    eng.session.thermal.ith_cur = 910;
+    eng.active_mut().unwrap().target = BusMa(910);
+    eng.active_mut().unwrap().last_win_voter = Some(VoteSource::Thermal);
+
+    // 4. Negative safety check: if overvolt ratchet is locked, night->day MUST NOT unlock CvOnly
+    eng.active_mut().unwrap().pid.ratchet.locked = true;
+    let o_locked = eng.step_tick(&TickObs {
+        now_ms: now,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        batt: Some(mk_batt(87, 4380, 910, 372)),
+        night_active: false,
+        ..TickObs::default()
+    });
+    assert!(
+        eng.active().unwrap().cv_stage.is_cv_only(),
+        "ratchet.locked must block THERMAL_RECOVER"
+    );
+    assert!(
+        !o_locked
+            .events
+            .iter()
+            .any(|e| matches!(e, TickEvent::Log(s) if s.contains("THERMAL_RECOVER")))
+    );
+
+    // 5. Unlocked night -> day transition (`35.0°C -> 49.5°C`) recovers gently above 910mA!
+    // First inject a single `discharging=true` tick right on the night->day edge to verify
+    // `ThermalState::step` does NOT swallow `last_target` on a discharging tick.
+    eng.active_mut().unwrap().pid.ratchet.locked = false;
+    eng.session.thermal.last_target = Some(350);
+    now += 1000;
+    let mut dis_batt = mk_batt(87, 4380, 0, 372);
+    dis_batt.discharging = true;
+    let o_dis_edge = eng.step_tick(&TickObs {
+        now_ms: now,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        batt: Some(dis_batt),
+        night_active: false,
+        ..TickObs::default()
+    });
+    assert!(
+        eng.active().unwrap().cv_stage.is_cv_only(),
+        "discharging edge tick should defer recovery rather than swallow it: {:?}",
+        o_dis_edge.events
+    );
+    assert_eq!(
+        eng.session.thermal.last_target,
+        Some(350),
+        "discharging tick must preserve prev thermal target for next charging tick"
+    );
+    now += 1000;
+    let o_rec = eng.step_tick(&TickObs {
+        now_ms: now,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        batt: Some(mk_batt(87, 4380, 910, 372)),
+        night_active: false,
+        ..TickObs::default()
+    });
+    assert!(
+        o_rec
+            .events
+            .iter()
+            .any(|e| matches!(e, TickEvent::Log(s) if s.contains("THERMAL_RECOVER tgt=350->495"))),
+        "{:?}",
+        o_rec.events
+    );
+    assert!(eng.active().unwrap().cv_stage.is_high_soc_ramp());
+    for _ in 0..15 {
+        now += 1000;
+        let _ = eng.step_tick(&TickObs {
+            now_ms: now,
+            usb_online: Some(true),
+            adapter_power: 100_000,
+            cpa_power: 100_000,
+            cvchg_loaded: true,
+            batt: Some(mk_batt(87, 4390, 950, 372)),
+            night_active: false,
+            ..TickObs::default()
+        });
+    }
+    assert!(
+        eng.session.thermal.ith_cur > 910 && eng.active().unwrap().target.0 > 910,
+        "expected recovery >910mA, got ith={} target={}",
+        eng.session.thermal.ith_cur,
+        eng.active().unwrap().target.0
+    );
+
+    // 6. P0-1 regression: steady CV at temp == eff_tgt with screen-off background load dip must NOT
+    //    ratchet ith_cur down or emit THERMAL_ANCHOR.
+    let (tbase2, tenv2) = make_temp_env("cv_steady_no_ratchet");
+    let caps2 = PlatformCaps::probe(&tenv2);
+    let pol2 = DevicePolicy::op13_baseline();
+    let mut cfg2 = Config::default_for(&pol2);
+    cfg2.thermal_target = 400;
+    cfg2.night_thermal_enable = 0;
+    cfg2.soc_cv_only = 85;
+    cfg2.vbat_cv_only = 4560;
+    let (mut eng2, _) = ControlEngine::new(cfg2, pol2, caps2, true);
+    let _ = eng2.init_session(&StartupObs {
+        now_ms: 1000,
+        dry_run: false,
+        cvchg_loaded: true,
+        init_temp: Some(400),
+        ht_hold_exists: false,
+        plc_on: false,
+        plc_status: "0".to_string(),
+        warm_stat: None,
+        svooc_stat: None,
+    });
+    let _ = eng2.step_tick(&TickObs {
+        now_ms: 2000,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        batt: Some(mk_batt(88, 4560, 2600, 400)),
+        night_active: false,
+        ..TickObs::default()
+    });
+    eng2.session.thermal.ith_cur = 2600;
+    eng2.active_mut().unwrap().target = BusMa(2600);
+    let o_dip = eng2.step_tick(&TickObs {
+        now_ms: 3000,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        // Screen-off background load pulls net ibat down to 1300mA while temp == target (40.0°C)
+        batt: Some(mk_batt(88, 4520, 1300, 400)),
+        night_active: false,
+        ..TickObs::default()
+    });
+    assert_eq!(
+        eng2.session.thermal.ith_cur, 2600,
+        "steady CV screen-off dip must not ratchet ith_cur down"
+    );
+    assert!(
+        !o_dip
+            .events
+            .iter()
+            .any(|e| matches!(e, TickEvent::Log(s) if s.contains("THERMAL_ANCHOR"))),
+        "{:?}",
+        o_dip.events
+    );
+
+    // 7. P1-4 regression: multi-tick recovery survives transient vbat >= stop on transition tick,
+    //    and rising slope60 > 0 far below target (`err <= -20 && pred <= target - 10`) still climbs.
+    let (tbase3, tenv3) = make_temp_env("thermal_multitick_recover");
+    let caps3 = PlatformCaps::probe(&tenv3);
+    let pol3 = DevicePolicy::op13_baseline();
+    let mut cfg3 = Config::default_for(&pol3);
+    cfg3.thermal_target = 450;
+    cfg3.night_thermal_enable = 1;
+    cfg3.night_thermal_target = 350;
+    let (mut eng3, _) = ControlEngine::new(cfg3, pol3, caps3, true);
+    let _ = eng3.init_session(&StartupObs {
+        now_ms: 1000,
+        dry_run: false,
+        cvchg_loaded: true,
+        init_temp: Some(360),
+        ht_hold_exists: false,
+        plc_on: false,
+        plc_status: "0".to_string(),
+        warm_stat: None,
+        svooc_stat: None,
+    });
+    let _ = eng3.step_tick(&TickObs {
+        now_ms: 2000,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        batt: Some(mk_batt(88, 4560, 910, 360)),
+        night_active: true,
+        ..TickObs::default()
+    });
+    eng3.session.thermal.ith_cur = 910;
+    eng3.active_mut().unwrap().target = BusMa(910);
+    eng3.active_mut().unwrap().last_win_voter = Some(VoteSource::Thermal);
+    // Transition tick has vbat == stop (4530mV): arms pending_thermal_recover, stays CvOnly.
+    let _ = eng3.step_tick(&TickObs {
+        now_ms: 3000,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        batt: Some(mk_batt(88, 4530, 910, 360)),
+        night_active: false,
+        ..TickObs::default()
+    });
+    assert!(eng3.active().unwrap().cv_stage.is_cv_only());
+    // Next tick vbat settles below stop (4420mV): deferred THERMAL_RECOVER fires cleanly.
+    let o_rec = eng3.step_tick(&TickObs {
+        now_ms: 4000,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        batt: Some(mk_batt(88, 4420, 910, 360)),
+        night_active: false,
+        ..TickObs::default()
+    });
+    assert!(eng3.active().unwrap().cv_stage.is_high_soc_ramp());
+    assert!(o_rec
+        .events
+        .iter()
+        .any(|e| matches!(e, TickEvent::Log(s) if s.contains("THERMAL_RECOVER"))));
+    // Feed gently rising temp (36.0 -> 36.4°C over 20s, slope60 > 0) while still >= 8°C below 45.0°C.
+    let ith_before = eng3.session.thermal.ith_cur;
+    for i in 1..=20u64 {
+        let _ = eng3.step_tick(&TickObs {
+            now_ms: 4000 + i * 1000,
+            usb_online: Some(true),
+            adapter_power: 100_000,
+            cpa_power: 100_000,
+            cvchg_loaded: true,
+            batt: Some(mk_batt(88, 4430, 910, 360 + (i / 5) as i64)),
+            night_active: false,
+            ..TickObs::default()
+        });
+    }
+    assert!(
+        eng3.session.thermal.ith_cur > ith_before + 100,
+        "expected recovery even with gentle slope60 > 0 well below target: {} -> {}",
+        ith_before,
+        eng3.session.thermal.ith_cur
+    );
+
+    let _ = fs::remove_dir_all(tbase);
+    let _ = fs::remove_dir_all(tbase2);
+    let _ = fs::remove_dir_all(tbase3);
+}
+
+#[test]
+fn test_adv_info_real_4proto_parse_session_isolation_and_webui() {
+    use crate::adv_info::{
+        parse_dmesg_adv_info, AdvCaptureAction, AdvCaptureTracker, AdvSessionInfo,
+    };
+
+    // Real sanitized 4-protocol capture excerpts (100W UFCS -> 33W UFCS -> 55W PPS -> 100W SVOOC)
+    let log_4proto = concat!(
+        "[   0.0] Kernel command line: androidboot.serialno=SECRET123 OPLUS_CHG=1\n",
+        "[10275.045575] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): chg_stats_info adapter_stat type:general_record flag:AdapterInfo session:1798200964344 ts:1798200964794 stat[battery_type:silicon_p_770 power_mode:wired adapter_t:dcp last_adapter_t:unknow adapter_id:0x0 power:10000 emark_power:0 match_power:0 dock_type: ufcs_emark:oplus=0,id=0x0,adapter_power=0,emark_power=0 pps_adapter_info:]\n",
+        "[10275.123902] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_set_adapter_id][665]): set adapter_id=17986\n",
+        "[10275.336210] [ERROR]: OPLUS_CHG[UFCS]([oplus_chg_ufcs_get_emark_info][1293]): emark_info=0x2aa07d004b0\n",
+        "[10275.336215] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_deal_emark_info][2456]): emark: cable_type=oplus, hw_ver=170, curr_max=12000 mA, vol_max=20000mV,\n",
+        "[10275.433895] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_switch_get_pdo_and_powerbank_info][2929]): pdo[0]: voltage[3600-5000mV, step:20mV], current[500-6000mA, step:50mA]\n",
+        "[10275.433898] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_switch_get_pdo_and_powerbank_info][2929]): pdo[1]: voltage[5000-11000mV, step:20mV], current[500-9100mA, step:50mA]\n",
+        "[10275.434171] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): chg_stats_info adapter_stat type:general_record flag:AdapterInfo session:1798200964344 ts:1798200965183 stat[battery_type:silicon_p_770 power_mode:wired adapter_t:ufcs_oplus last_adapter_t:unknow adapter_id:0x4642 power:100000 emark_power:132000 match_power:1 dock_type: ufcs_emark:oplus=1,id=0x4642,adapter_power=100000,emark_power=132000 pps_adapter_info:]\n",
+        "[10277.041807] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 176, vchg = 8530, vbatt = 4155, batt_num = 2, iin = 1250\n",
+        "[10277.630979] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 25, vchg = 8330, vbatt = 4154, batt_num = 2, iin = 850\n",
+        "[10278.730311] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 100, vchg = 8620, vbatt = 4216, batt_num = 2, iin = 1880\n",
+        "[10280.354009] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 109, vchg = 8690, vbatt = 4240, batt_num = 2, iin = 1920\n",
+        "[10281.445363] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 95, vchg = 8690, vbatt = 4254, batt_num = 2, iin = 1910\n",
+        // 33W third-party UFCS
+        "[10295.125368] [INFO]: OPLUS_CHG[ADSP]([handle_notification][3752]): PD_SOURCECAP_DONE\n",
+        "[10295.125739] [INFO]: OPLUS_CHG[ADSP]([oplus_get_max_current_from_fixed_pdo][1522]): SourceCap[0]: 0801912C, FixedSupply PDO V=5000 mV, I=3000 mA,UsbCommCapable=0, USBSuspendSupported:0\n",
+        "[10295.600413] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_set_adapter_id][665]): set adapter_id=1\n",
+        "[10295.706111] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_switch_get_pdo_and_powerbank_info][2929]): pdo[0]: voltage[5000-11000mV, step:10mV], current[500-3000mA, step:20mA]\n",
+        "[10295.706121] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_switch_get_pdo_and_powerbank_info][2929]): pdo[1]: voltage[11000-20000mV, step:10mV], current[500-1650mA, step:20mA]\n",
+        "[10295.712693] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): chg_stats_info adapter_stat type:general_record flag:AdapterInfo session:1798200984944 ts:1798200985461 stat[battery_type:silicon_p_770 power_mode:wired adapter_t:ufcs_vivo last_adapter_t:unknow adapter_id:0x1 power:33000 emark_power:0 match_power:0 dock_type: ufcs_emark:oplus=0,id=0x1,adapter_power=33000,emark_power=0 pps_adapter_info:]\n",
+        "[10299.544690] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 132, vchg = 8800, vbatt = 4268, batt_num = 2, iin = 2000\n",
+        "[10300.090132] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 136, vchg = 8800, vbatt = 4261, batt_num = 2, iin = 2030\n",
+        "[10301.724451] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 137, vchg = 8830, vbatt = 4275, batt_num = 2, iin = 2030\n",
+        // 55W third-party PPS
+        "[10330.418748] [INFO]: OPLUS_CHG[ADSP]([handle_notification][3752]): PD_SOURCECAP_DONE\n",
+        "[10330.419027] [INFO]: OPLUS_CHG[ADSP]([oplus_get_max_current_from_fixed_pdo][1522]): SourceCap[0]: 0801912C, FixedSupply PDO V=5000 mV, I=3000 mA,UsbCommCapable=0, USBSuspendSupported:0\n",
+        "[10331.009007] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): chg_stats_info adapter_stat type:general_record flag:AdapterInfo session:1798201020226 ts:1798201020758 stat[battery_type:silicon_p_770 power_mode:wired adapter_t:pps last_adapter_t:unknow adapter_id:0x0 power:30000 emark_power:0 match_power:0 dock_type: ufcs_emark:oplus=0,id=0x0,adapter_power=0,emark_power=0 pps_adapter_info:]\n",
+        "[10331.591875] [ERROR]: OPLUS_CHG[PPS]([oplus_pps_switch_check_work][2158]): pdo[5]: voltage[5000-20000mV,  max current[5000mA]\n",
+        // 100W SVOOC (carrying stale pps_adapter_info from previous PPS charger!)
+        "[10355.417452] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): chg_stats_info adapter_stat type:general_record flag:AdapterInfo session:1798201044708 ts:1798201045166 stat[battery_type:silicon_p_770 power_mode:wired adapter_t:dcp last_adapter_t:unknow adapter_id:0x0 power:10000 emark_power:0 match_power:0 dock_type: ufcs_emark:oplus=0,id=0x0,adapter_power=0,emark_power=0 pps_adapter_info:(0 5000mV 3000mA)(0 9000mV 3000mA)(0 12000mV 3000mA)(0 15000mV 3000mA)(0 20000mV 5000mA)(3 5000-20000mV 5000mA)]\n",
+        "[10356.959221] [INFO]: OPLUS_CHG[CPA]([oplus_cpa_get_adapter_power][2667]): cur_sid = 0x69006413\n",
+        "[10356.960076] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): chg_stats_info adapter_stat type:general_record flag:AdapterInfo session:1798201044708 ts:1798201046709 stat[battery_type:silicon_p_770 power_mode:wired adapter_t:svooc last_adapter_t:unknow adapter_id:0x69 power:100000 emark_power:0 match_power:1 dock_type: ufcs_emark:oplus=0,id=0x0,adapter_power=0,emark_power=0 pps_adapter_info:(0 5000mV 3000mA)(0 9000mV 3000mA)(0 12000mV 3000mA)(0 15000mV 3000mA)(0 20000mV 5000mA)(3 5000-20000mV 5000mA)]\n",
+    );
+
+    // 1. First session (100W UFCS) when bounded before second session
+    let s1_raw: String = log_4proto
+        .lines()
+        .take(13)
+        .map(|l| format!("{}\n", l))
+        .collect();
+    let s1 = parse_dmesg_adv_info(&s1_raw, Some(10275.0));
+    assert!(s1.captured);
+    assert_eq!(s1.adapter_t, "ufcs_oplus");
+    assert_eq!(s1.adapter_id, "0x4642");
+    assert_eq!(s1.adapter_power_mw, 100_000);
+    assert_eq!(s1.match_power, Some(true));
+    assert_eq!(s1.emark_cable_type, "oplus");
+    assert_eq!(s1.emark_hw_ver, "170");
+    assert_eq!(s1.emark_curr_max_ma, 12_000);
+    assert_eq!(s1.emark_vol_max_mv, 20_000);
+    assert_eq!(s1.emark_power_mw, 132_000);
+    assert_eq!(s1.emark_raw, "0x2aa07d004b0");
+    assert_eq!(s1.ufcs_pdos.len(), 2);
+    // Low-iin samples (25@850mA, 176@1250mA) filtered out; median of [95, 100, 109] = 100
+    assert_eq!(s1.mos_r_mohm, Some(100));
+    assert_eq!(s1.mos_r_samples, 3);
+    assert!(!s1.serialize_kv().contains("SECRET123"));
+
+    // 2. Second session (33W UFCS): must NOT retain 100W EMark or 100W PDOs
+    let s2_raw: String = log_4proto
+        .lines()
+        .take(22)
+        .map(|l| format!("{}\n", l))
+        .collect();
+    let s2 = parse_dmesg_adv_info(&s2_raw, Some(10295.0));
+    assert_eq!(s2.adapter_t, "ufcs_vivo");
+    assert_eq!(s2.adapter_id, "0x1");
+    assert_eq!(s2.adapter_power_mw, 33_000);
+    assert_eq!(s2.match_power, Some(false));
+    assert_eq!(s2.emark_cable_type, "");
+    assert_eq!(s2.emark_power_mw, 0);
+    assert_eq!(s2.ufcs_pdos.len(), 2);
+    assert!(s2.ufcs_pdos[1].contains("11000-20000mV"));
+    assert_eq!(s2.pd_source_caps.len(), 1);
+    assert_eq!(s2.mos_r_mohm, Some(136));
+
+    // 3. Third session (55W PPS): missing `]` after `voltage[...` in OEM dmesg is normalized
+    let s3_raw: String = log_4proto
+        .lines()
+        .take(26)
+        .map(|l| format!("{}\n", l))
+        .collect();
+    let s3 = parse_dmesg_adv_info(&s3_raw, Some(10330.0));
+    assert_eq!(s3.adapter_t, "pps");
+    assert_eq!(s3.pps_pdo_active, "pdo[5]: voltage[5000-20000mV], max current[5000mA]");
+    assert_eq!(s3.mos_r_mohm, None);
+
+    // 4. Fourth session (100W SVOOC): stale pps_adapter_info on dcp/svooc MUST be ignored!
+    let s4 = parse_dmesg_adv_info(log_4proto, None);
+    assert_eq!(s4.adapter_t, "svooc");
+    assert_eq!(s4.adapter_id, "0x69");
+    assert_eq!(s4.cur_sid, "0x69006413");
+    assert_eq!(s4.adapter_power_mw, 100_000);
+    assert_eq!(s4.match_power, Some(true));
+    assert!(s4.pps_pdos.is_empty(), "stale pps_adapter_info must not leak into SVOOC");
+    assert!(s4.ufcs_pdos.is_empty());
+    assert!(s4.emark_cable_type.is_empty());
+
+    // 5. KV round-trip & AdvCaptureTracker lifecycle + WebUI `adv_info`
+    let rt = AdvSessionInfo::parse_kv(&s1.serialize_kv());
+    assert_eq!(rt, s1);
+
+    let mut tr = AdvCaptureTracker::default();
+    assert_eq!(tr.observe(Some(false), 0, 1000, Some(10.0)), AdvCaptureAction::Clear);
+    assert_eq!(tr.observe(Some(false), 0, 1200, Some(10.2)), AdvCaptureAction::None);
+    assert_eq!(tr.observe(Some(true), 4, 2000, Some(11.0)), AdvCaptureAction::Clear);
+    assert_eq!(tr.observe(Some(true), 15, 2500, Some(11.5)), AdvCaptureAction::None);
+    assert_eq!(
+        tr.observe(Some(true), 15, 5500, Some(14.5)),
+        AdvCaptureAction::Capture {
+            plug_ktime_s: Some(11.0),
+            is_retry: false
+        }
+    );
+    tr.note_capture_result(15, 5500, &AdvSessionInfo::default());
+    assert_eq!(
+        tr.observe(Some(true), 15, 15_500, Some(24.5)),
+        AdvCaptureAction::Capture {
+            plug_ktime_s: Some(11.0),
+            is_retry: true
+        }
+    );
+    assert_eq!(tr.observe(Some(false), 0, 16_000, Some(25.0)), AdvCaptureAction::Clear);
+
+    let (base, env) = make_temp_env("adv_info_webui");
+    fs::write(env.session_adv_file(), s1.serialize_kv()).unwrap();
+    fs::write(env.ps_batt_dir.join("resistance"), "85000\n").unwrap();
+    fs::write(
+        env.vot_dir.join("UFCS_CURR/status"),
+        "UFCS_CURR: MAX_VOTER: en=1 v=9100\nUFCS_CURR: BASE_MAX_VOTER: en=1 v=9100\nUFCS_CURR: CABLE_MAX_VOTER: en=1 v=12000\n",
+    )
+    .unwrap();
+    let (rc, out) = dispatch_webui(&env, &["adv_info".into()]);
+    assert_eq!(rc, 0);
+    assert!(out.contains("RESULT=ok\n"), "{}", out);
+    assert!(out.contains("ADAPTER_T=ufcs_oplus\n"), "{}", out);
+    assert!(out.contains("EMARK_CURR_MAX_MA=12000\n"), "{}", out);
+    assert!(out.contains("BATT_RESISTANCE_RAW=85000\n"), "{}", out);
+    assert!(out.contains("CABLE_MAX_VOTER="), "{}", out);
+    assert!(out.contains("ADV_REFRESH_MISS=0\n"), "{}", out);
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn test_adv_info_audit_regressions_streaming_utf8_boundaries_and_tracker() {
+    use crate::adv_info::{
+        collect_oplus_dmesg_tail_from_reader, parse_dmesg_adv_info, AdvCaptureAction,
+        AdvCaptureTracker, AdvSessionInfo,
+    };
+    use std::io::Cursor;
+
+    // 1. P0 + P1 #2: >60,000 filler lines + invalid UTF-8 byte sequence must NOT drop latest handshake
+    let mut stream: Vec<u8> = Vec::with_capacity(2_500_000);
+    for i in 0..65_000u32 {
+        stream.extend_from_slice(format!("[{}.0] unrelated kernel log line\n", i).as_bytes());
+    }
+    stream.extend_from_slice(b"[65001.0] binary garbage \xff\xfe\x80 line\n");
+    stream.extend_from_slice(
+        b"<6>[65002.100] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_handle_wired_type_info][11963]): battery_type:silicon_p, power_mode:wired, type:ufcs_oplus, adapter_id:0x4642, emark_power:132000, power:100000\n",
+    );
+    stream.extend_from_slice(
+        b"<3>[65002.200] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_deal_emark_info][2456]): emark: cable_type=oplus, hw_ver=170, curr_max=12000 mA, vol_max=20000mv,\n",
+    );
+    stream.extend_from_slice(
+        b"[65003.000] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 99, min_iin = 2500\n",
+    );
+    stream.extend_from_slice(
+        b"[65003.500] [ERROR]: OPLUS_CHG[UFCS]([oplus_ufcs_get_mos_node_impedance][8591]): r_mohm = 112, min_iin = 500, iin = 2200\n",
+    );
+    stream.extend_from_slice(
+        b"[65004.000] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_set_adapter_id][665]): set adapter_id=0\n",
+    );
+    let tail = collect_oplus_dmesg_tail_from_reader(Cursor::new(stream));
+    assert!(tail.contains("ufcs_oplus"), "{}", tail);
+    assert!(tail.contains("adapter_id=0"), "{}", tail);
+
+    // Strip final reset line to check field boundary & <6> ktime & lowercase mv & missing iin
+    let pre_reset: String = tail
+        .lines()
+        .take(tail.lines().count() - 1)
+        .map(|l| format!("{}\n", l))
+        .collect();
+    let parsed = parse_dmesg_adv_info(&pre_reset, Some(65002.0));
+    assert_eq!(parsed.adapter_t, "ufcs_oplus", "must not match battery_type:");
+    assert_eq!(parsed.adapter_power_mw, 100_000, "must not match emark_power:");
+    assert_eq!(parsed.emark_power_mw, 132_000);
+    assert_eq!(parsed.emark_vol_max_mv, 20_000, "lowercase mv must parse");
+    // Missing `iin =` sample (r=99, only min_iin=2500) MUST be rejected; only r=112@iin=2200 kept
+    assert_eq!(parsed.mos_r_mohm, Some(112));
+    assert_eq!(parsed.mos_r_samples, 1);
+
+    // Trailing `set adapter_id=0` clears UFCS sessions (`ufcs_oplus`/`ufcs_vivo`) completely
+    let after_reset = parse_dmesg_adv_info(&tail, Some(65002.0));
+    assert!(!after_reset.captured);
+    assert!(after_reset.session_id.is_empty());
+    assert!(after_reset.adapter_t.is_empty());
+
+    // P1-2: Trailing UFCS `adapter_id=0` must NOT wipe an already-parsed PPS or SVOOC session
+    let pps_with_ufcs_zero = concat!(
+        "[70001.000] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): ",
+        "chg_stats_info adapter_stat type:general_record flag:AdapterInfo session:1798209677243 ts:1798209677778 ",
+        "stat[battery_type:silicon_p_770 power_mode:wired adapter_t:pps last_adapter_t:unknow ",
+        "adapter_id:0x0 power:30000 emark_power:0 match_power:0 dock_type: ",
+        "ufcs_emark:oplus=0,id=0x0,adapter_power=0,emark_power=0 ",
+        "pps_adapter_info:(3 5000-20000mV 5000mA)]\n",
+        "[70002.000] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_set_adapter_id][665]): set adapter_id=0\n",
+    );
+    let pps_kept = parse_dmesg_adv_info(pps_with_ufcs_zero, Some(70000.0));
+    assert!(pps_kept.captured);
+    assert_eq!(pps_kept.adapter_t, "pps");
+    assert_eq!(pps_kept.pps_pdos.len(), 1);
+
+    let svooc_with_ufcs_zero = concat!(
+        "[70011.000] [INFO]: OPLUS_CHG[TRACK]([oplus_chg_track_stats_emit_adapter][5092]): ",
+        "chg_stats_info adapter_stat type:general_record flag:AdapterInfo session:1798209157222 ts:1798209157500 ",
+        "stat[battery_type:silicon_p_770 power_mode:wired adapter_t:svooc last_adapter_t:unknow ",
+        "adapter_id:0x69 power:100000 emark_power:0 match_power:1 dock_type: ",
+        "ufcs_emark:oplus=0,id=0x0,adapter_power=0,emark_power=0 pps_adapter_info:]\n",
+        "[70012.000] [INFO]: OPLUS_CHG[UFCS]([oplus_ufcs_set_adapter_id][665]): set adapter_id=0\n",
+    );
+    let svooc_kept = parse_dmesg_adv_info(svooc_with_ufcs_zero, Some(70010.0));
+    assert!(svooc_kept.captured);
+    assert_eq!(svooc_kept.adapter_t, "svooc");
+    assert_eq!(svooc_kept.adapter_id, "0x69");
+
+    // 2. P1 #8 + P2 #7 + P2-4 cold-start preserve + P1-1 PD(6)->PPS/UFCS keep plug_ktime_s
+    let mut tr = AdvCaptureTracker::default();
+    // Cold startup while already online must NOT clear existing `.session_adv`
+    assert_eq!(tr.observe(Some(true), 15, 1000, Some(10.0)), AdvCaptureAction::None);
+    assert_eq!(
+        tr.observe(Some(true), 15, 4500, Some(13.5)),
+        AdvCaptureAction::Capture { plug_ktime_s: None, is_retry: false }
+    );
+    // Transient sysfs glitch `None` -> must return None and preserve online state
+    assert_eq!(tr.observe(None, 0, 5000, Some(14.0)), AdvCaptureAction::None);
+    assert_eq!(tr.observe(Some(true), 15, 5500, Some(14.5)), AdvCaptureAction::None);
+    // Drop to 5V DCP then back to UFCS re-arms capture
+    assert_eq!(tr.observe(Some(true), 4, 6000, Some(15.0)), AdvCaptureAction::None);
+    assert_eq!(tr.observe(Some(true), 15, 6500, Some(15.5)), AdvCaptureAction::None);
+    assert_eq!(
+        tr.observe(Some(true), 15, 9600, Some(18.6)),
+        AdvCaptureAction::Capture { plug_ktime_s: Some(15.0), is_retry: false }
+    );
+    // Real unplug -> plug clears cache, and PD(6) -> PPS(8) preserves original plug_ktime_s!
+    let mut tr_pd = AdvCaptureTracker::default();
+    let _ = tr_pd.observe(Some(false), 0, 100, Some(1.0));
+    assert_eq!(tr_pd.observe(Some(true), 6, 1000, Some(20.0)), AdvCaptureAction::Clear);
+    assert_eq!(tr_pd.observe(Some(true), 8, 3000, Some(22.0)), AdvCaptureAction::None);
+    assert_eq!(
+        tr_pd.observe(Some(true), 8, 6100, Some(25.1)),
+        AdvCaptureAction::Capture { plug_ktime_s: Some(20.0), is_retry: false }
+    );
+    // PD(6) -> UFCS(15) likewise preserves original plug_ktime_s
+    let mut tr_pd_u = AdvCaptureTracker::default();
+    let _ = tr_pd_u.observe(Some(false), 0, 100, Some(1.0));
+    assert_eq!(tr_pd_u.observe(Some(true), 6, 1000, Some(30.0)), AdvCaptureAction::Clear);
+    assert_eq!(tr_pd_u.observe(Some(true), 15, 3200, Some(32.2)), AdvCaptureAction::None);
+    assert_eq!(
+        tr_pd_u.observe(Some(true), 15, 6300, Some(35.3)),
+        AdvCaptureAction::Capture { plug_ktime_s: Some(30.0), is_retry: false }
+    );
+    // SVOOC retries once when first capture missed
+    let mut tr_sv = AdvCaptureTracker::default();
+    let _ = tr_sv.observe(Some(false), 0, 100, Some(1.0));
+    let _ = tr_sv.observe(Some(true), 14, 1000, Some(2.0));
+    let _ = tr_sv.observe(Some(true), 14, 4100, Some(5.1));
+    tr_sv.note_capture_result(14, 4100, &AdvSessionInfo::default());
+    assert_eq!(
+        tr_sv.observe(Some(true), 14, 14_200, Some(15.2)),
+        AdvCaptureAction::Capture { plug_ktime_s: Some(2.0), is_retry: true }
+    );
+
+    // Service handoff (`with_initial_plug_ktime`): fresh `cvchg run` clears stale cache on tick 1
+    // and anchors `plug_ktime_s` so prior charger dmesg never bleeds into the new session!
+    let mut tr_handoff = AdvCaptureTracker::with_initial_plug_ktime(Some(500.0));
+    assert_eq!(
+        tr_handoff.observe(Some(true), 4, 1000, Some(503.0)),
+        AdvCaptureAction::Clear
+    );
+    assert_eq!(
+        tr_handoff.observe(Some(true), 15, 1500, Some(503.5)),
+        AdvCaptureAction::None
+    );
+    assert_eq!(
+        tr_handoff.observe(Some(true), 15, 4600, Some(506.6)),
+        AdvCaptureAction::Capture {
+            plug_ktime_s: Some(500.0),
+            is_retry: false
+        }
+    );
+    // TIMER_RESET renegotiation preserves original plug_ktime_s so plug-in EMark/SourceCap survive
+    tr_handoff.schedule_renegotiation(10_000, Some(600.0), 15);
+    assert_eq!(
+        tr_handoff.observe(Some(true), 15, 13_100, Some(603.1)),
+        AdvCaptureAction::Capture {
+            plug_ktime_s: Some(500.0),
+            is_retry: false
+        }
+    );
+
+    // Same-session merge_missing_from preserves rotated-out EMark/PD caps, refuses cross-session merge
+    let prior = AdvSessionInfo {
+        captured: true,
+        session_id: "s1".to_string(),
+        plug_ktime_ms: 500_000,
+        adapter_t: "ufcs_oplus".to_string(),
+        adapter_id: "0x4642".to_string(),
+        emark_cable_type: "oplus".to_string(),
+        emark_curr_max_ma: 12_000,
+        pd_source_caps: vec!["SourceCap[0]: 5000mV / 3000mA".to_string()],
+        ..Default::default()
+    };
+    let mut post_tr = AdvSessionInfo {
+        captured: true,
+        plug_ktime_ms: 500_000,
+        mos_r_mohm: Some(98),
+        mos_r_samples: 3,
+        mos_r_last_iin_ma: 2500,
+        ..Default::default()
+    };
+    post_tr.merge_missing_from(&prior);
+    assert_eq!(post_tr.adapter_t, "ufcs_oplus");
+    assert_eq!(post_tr.emark_cable_type, "oplus");
+    assert_eq!(post_tr.pd_source_caps.len(), 1);
+    assert_eq!(post_tr.mos_r_mohm, Some(98));
+
+    let mut other_plug = AdvSessionInfo {
+        captured: true,
+        plug_ktime_ms: 600_000,
+        adapter_t: "dcp".to_string(),
+        ..Default::default()
+    };
+    other_plug.merge_missing_from(&prior);
+    assert!(other_plug.emark_cable_type.is_empty());
+    assert!(other_plug.pd_source_caps.is_empty());
+
+    // Unplugged `webui adv_info` must fail-closed (CAPTURED=0) even if stale `.session_adv` exists
+    let (ubase, uenv) = make_temp_env("adv_info_unplugged");
+    fs::write(&uenv.usb_online_file, "0\n").unwrap();
+    fs::write(uenv.session_adv_file(), prior.serialize_kv()).unwrap();
+    let (rc_u, out_u) = dispatch_webui(&uenv, &["adv_info".into()]);
+    assert_eq!(rc_u, 0);
+    assert!(out_u.contains("ONLINE=0\n"), "{}", out_u);
+    assert!(out_u.contains("CAPTURED=0\n"), "{}", out_u);
+    assert!(out_u.contains("UFCS_VOTERS=\n"), "{}", out_u);
+    assert!(out_u.contains("PPS_VOTERS=\n"), "{}", out_u);
+    assert!(!out_u.contains("ufcs_oplus"), "{}", out_u);
+    let _ = fs::remove_dir_all(ubase);
+
+    // Real PJZ110 bug regression tests:
+    // (a) Non-VOOC (PPS/PD) must NOT leak sticky battery_log `adapter_id=105 (0x69)` or `vooc_sid`,
+    //     and must NOT mix stale `UFCS BASE_MAX_VOTER=3000` into PPS/PD/SVOOC voter output!
+    // (b) `oplus_chg/usb/{fast_chg_type,typec_cc_orientation}` & `oplus_chg/battery/ppschg_power`
+    //     (in integer Watts -> normalized to mW, gated by `ppschg_ing`) must resolve properly.
+    let (pbase, penv) = make_temp_env("adv_info_pjz110_nodes");
+    let usb_dir = pbase.join("usb");
+    fs::create_dir_all(&usb_dir).unwrap();
+    fs::write(usb_dir.join("fast_chg_type"), "5\n").unwrap();
+    fs::write(usb_dir.join("typec_cc_orientation"), "2\n").unwrap();
+    fs::write(penv.batt_dir.join("ppschg_ing"), "1\n").unwrap();
+    fs::write(penv.batt_dir.join("ppschg_power"), "55\n").unwrap();
+    fs::write(
+        penv.vot_dir.join("UFCS_CURR/status"),
+        "UFCS_CURR: MAX_VOTER: en=1 v=9100\nUFCS_CURR: BASE_MAX_VOTER: en=1 v=3000\n",
+    )
+    .unwrap();
+    fs::write(
+        penv.vot_dir.join("PPS_CURR/status"),
+        "PPS_CURR: MAX_VOTER: en=1 v=5000\nPPS_CURR: CABLE_MAX_VOTER: en=1 v=5000\n",
+    )
+    .unwrap();
+    fs::write(
+        &penv.head_file,
+        ",batt_temp,shell_temp,vbat_mv,vbat_min_mv,ibat_ma,batt_soc,ui_soc,wired_online,charge_type,wired_vbus_mv,vooc_sid,adapter_id\n",
+    )
+    .unwrap();
+    // PPS (charge_type=8) with stale SVOOC vooc_sid=0x69006413 & adapter_id=105 (0x69) in battery_log
+    fs::write(
+        &penv.content_file,
+        ",320,320,4355,4355,-878,84,88,1,8,8777,0x69006413,105\n",
+    )
+    .unwrap();
+    let (rc_pps, out_pps) = dispatch_webui(&penv, &["adv_info".into()]);
+    assert_eq!(rc_pps, 0);
+    assert!(out_pps.contains("BLOG_ADAPTER_ID=\n"), "PPS must not leak sticky SVOOC 0x69: {}", out_pps);
+    assert!(out_pps.contains("BLOG_VOOC_SID=\n"), "PPS must not leak sticky SVOOC sid: {}", out_pps);
+    assert!(out_pps.contains("FAST_CHG_TYPE=5\n"), "must read oplus_chg/usb/fast_chg_type: {}", out_pps);
+    assert!(out_pps.contains("CC_ORIENTATION=2\n"), "must read oplus_chg/usb/typec_cc_orientation: {}", out_pps);
+    assert!(out_pps.contains("LIVE_PPS_POWER_MW=55000\n"), "must normalize battery/ppschg_power W->mW: {}", out_pps);
+    assert!(out_pps.contains("UFCS_VOTERS=\n"), "PPS must not emit stale UFCS voters: {}", out_pps);
+    assert!(out_pps.contains("PPS_VOTERS=MAX_VOTER=en=1 v=5000|CABLE_MAX_VOTER=en=1 v=5000\n"), "{}", out_pps);
+
+    // SVOOC (charge_type=14): DOES emit BLOG_ADAPTER_ID=0x69 & BLOG_VOOC_SID, hides UFCS/PPS voters & ppschg_power
+    fs::write(
+        &penv.content_file,
+        ",315,315,4450,4450,-2423,83,88,1,14,9056,0x69006413,105\n",
+    )
+    .unwrap();
+    let (rc_sv, out_sv) = dispatch_webui(&penv, &["adv_info".into()]);
+    assert_eq!(rc_sv, 0);
+    assert!(out_sv.contains("BLOG_ADAPTER_ID=0x69\n"), "{}", out_sv);
+    assert!(out_sv.contains("BLOG_VOOC_SID=0x69006413\n"), "{}", out_sv);
+    assert!(out_sv.contains("LIVE_PPS_POWER_MW=\n"), "SVOOC must not bleed stale ppschg_power: {}", out_sv);
+    assert!(out_sv.contains("UFCS_VOTERS=\n"), "SVOOC must not bleed stale UFCS voters: {}", out_sv);
+    assert!(out_sv.contains("PPS_VOTERS=\n"), "SVOOC must not bleed stale PPS voters: {}", out_sv);
+
+    // PD (charge_type=6): hides sticky SVOOC 0x69, hides UFCS/PPS voters & ppschg_power
+    fs::write(
+        &penv.content_file,
+        ",324,324,4309,4309,-451,84,89,1,6,8750,0x69006413,105\n",
+    )
+    .unwrap();
+    let (rc_pd, out_pd) = dispatch_webui(&penv, &["adv_info".into()]);
+    assert_eq!(rc_pd, 0);
+    assert!(out_pd.contains("BLOG_ADAPTER_ID=\n"), "PD must not leak sticky SVOOC 0x69: {}", out_pd);
+    assert!(out_pd.contains("LIVE_PPS_POWER_MW=\n"), "PD must not bleed stale ppschg_power: {}", out_pd);
+    assert!(out_pd.contains("UFCS_VOTERS=\n"), "PD must not bleed stale UFCS voters: {}", out_pd);
+    assert!(out_pd.contains("PPS_VOTERS=\n"), "PD must not bleed stale PPS voters: {}", out_pd);
+
+    // PPS with ppschg_ing=0: suppresses stale ppschg_power while still emitting PPS_VOTERS
+    fs::write(penv.batt_dir.join("ppschg_ing"), "0\n").unwrap();
+    fs::write(
+        &penv.content_file,
+        ",320,320,4355,4355,-878,84,88,1,8,8777,0x69006413,105\n",
+    )
+    .unwrap();
+    let (rc_pps0, out_pps0) = dispatch_webui(&penv, &["adv_info".into()]);
+    assert_eq!(rc_pps0, 0);
+    assert!(out_pps0.contains("LIVE_PPS_POWER_MW=\n"), "ppschg_ing=0 must suppress ppschg_power: {}", out_pps0);
+    assert!(out_pps0.contains("PPS_VOTERS=MAX_VOTER=en=1 v=5000|CABLE_MAX_VOTER=en=1 v=5000\n"), "{}", out_pps0);
+
+    // UFCS (charge_type=15): when ppschg_ing node is absent, must NOT bleed stale PPS ppschg_power;
+    // when ppschg_ing=1 explicitly, emits normalized LIVE_PPS_POWER_MW alongside UFCS_VOTERS.
+    let _ = fs::remove_file(penv.batt_dir.join("ppschg_ing"));
+    fs::write(
+        &penv.content_file,
+        ",320,320,4355,4355,-2000,84,88,1,15,9000,0x69006413,105\n",
+    )
+    .unwrap();
+    let (rc_u_noing, out_u_noing) = dispatch_webui(&penv, &["adv_info".into()]);
+    assert_eq!(rc_u_noing, 0);
+    assert!(out_u_noing.contains("LIVE_PPS_POWER_MW=\n"), "UFCS without ppschg_ing must not bleed stale ppschg_power: {}", out_u_noing);
+    assert!(out_u_noing.contains("UFCS_VOTERS=MAX_VOTER=en=1 v=9100|BASE_MAX_VOTER=en=1 v=3000\n"), "{}", out_u_noing);
+    assert!(out_u_noing.contains("PPS_VOTERS=\n"), "UFCS must not emit PPS voters: {}", out_u_noing);
+
+    fs::write(penv.batt_dir.join("ppschg_ing"), "1\n").unwrap();
+    let (rc_u_ing1, out_u_ing1) = dispatch_webui(&penv, &["adv_info".into()]);
+    assert_eq!(rc_u_ing1, 0);
+    assert!(out_u_ing1.contains("LIVE_PPS_POWER_MW=55000\n"), "UFCS with ppschg_ing=1 may emit active power: {}", out_u_ing1);
+
+    // normalize_pps_power_mw unit coverage (W -> mW, mW pass-through, 0/invalid -> empty)
+    assert_eq!(crate::adv_info::normalize_pps_power_mw("55"), "55000");
+    assert_eq!(crate::adv_info::normalize_pps_power_mw("100"), "100000");
+    assert_eq!(crate::adv_info::normalize_pps_power_mw("55000"), "55000");
+    assert_eq!(crate::adv_info::normalize_pps_power_mw("0"), "");
+    assert_eq!(crate::adv_info::normalize_pps_power_mw("-1"), "");
+    let _ = fs::remove_dir_all(pbase);
+
+    // 3. P2 #9: ACTIVE_CSV rejects any value containing `/` or `\`
+    let (base, env) = make_temp_env("active_csv_slash");
+    fs::write(&env.proc_modules, "").unwrap();
+    fs::write(env.state_file(), "PHASE=engaged\nCSV_FILE=../cvchg-run-123.csv\n").unwrap();
+    let (rc, st) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc, 0);
+    assert!(st.contains("ACTIVE_CSV=\n"), "{}", st);
+    let _ = fs::remove_dir_all(base);
+
+    // 4. Real-device clock check: uptime_secs() reads CLOCK_MONOTONIC (matches dmesg printk),
+    // never exceeding /proc/uptime (CLOCK_BOOTTIME) plus a small rounding margin.
+    let mono = crate::sys::uptime_secs().expect("CLOCK_MONOTONIC uptime_secs");
+    assert!(mono >= 0.0);
+    if let Ok(proc_up) = fs::read_to_string("/proc/uptime") {
+        if let Some(boottime) = proc_up
+            .split_whitespace()
+            .next()
+            .and_then(|s| s.parse::<f64>().ok())
+        {
+            assert!(
+                mono <= boottime + 1.0,
+                "mono={} should not exceed boottime={}",
+                mono,
+                boottime
+            );
+        }
+    }
+}
+
+#[test]
+fn test_pps_55w_runtime_unlock_dt_gate_power_reconciler_and_webui() {
+    use crate::control::{parse_pps_unlock_stat, Controller, PpsUnlockStat, TickObs};
+    use crate::device::{run_recon, DevicePolicy};
+    use crate::power::{cap_for_proto_req, ProtoCapReq};
+    use crate::sys::{clear_kernel_hooks, read_trimmed, BatteryLog};
+    use crate::webui::dispatch_webui;
+
+    let (base, env) = make_temp_env("pps_55w_unlock");
+
+    // 1. PpsUnlockStat 8-col parser & fail-closed readiness gate
+    let st_ok = parse_pps_unlock_stat("1 1 1 4400 6400 6400 0 1").unwrap();
+    assert!(st_ok.is_ready_for_target(6400));
+    assert!(!st_ok.is_ready_for_target(11400));
+    let st_native = parse_pps_unlock_stat("1 1 0 6400 6400 0 0 0").unwrap();
+    assert!(st_native.is_ready_for_target(6400));
+    let st_cur_low = parse_pps_unlock_stat("1 1 0 6400 4400 0 0 0").unwrap();
+    assert!(!st_cur_low.is_ready_for_target(6400));
+    let st_canary = parse_pps_unlock_stat("1 1 0 4400 4400 6400 1 1").unwrap();
+    assert!(!st_canary.is_ready_for_target(6400));
+    let st_noscan = parse_pps_unlock_stat("0 0 0 0 0 6400 0 0").unwrap();
+    assert!(!st_noscan.is_ready_for_target(6400));
+    assert!(parse_pps_unlock_stat("1 1 1").is_none());
+
+    // 2. ProtoCapReq power decoupling & 3A anti-overdrive + 55W envelope clamp
+    let unlocked_5a = cap_for_proto_req(ProtoCapReq {
+        chgtype: 8,
+        adp_mw: 55_000,
+        cpa_mw: 33_000,
+        ufcs_cap_max: 9100,
+        pps_cap_max: 5000,
+        svooc_cap_max: 9100,
+        pps_55w_unlock_active: true,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!((unlocked_5a.power_mw, unlocked_5a.cap_ma), (55_000, 5000));
+
+    let unlocked_3a_cable = cap_for_proto_req(ProtoCapReq {
+        chgtype: 8,
+        adp_mw: 33_000,
+        cpa_mw: 33_000,
+        ufcs_cap_max: 9100,
+        pps_cap_max: 5000,
+        svooc_cap_max: 9100,
+        pps_55w_unlock_active: true,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!((unlocked_3a_cable.power_mw, unlocked_3a_cable.cap_ma), (33_000, 3000));
+
+    let unlocked_65w_clamped = cap_for_proto_req(ProtoCapReq {
+        chgtype: 8,
+        adp_mw: 65_000,
+        cpa_mw: 33_000,
+        ufcs_cap_max: 9100,
+        pps_cap_max: 6000,
+        svooc_cap_max: 9100,
+        pps_55w_unlock_active: true,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!((unlocked_65w_clamped.power_mw, unlocked_65w_clamped.cap_ma), (55_000, 5000));
+
+    let locked_stock = cap_for_proto_req(ProtoCapReq {
+        chgtype: 8,
+        adp_mw: 55_000,
+        cpa_mw: 33_000,
+        ufcs_cap_max: 9100,
+        pps_cap_max: 5000,
+        svooc_cap_max: 9100,
+        pps_55w_unlock_active: false,
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!((locked_stock.power_mw, locked_stock.cap_ma), (33_000, 3000));
+
+    // 3. Runtime DT phandle probe for pps_cp_max_ma & pps_55w_unlockable
+    // 3a. PKR110-like (2S, PPS=3000mA, virtual_cp=[13700, 0], VOOC=100W) -> unlockable, target=6400
+    clear_mock_dt_and_caches(&env);
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus_chg/oplus,batt_num"), &[2]);
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus,pps_charge/oplus,curr_max_ma"), &[3000]);
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus,pps_charge/oplus,cp_ic"), &[0x76]);
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus,ufcs_virtual_cp/phandle"), &[0x76]);
+    write_fdt_u32_arr(
+        &env.dt_root.join("soc/oplus,ufcs_virtual_cp/oplus,input_curr_max_ma"),
+        &[13700, 0],
+    );
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus,vooc/oplus,vooc_power_max_w"), &[100]);
+    fs::write(
+        env.vot_dir.join("PPS_CURR/status"),
+        "PPS_CURR: MAX_VOTER:\t\ten=1 v=3000\nPPS_CURR: effective=MAX_VOTER type=Min v=3000\n",
+    )
+    .unwrap();
+    let pol_2s = DevicePolicy::resolve(&env, 0);
+    assert_eq!(pol_2s.pps_cp_max_ma, Some(13700));
+    assert!(pol_2s.pps_55w_unlockable);
+    assert_eq!(pol_2s.pps_ibat_over_target_ma(), 6400);
+
+    // Legacy cache without `pps_cp_ma=` must auto-invalidate and re-probe DT
+    fs::write(
+        env.dt_chg_fv_cache_file(),
+        "ufcs_sw=4560 pps_sw=4500 pps_nh=4480 ufcs_ma=9100 pps_ma=3000 vooc_w=100 over_hi=510\n",
+    )
+    .unwrap();
+    let pol_reprobed = DevicePolicy::resolve(&env, 0);
+    assert_eq!(pol_reprobed.pps_cp_max_ma, Some(13700));
+    assert!(pol_reprobed.pps_55w_unlockable);
+    assert!(
+        fs::read_to_string(env.dt_chg_fv_cache_file())
+            .unwrap()
+            .contains("pps_cp_ma=13700")
+    );
+
+    // 3b. Single-3A CP SKU (PHZ110-like: input_curr_max_ma=[3000]) -> NOT unlockable
+    clear_mock_dt_and_caches(&env);
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus_chg/oplus,batt_num"), &[2]);
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus,pps_charge/oplus,curr_max_ma"), &[3000]);
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus,pps_charge/oplus,cp_ic"), &[0x05]);
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus,virtual_cp/phandle"), &[0x05]);
+    write_fdt_u32_arr(
+        &env.dt_root.join("soc/oplus,virtual_cp/oplus,input_curr_max_ma"),
+        &[3000],
+    );
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus,vooc/oplus,vooc_power_max_w"), &[100]);
+    fs::write(
+        env.vot_dir.join("PPS_CURR/status"),
+        "PPS_CURR: MAX_VOTER:\t\ten=1 v=3000\nPPS_CURR: effective=MAX_VOTER type=Min v=3000\n",
+    )
+    .unwrap();
+    let pol_3a = DevicePolicy::resolve(&env, 0);
+    assert_eq!(pol_3a.pps_cp_max_ma, Some(3000));
+    assert!(!pol_3a.pps_55w_unlockable);
+
+    // 3c. Dual-4A CP 1S SKU (PLF110-like: input_curr_max_ma=[4000, 4000]) -> unlockable, target=11400
+    clear_mock_dt_and_caches(&env);
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus_chg/oplus,batt_num"), &[1]);
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus,pps_charge/oplus,curr_max_ma"), &[3000]);
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus,pps_charge/oplus,cp_ic"), &[0x81]);
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus,virtual_cp/phandle"), &[0x81]);
+    write_fdt_u32_arr(
+        &env.dt_root.join("soc/oplus,virtual_cp/oplus,input_curr_max_ma"),
+        &[4000, 4000],
+    );
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus,vooc/oplus,vooc_power_max_w"), &[80]);
+    fs::write(
+        env.vot_dir.join("PPS_CURR/status"),
+        "PPS_CURR: MAX_VOTER:\t\ten=1 v=3000\nPPS_CURR: effective=MAX_VOTER type=Min v=3000\n",
+    )
+    .unwrap();
+    let pol_1s = DevicePolicy::resolve(&env, 0);
+    assert_eq!(pol_1s.pps_cp_max_ma, Some(8000));
+    assert!(pol_1s.pps_55w_unlockable);
+    assert_eq!(pol_1s.pps_ibat_over_target_ma(), 11400);
+
+    // 4. End-to-end WebUI set_conf + status + recon + HwReconciler sync & clear on unlockable 2S SKU
+    clear_mock_dt_and_caches(&env);
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus_chg/oplus,batt_num"), &[2]);
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus,pps_charge/oplus,curr_max_ma"), &[3000]);
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus,pps_charge/oplus,cp_ic"), &[0x76]);
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus,ufcs_virtual_cp/phandle"), &[0x76]);
+    write_fdt_u32_arr(
+        &env.dt_root.join("soc/oplus,ufcs_virtual_cp/oplus,input_curr_max_ma"),
+        &[13700],
+    );
+    write_fdt_u32_arr(&env.dt_root.join("soc/oplus,vooc/oplus,vooc_power_max_w"), &[100]);
+    fs::write(
+        env.vot_dir.join("PPS_CURR/status"),
+        "PPS_CURR: MAX_VOTER:\t\ten=1 v=3000\nPPS_CURR: effective=MAX_VOTER type=Min v=3000\n",
+    )
+    .unwrap();
+    fs::create_dir_all(&env.cvchg_param_dir).unwrap();
+    fs::write(env.cvchg_param_dir.join("ko_abi"), "10\n").unwrap();
+    fs::write(env.cvchg_param_dir.join("full_hook"), "0\n").unwrap();
+    fs::write(env.cvchg_param_dir.join("ladder_hook"), "0\n").unwrap();
+    fs::write(env.cvchg_param_dir.join("ladder_vbat"), "4570\n").unwrap();
+    fs::write(env.cvchg_param_dir.join("warm_hook"), "0\n").unwrap();
+    fs::write(env.cvchg_param_dir.join("pdo_hook"), "0\n").unwrap();
+    fs::write(env.cvchg_param_dir.join("pps_unlock_55w"), "0\n").unwrap();
+    fs::write(env.cvchg_param_dir.join("pps_ibat_target_ma"), "0\n").unwrap();
+    fs::write(
+        env.cvchg_param_dir.join("pps_unlock_stat"),
+        "1 1 1 4400 6400 6400 0 1\n",
+    )
+    .unwrap();
+    fs::write(&env.adp_file, "55000\n").unwrap();
+    fs::write(&env.cpa_file, "33000\n").unwrap();
+    fs::write(
+        &env.content_file,
+        ",350,350,4050,4045,-3000,45,45,1,8,0,0,8200,0,4560,0,0,0,0,0,0,0,0,0,0,0,0\n",
+    )
+    .unwrap();
+
+    let (rc_set, out_set) = dispatch_webui(
+        &env,
+        &[
+            "set_conf".into(),
+            "PPS_55W_UNLOCK=1".into(),
+            "PPS_CAP_MAX=5000".into(),
+        ],
+    );
+    assert_eq!(rc_set, 0, "set_conf PPS_55W_UNLOCK=1 failed: {}", out_set);
+
+    let (rc_st, out_st) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc_st, 0);
+    assert!(out_st.contains("POLICY_PPS_55W_UNLOCKABLE=1\n"), "{}", out_st);
+    assert!(out_st.contains("POLICY_PPS_CP_MAX_MA=13700\n"), "{}", out_st);
+    assert!(out_st.contains("POLICY_PPS_IBAT_TARGET_MA=6400\n"), "{}", out_st);
+    assert!(out_st.contains("CFG_PPS_55W_UNLOCK=1\n"), "{}", out_st);
+    assert!(out_st.contains("DYN_CAP=5000\n"), "{}", out_st);
+    assert!(out_st.contains("PPS_UNLOCK_STAT=1 1 1 4400 6400 6400 0 1\n"), "{}", out_st);
+
+    // 3A cable (adp=33000) -> WebUI DYN_CAP drops back to 3000
+    fs::write(&env.adp_file, "33000\n").unwrap();
+    let (_, out_st_3a) = dispatch_webui(&env, &["status".into()]);
+    assert!(out_st_3a.contains("DYN_CAP=3000\n"), "{}", out_st_3a);
+    fs::write(&env.adp_file, "55000\n").unwrap();
+
+    let recon = run_recon(&env);
+    assert!(recon.contains("dt_pps_cp_max_ma=13700\n"), "{}", recon);
+    assert!(recon.contains("pps_55w_unlockable=1\n"), "{}", recon);
+    assert!(recon.contains("pps_unlock_stat=1 1 1 4400 6400 6400 0 1\n"), "{}", recon);
+
+    // Controller + HwReconciler writes pps_ibat_target_ma=6400 & pps_unlock_55w=1 on PPS engage, clears on unplug
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    let out_eng = ctl.engine.step_tick(&TickObs {
+        now_ms: 1000,
+        usb_online: Some(true),
+        adapter_power: 55_000,
+        cpa_power: 33_000,
+        cvchg_loaded: true,
+        pps_unlock_stat: Some(PpsUnlockStat {
+            scan_ok: true,
+            captured: true,
+            active: true,
+            orig_ma: 4400,
+            cur_ma: 6400,
+            target_ma: 6400,
+            canary: false,
+            patched: 1,
+        }),
+        batt: Some(BatteryLog {
+            charge_type: 8,
+            wired_online: 1,
+            wired_vbus_mv: 8200,
+            ui_soc: 45,
+            vbat_mv: 4050,
+            ibat_ma: 3000,
+            batt_temp: 350,
+            ..Default::default()
+        }),
+        ..TickObs::default()
+    });
+    assert!(out_eng.hw.hooks.pps_unlock_55w);
+    assert_eq!(out_eng.hw.hooks.pps_ibat_target_ma, 6400);
+    assert_eq!(ctl.engine.effective_cap_ma(), 5000);
+    ctl.apply_tick_output(out_eng);
+    assert_eq!(
+        read_trimmed(&env.cvchg_param_dir.join("pps_ibat_target_ma")).as_deref(),
+        Some("6400")
+    );
+    assert_eq!(
+        read_trimmed(&env.cvchg_param_dir.join("pps_unlock_55w")).as_deref(),
+        Some("1")
+    );
+
+    // 5. Kernel canary trip must disarm pps_unlock_55w purely from `obs.pps_unlock_stat`
+    //    WITHOUT HwReconciler re-reading `pps_unlock_stat` from sysfs (single-read invariant!).
+    let _ = fs::remove_file(env.cvchg_param_dir.join("pps_unlock_stat"));
+    let out_canary = ctl.engine.step_tick(&TickObs {
+        now_ms: 2000,
+        usb_online: Some(true),
+        adapter_power: 55_000,
+        cpa_power: 33_000,
+        cvchg_loaded: true,
+        pps_unlock_stat: parse_pps_unlock_stat("1 1 0 4400 4400 6400 1 1"),
+        batt: Some(BatteryLog {
+            charge_type: 8,
+            wired_online: 1,
+            wired_vbus_mv: 8200,
+            ui_soc: 45,
+            vbat_mv: 4050,
+            ibat_ma: 3000,
+            batt_temp: 350,
+            ..Default::default()
+        }),
+        ..TickObs::default()
+    });
+    assert!(out_canary.hw.hooks.pps_unlock_canary);
+    assert!(!out_canary.hw.hooks.pps_unlock_55w);
+    assert_eq!(out_canary.hw.hooks.pps_ibat_target_ma, 0);
+    assert_eq!(ctl.engine.effective_cap_ma(), 3000);
+    ctl.apply_tick_output(out_canary);
+    assert_eq!(
+        read_trimmed(&env.cvchg_param_dir.join("pps_unlock_55w")).as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        read_trimmed(&env.cvchg_param_dir.join("pps_ibat_target_ma")).as_deref(),
+        Some("0")
+    );
+
+    // 6. PPS_ENABLE=0 with PPS_55W_UNLOCK=1 must NOT arm pps_unlock_55w or raise DYN_CAP
+    fs::write(
+        env.cvchg_param_dir.join("pps_unlock_stat"),
+        "1 1 1 4400 6400 6400 0 1\n",
+    )
+    .unwrap();
+    let (rc_dis, out_dis) = dispatch_webui(&env, &["set_conf".into(), "PPS_ENABLE=0".into()]);
+    assert_eq!(rc_dis, 0, "set_conf PPS_ENABLE=0 failed: {}", out_dis);
+    let (_, out_st_dis) = dispatch_webui(&env, &["status".into()]);
+    assert!(out_st_dis.contains("DYN_CAP=3000\n"), "{}", out_st_dis);
+    let mut ctl_dis = Controller::new(env.clone());
+    ctl_dis.disarm_cleanup_for_test();
+    let out_dis_tick = ctl_dis.engine.step_tick(&TickObs {
+        now_ms: 1000,
+        usb_online: Some(true),
+        adapter_power: 55_000,
+        cpa_power: 33_000,
+        cvchg_loaded: true,
+        pps_unlock_stat: parse_pps_unlock_stat("1 1 1 4400 6400 6400 0 1"),
+        batt: Some(BatteryLog {
+            charge_type: 8,
+            wired_online: 1,
+            wired_vbus_mv: 8200,
+            ui_soc: 45,
+            vbat_mv: 4050,
+            ibat_ma: 3000,
+            batt_temp: 350,
+            ..Default::default()
+        }),
+        ..TickObs::default()
+    });
+    assert!(
+        !out_dis_tick.hw.hooks.pps_unlock_55w,
+        "PPS_ENABLE=0 must never arm pps_unlock_55w"
+    );
+    assert_eq!(out_dis_tick.hw.hooks.pps_ibat_target_ma, 0);
+
+    clear_kernel_hooks(&env);
+    assert_eq!(
+        read_trimmed(&env.cvchg_param_dir.join("pps_unlock_55w")).as_deref(),
+        Some("0")
+    );
+    assert_eq!(
+        read_trimmed(&env.cvchg_param_dir.join("pps_ibat_target_ma")).as_deref(),
+        Some("0")
+    );
+
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn test_stock_csv_tracker_throttle_and_triggers() {
+    let mk = |now_ms: u64, ui_soc: i64, ibat_ma: i64, discharging: bool, phase: &'static str| {
+        StockCsvSample {
+            now_ms,
+            ui_soc,
+            ibat_ma,
+            discharging,
+            phase,
+        }
+    };
+
+    let mut tr = StockCsvTracker::default();
+    assert!(!tr.step_tail(mk(0, 50, 1200, false, "idle")));
+    assert!(!tr.step_tail(mk(100_000, 51, 1200, false, "done_full")));
+
+    tr.arm();
+    assert!(tr.step_tail(mk(10_000, 86, 1400, false, "idle")));
+
+    // Strictly throttled below STOCK_CSV_INTERVAL_MS when soc & phase are unchanged
+    assert!(!tr.step_tail(mk(10_000, 86, 1400, false, "idle")));
+    assert!(!tr.step_tail(mk(10_000 + STOCK_CSV_INTERVAL_MS - 1, 86, 1400, false, "idle")));
+    // Fires exactly at STOCK_CSV_INTERVAL_MS
+    assert!(tr.step_tail(mk(10_000 + STOCK_CSV_INTERVAL_MS, 86, 1400, false, "idle")));
+    assert!(!tr.step_tail(mk(10_000 + STOCK_CSV_INTERVAL_MS + 2000, 86, 1400, false, "idle")));
+
+    // Fires immediately on ui_soc change even within throttle interval
+    assert!(tr.step_tail(mk(10_000 + STOCK_CSV_INTERVAL_MS + 2000, 87, 1300, false, "idle")));
+    assert!(!tr.step_tail(mk(10_000 + STOCK_CSV_INTERVAL_MS + 4000, 87, 1300, false, "idle")));
+
+    // Fires immediately on phase change even within throttle interval
+    assert!(tr.step_tail(mk(10_000 + STOCK_CSV_INTERVAL_MS + 4000, 87, 800, false, "done_full")));
+    assert!(!tr.step_tail(mk(10_000 + STOCK_CSV_INTERVAL_MS + 4200, 87, 800, false, "done_full")));
+
+    // Full-charge 100% still tapering at 400mA (> 50mA) must NOT quiesce
+    let t_base = 100_000u64;
+    tr.observe_emitted(t_base, 100, "done_full");
+    for step in 1..=10u64 {
+        let t = t_base + step * STOCK_CSV_INTERVAL_MS;
+        assert!(
+            tr.step_tail(mk(t, 100, 400, false, "done_full")),
+            "active 100% trickle taper (400mA) must keep recording at step={}",
+            step
+        );
+        assert!(!tr.quiesced);
+    }
+
+    // Once current drops <= STOCK_CSV_QUIET_MAX_IBAT_MA (50mA) at 100% for STOCK_CSV_QUIET_STOP_MS (60s),
+    // tracker quiesces and stays silent across overnight plug-in (even with minor <150mA gauge jitter).
+    let t_q0 = t_base + 11 * STOCK_CSV_INTERVAL_MS;
+    assert!(tr.step_tail(mk(t_q0, 100, STOCK_CSV_QUIET_MAX_IBAT_MA, false, "done_full")));
+    assert!(!tr.quiesced);
+    // Intermediate ticks before 60s still emit at 10s cadence
+    for step in 1..=(STOCK_CSV_QUIET_STOP_MS / STOCK_CSV_INTERVAL_MS - 1) {
+        let t = t_q0 + step * STOCK_CSV_INTERVAL_MS;
+        assert!(tr.step_tail(mk(t, 100, 0, false, "done_full")));
+        assert!(!tr.quiesced);
+    }
+    // At t_q0 + 60s -> latches quiesced and suppresses further 0W rows
+    let t_stop = t_q0 + STOCK_CSV_QUIET_STOP_MS;
+    assert!(!tr.step_tail(mk(t_stop, 100, 0, false, "done_full")));
+    assert!(tr.quiesced);
+    // 7 hours overnight + minor 80mA jitter (< STOCK_CSV_RESUME_IBAT_MA) -> 0 rows!
+    for hour in 1..=7u64 {
+        let t = t_stop + hour * 3_600_000;
+        let jitter = if hour % 2 == 0 { 80 } else { 0 };
+        assert!(
+            !tr.step_tail(mk(t, 100, jitter, false, "done_full")),
+            "quiesced overnight plug-in must emit 0 rows at hour={} (ibat={})",
+            hour,
+            jitter
+        );
+    }
+
+    // Wakes immediately on real charging resumption (>= 150mA)
+    let t_wake_curr = t_stop + 8 * 3_600_000;
+    assert!(tr.step_tail(mk(t_wake_curr, 100, STOCK_CSV_RESUME_IBAT_MA, false, "done_full")));
+    assert!(!tr.quiesced);
+
+    // Re-quiesce and verify waking on SOC drop (100 -> 99)
+    assert!(tr.step_tail(mk(t_wake_curr + 10_000, 100, 0, false, "done_full")));
+    assert!(!tr.step_tail(mk(
+        t_wake_curr + 10_000 + STOCK_CSV_QUIET_STOP_MS,
+        100,
+        0,
+        false,
+        "done_full"
+    )));
+    assert!(tr.quiesced);
+    assert!(tr.step_tail(mk(
+        t_wake_curr + 20_000 + STOCK_CSV_QUIET_STOP_MS,
+        99,
+        0,
+        true,
+        "done_full"
+    )));
+    assert!(!tr.quiesced);
+
+    // Long PlcBypass gaming at 80% SOC & 0mA also quiesces after 60s and wakes on phase change
+    let t_bp = 50_000_000u64;
+    tr.observe_emitted(t_bp, 80, "bypass");
+    assert!(tr.step_tail(mk(t_bp + 10_000, 80, 0, false, "bypass")));
+    assert!(!tr.step_tail(mk(t_bp + 10_000 + STOCK_CSV_QUIET_STOP_MS, 80, 0, false, "bypass")));
+    assert!(tr.quiesced);
+    assert!(!tr.step_tail(mk(t_bp + 3_600_000, 80, 0, false, "bypass")));
+    assert!(tr.step_tail(mk(t_bp + 3_610_000, 80, 0, false, "idle")));
+    assert!(!tr.quiesced);
+}
+
+#[test]
+fn test_issue16_adsp_5v_tail_temp_holds_pure_dcp_compress_and_webui_csv_read() {
+    use crate::control::{ControlEngine, CsvRowData, TickEvent};
+
+    let (base, env) = make_temp_env("issue16_adsp_csv_tail");
+    // Qualcomm ADSP platform (e.g. RMX3888 / OP13): VOOC_CURR present, AP VOOCPHY absent
+    fs::create_dir_all(env.vot_dir.join("VOOC_CURR")).unwrap();
+    fs::write(env.vot_dir.join("VOOC_CURR/force_active"), "0\n").unwrap();
+    fs::write(env.vot_dir.join("VOOC_CURR/force_val"), "0\n").unwrap();
+    fs::write(env.vot_dir.join("VOOC_CURR/status"), "VOOC_CURR: effective=0\n").unwrap();
+    fs::create_dir_all(env.dt_root.join("soc/oplus,vooc")).unwrap();
+    fs::write(env.dt_root.join("soc/oplus,vooc/oplus,voocphy_support"), [0u8, 0, 0, 1]).unwrap();
+    fs::write(env.cvchg_param_dir.join("svooc_warm_hook"), "0\n").unwrap();
+    fs::write(env.cvchg_param_dir.join("svooc_stat"), "0 0 1 0 0 0 0 0 1 0 435 495 500\n").unwrap();
+
+    let policy = test_fixture_policy("PJZ110", "6.6-android15-8-4k").unwrap();
+    let cfg = Config::default_for(&policy);
+    let caps = PlatformCaps::probe(&env);
+    assert!(caps.supports_adsp_vooc_assist());
+
+    let csv_of = |events: &[TickEvent]| -> Vec<CsvRowData> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                TickEvent::Csv(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let mk_obs = |now_ms: u64, ct: i64, vbus: i64, soc: i64, temp: i64, ibat: i64| TickObs {
+        now_ms,
+        usb_online: Some(true),
+        adapter_power: if ct == 14 { 100_000 } else { 18_000 },
+        cpa_power: if ct == 14 { 100_000 } else { 18_000 },
+        cvchg_loaded: true,
+        batt: Some(BatteryLog {
+            charge_type: ct,
+            wired_online: 1,
+            wired_vbus_mv: vbus,
+            ui_soc: soc,
+            vbat_mv: 4350,
+            ibat_ma: ibat,
+            batt_temp: temp,
+            ..Default::default()
+        }),
+        ..TickObs::default()
+    };
+
+    // 1. Pure DCP(4) and PD(6) sessions must NEVER emit CSV rows even over 60s and SOC increments.
+    let (mut eng_pure, _) = ControlEngine::new(cfg.clone(), policy.clone(), caps, true);
+    for step in 0..12u64 {
+        let ct = if step < 6 { 4 } else { 6 };
+        let vbus = if ct == 4 { 5000 } else { 9000 };
+        let out = eng_pure.step_tick(&mk_obs(1000 + step * 5000, ct, vbus, 50 + step as i64, 320, 1800));
+        assert!(
+            csv_of(&out.events).is_empty(),
+            "pure proto={} step={} must emit 0 CSV rows",
+            ct,
+            step
+        );
+    }
+
+    // 2. ADSP-SVOOC engages at 86%, drops to 5V -> emits ADSP_RELEASE, then throttled stock_tail to 100%.
+    let (mut eng, _) = ControlEngine::new(cfg.clone(), policy.clone(), caps, true);
+    let out_on = eng.step_tick(&mk_obs(1000, 14, 10_000, 86, 380, 5000));
+    assert!(eng.is_adsp_assist());
+    let rows_on = csv_of(&out_on.events);
+    assert_eq!(rows_on.len(), 1);
+    assert!(rows_on[0].note.starts_with("adsp_assist"));
+
+    // Drops to 5V at t=2000ms -> exactly 1 ADSP_RELEASE row with target_ma=0 (no duplicate stock_tail)
+    let out_rel = eng.step_tick(&mk_obs(2000, 14, 5000, 86, 375, 1400));
+    assert!(!eng.is_adsp_assist());
+    let rows_rel = csv_of(&out_rel.events);
+    assert_eq!(rows_rel.len(), 1, "release tick must emit exactly 1 row: {:?}", rows_rel);
+    assert_eq!(rows_rel[0].note, "ADSP_RELEASE");
+    assert_eq!(rows_rel[0].target_ma, 0);
+
+    // Next 4 ticks (4s..10s, dt=2s..8s < 10s, same SOC=86) -> 0 rows
+    for t in [4000u64, 6000, 8000, 10_000] {
+        let out = eng.step_tick(&mk_obs(t, 14, 5000, 86, 370, 1300));
+        assert!(csv_of(&out.events).is_empty(), "expected throttle at t={}", t);
+    }
+
+    // At t=12_000ms (10s since ADSP_RELEASE) -> 1 `stock_tail` row with target_ma=0
+    let out_10s = eng.step_tick(&mk_obs(12_000, 14, 5000, 86, 365, 1200));
+    let rows_10s = csv_of(&out_10s.events);
+    assert_eq!(rows_10s.len(), 1);
+    assert_eq!(rows_10s[0].note, "stock_tail");
+    assert_eq!(rows_10s[0].target_ma, 0);
+
+    // At t=14_000ms (only 2s later), SOC increments 86 -> 87 -> immediate `stock_tail` row!
+    let out_soc = eng.step_tick(&mk_obs(14_000, 14, 5000, 87, 362, 1150));
+    let rows_soc = csv_of(&out_soc.events);
+    assert_eq!(rows_soc.len(), 1);
+    assert_eq!(rows_soc[0].note, "stock_tail");
+    assert_eq!(rows_soc[0].soc, 87);
+    assert_eq!(rows_soc[0].target_ma, 0);
+
+    // At t=16_000ms (same SOC=87, dt=2s) -> throttled
+    assert!(csv_of(&eng.step_tick(&mk_obs(16_000, 14, 5000, 87, 360, 1100)).events).is_empty());
+
+    // Even if charger switches to DCP(4) 5V during tail, continues to 100%
+    let out_100 = eng.step_tick(&mk_obs(18_000, 4, 5000, 100, 340, 120));
+    let rows_100 = csv_of(&out_100.events);
+    assert_eq!(rows_100.len(), 1);
+    assert_eq!(rows_100[0].note, "stock_tail");
+    assert_eq!(rows_100[0].soc, 100);
+    assert_eq!(rows_100[0].chgtype, 4);
+
+    // Unplug exits cleanly with 0 trailing CSV rows
+    let mut unplug = mk_obs(20_000, 0, 0, 100, 340, 0);
+    unplug.usb_online = Some(false);
+    unplug.batt.as_mut().unwrap().wired_online = 0;
+    let out_unplug = eng.step_tick(&unplug);
+    assert_eq!(out_unplug.exit_code, Some(0));
+    assert!(csv_of(&out_unplug.events).is_empty());
+
+    // 3. ADSP symmetric LowTemp & HighTemp release semantics (single *_RELEASE row, no *_HOLD dup)
+    let (mut eng_t, _) = ControlEngine::new(cfg.clone(), policy.clone(), caps, true);
+    let _ = eng_t.step_tick(&mk_obs(1000, 14, 10_000, 50, 300, 5000));
+    assert!(eng_t.is_adsp_assist());
+    let out_lt = eng_t.step_tick(&mk_obs(2000, 14, 10_000, 50, 145, 3000));
+    let lt_rows = csv_of(&out_lt.events);
+    assert_eq!(lt_rows.len(), 1, "ADSP low-temp release must emit single CSV row: {:?}", lt_rows);
+    assert_eq!(lt_rows[0].note, "LOW_TEMP_RELEASE");
+    assert!(
+        out_lt.events.iter().any(|e| matches!(e, TickEvent::Log(m) if m.contains("LOW_TEMP_RELEASE") && m.contains("adsp_vooc_assist"))),
+        "ADSP low-temp must log adsp_vooc_assist release: {:?}",
+        out_lt.events
+    );
+    assert!(csv_of(&eng_t.step_tick(&mk_obs(7000, 14, 5000, 50, 145, 1000)).events).is_empty());
+    let lt_tail = csv_of(&eng_t.step_tick(&mk_obs(12_000, 14, 5000, 50, 145, 1000)).events);
+    assert_eq!(lt_tail.len(), 1);
+    assert_eq!(lt_tail[0].note, "stock_tail");
+    assert_eq!(lt_tail[0].target_ma, 0);
+
+    // Warm up -> re-enter AdspVoocAssist -> HighTemp release (single HIGH_TEMP_RELEASE, no HIGH_TEMP_HOLD dup)
+    let _ = eng_t.step_tick(&mk_obs(17_000, 14, 10_000, 51, 200, 5000));
+    assert!(eng_t.is_adsp_assist());
+    let out_ht = eng_t.step_tick(&mk_obs(18_000, 14, 10_000, 51, 495, 5000));
+    assert!(out_ht.hw.ht_hold, "HighTemp hold must assert ht_hold marker");
+    let ht_rows = csv_of(&out_ht.events);
+    assert_eq!(ht_rows.len(), 1, "ADSP high-temp release must not emit duplicate HIGH_TEMP_HOLD: {:?}", ht_rows);
+    assert_eq!(ht_rows[0].note, "HIGH_TEMP_RELEASE");
+    let mut ht_hold_obs_5s = mk_obs(23_000, 14, 5000, 51, 496, 800);
+    ht_hold_obs_5s.ht_hold_exists = true;
+    assert!(csv_of(&eng_t.step_tick(&ht_hold_obs_5s).events).is_empty());
+    let mut ht_hold_obs_10s = mk_obs(28_000, 14, 5000, 51, 496, 800);
+    ht_hold_obs_10s.ht_hold_exists = true;
+    let ht_tail = csv_of(&eng_t.step_tick(&ht_hold_obs_10s).events);
+    assert_eq!(ht_tail.len(), 1);
+    assert_eq!(ht_tail[0].note, "stock_tail");
+    assert_eq!(ht_tail[0].target_ma, 0);
+
+    // 4. ADSP direct switch to DCP(4) & KernelSafety hard-stop release both emit ADSP_RELEASE
+    let (mut eng_dcp, _) = ControlEngine::new(cfg.clone(), policy.clone(), caps, true);
+    let _ = eng_dcp.step_tick(&mk_obs(1000, 14, 10_000, 88, 350, 4000));
+    assert!(eng_dcp.is_adsp_assist());
+    let out_dcp_rel = eng_dcp.step_tick(&mk_obs(2000, 4, 5000, 88, 350, 1200));
+    let dcp_rel_rows = csv_of(&out_dcp_rel.events);
+    assert_eq!(dcp_rel_rows.len(), 1);
+    assert_eq!(dcp_rel_rows[0].note, "ADSP_RELEASE");
+    assert_eq!(dcp_rel_rows[0].target_ma, 0);
+
+    let (mut eng_ks, _) = ControlEngine::new(cfg, policy, caps, true);
+    let _ = eng_ks.step_tick(&mk_obs(1000, 14, 10_000, 70, 350, 4000));
+    assert!(eng_ks.is_adsp_assist());
+    let mut ks_obs = mk_obs(2000, 14, 10_000, 70, 350, 0);
+    ks_obs.kernel_safety =
+        parse_kernel_safety_votes("VOOC_CURR: BTB_TEMP_OVER_VOTER:\t\ten=1 v=0\n");
+    let out_ks_rel = eng_ks.step_tick(&ks_obs);
+    let ks_rel_rows = csv_of(&out_ks_rel.events);
+    assert_eq!(ks_rel_rows.len(), 1);
+    assert_eq!(ks_rel_rows[0].note, "ADSP_RELEASE");
+    assert_eq!(ks_rel_rows[0].target_ma, 0);
+
+    // 5. compress_old_csvs() removes empty 2-line pure-DCP CSV and preserves engaged tail CSV
+    let empty_csv = env.log_dir.join("cvchg-run-1700000100.csv");
+    let valid_csv = env.log_dir.join("cvchg-run-1700000200.csv");
+    fs::write(
+        &empty_csv,
+        "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n1700000100.0,init,,,,,,,start series=2S\n",
+    )
+    .unwrap();
+    fs::write(
+        &valid_csv,
+        "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n\
+         1700000200.0,init,,,,,,,start series=2S\n\
+         1700000201.0,86,4400,5000,380,10000,14,9100,adsp_assist ceil=9100\n\
+         1700000202.0,86,4380,1400,375,5000,14,0,ADSP_RELEASE\n\
+         1700000212.0,87,4390,1300,370,5000,4,0,stock_tail\n",
+    )
+    .unwrap();
+    let mut ctl = Controller::new(env.clone());
+    ctl.disarm_cleanup_for_test();
+    ctl.compress_old_csvs();
+    assert!(!empty_csv.exists(), "2-line empty CSV must be removed by compress_old_csvs()");
+    assert!(
+        valid_csv.exists() || env.log_dir.join("cvchg-run-1700000200.csv.gz").exists(),
+        "engaged CSV with stock_tail must be preserved/compressed by compress_old_csvs()"
+    );
+
+    // 6. WebUI cmd_csv_read parses >200-row ADSP + stock_tail CSV cleanly:
+    //    preserves PROTO=14 (not overwritten by trailing 5V VOOC=13 or DCP=4), preserves ADSP_RELEASE
+    //    during 160-point downsampling, handles target_ma=0 without breaking peaks/stats/PROTECT_HITS.
+    let big_name = "cvchg-run-1799999916.csv";
+    let mut big = String::from(
+        "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n1799999916.0,init,,,,,,,start series=2S\n",
+    );
+    for i in 0..150usize {
+        let ceil = 9100 - ((i % 45) as i64) * 100;
+        let soc = 30 + (i * 56 / 150);
+        big.push_str(&format!(
+            "{}.0,{},4350,6000,380,10000,14,{},adsp_assist ceil={}\n",
+            1799999917 + i,
+            soc,
+            ceil,
+            ceil
+        ));
+    }
+    big.push_str("1800000067.0,86,4400,1500,375,5000,14,0,ADSP_RELEASE\n");
+    for j in 0..60usize {
+        let soc = (86 + (j * 14 / 59)).min(100);
+        let ibat = 1400 - (j as i64) * 20;
+        let tail_ct = if j < 30 { 13 } else { 4 };
+        big.push_str(&format!(
+            "{}.0,{},4450,{},360,5000,{},0,stock_tail\n",
+            1800000077 + j * 10,
+            soc,
+            ibat,
+            tail_ct
+        ));
+    }
+    fs::write(env.log_dir.join(big_name), &big).unwrap();
+    let (rc, wout) = dispatch_webui(&env, &["csv_read".into(), big_name.into()]);
+    assert_eq!(rc, 0, "csv_read failed: {}", wout);
+    assert!(wout.contains("RESULT=ok\n"), "{}", wout);
+    assert!(wout.contains("BAD_ROWS=0\n"), "{}", wout);
+    assert!(wout.contains("ROWS=211\n"), "{}", wout);
+    assert!(wout.contains("START_SOC=30\n"), "{}", wout);
+    assert!(wout.contains("END_SOC=100\n"), "{}", wout);
+    assert!(
+        wout.contains("PROTO=14\n"),
+        "trailing VOOC(13)/DCP(4) stock_tail must not overwrite session PROTO=14: {}",
+        wout
+    );
+    assert!(wout.contains("PEAK_MA=6000\n"), "{}", wout);
+    assert!(wout.contains("PROTECT_HITS=0\n"), "{}", wout);
+    assert!(
+        wout.contains(",ADSP_RELEASE\n"),
+        "160-point downsampling must retain ADSP_RELEASE (not crowded out by adsp_assist ceil=*)"
+    );
+    assert!(
+        wout.contains(",100,4450,220,360,5000,4,0,stock_tail\n"),
+        "160-point downsampling must retain final 100% stock_tail row"
+    );
+
+    // Pure unmanaged VOOC(13) CSV without FastProto still reports PROTO=13 cleanly
+    let vooc_only = "cvchg-run-1799999917.csv";
+    fs::write(
+        env.log_dir.join(vooc_only),
+        "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n\
+         1799999917.0,init,,,,,,,start series=2S\n\
+         1799999918.0,50,4100,2000,320,5000,13,0,stock_tail\n",
+    )
+    .unwrap();
+    let (rc_v, wout_v) = dispatch_webui(&env, &["csv_read".into(), vooc_only.into()]);
+    assert_eq!(rc_v, 0, "{}", wout_v);
+    assert!(wout_v.contains("PROTO=13\n"), "{}", wout_v);
+
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn test_issue16_active_protos_terminate_tr_grace_plc_and_no_active_duplication() {
+    use crate::control::{ControlEngine, CsvRowData, TickEvent};
+
+    let policy = test_fixture_policy("PJZ110", "6.6-android15-8-4k").unwrap();
+    let cfg = Config::default_for(&policy);
+    let caps = PlatformCaps {
+        has_ufcs_curr: true,
+        has_pps_curr: true,
+        has_vooc_curr: true,
+        has_ap_voocphy: false,
+        ap_voocphy_known_adsp: true,
+        has_ufcs_pr: false,
+        has_ufcs_disable: true,
+        has_vooc_disable: true,
+        has_pps_disable: true,
+        has_fv_max: true,
+        has_cool_down: true,
+        has_gauge_update: true,
+        has_chg_disable: true,
+        has_plc_force_buck: true,
+        has_shell_back_tz: true,
+    };
+
+    let csv_of = |events: &[TickEvent]| -> Vec<CsvRowData> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                TickEvent::Csv(r) => Some(r.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    let mk_ufcs = |now_ms: u64, vbus: i64, soc: i64, vbat: i64, ibat: i64| TickObs {
+        now_ms,
+        usb_online: Some(true),
+        adapter_power: 100_000,
+        cpa_power: 100_000,
+        cvchg_loaded: true,
+        batt: Some(BatteryLog {
+            charge_type: 15,
+            wired_online: 1,
+            wired_vbus_mv: vbus,
+            ui_soc: soc,
+            vbat_mv: vbat,
+            ibat_ma: ibat,
+            batt_temp: 350,
+            ..Default::default()
+        }),
+        ..TickObs::default()
+    };
+
+    // 1. TERMINATE -> DoneFull (sleep_ms=0 immediate spin must NOT duplicate CSV; +10s writes stock_tail)
+    let (mut eng_term, _) = ControlEngine::new(cfg.clone(), policy.clone(), caps, true);
+    let out1 = eng_term.step_tick(&mk_ufcs(1000, 9100, 100, 4555, 900));
+    assert!(eng_term.is_engaged());
+    assert!(csv_of(&out1.events).iter().all(|r| r.note != "stock_tail"));
+
+    let out2 = eng_term.step_tick(&mk_ufcs(2000, 9100, 100, 4555, 900));
+    assert_eq!(csv_of(&out2.events).len(), 1);
+    assert!(csv_of(&out2.events)[0].note.starts_with("adj="));
+
+    // Tick 3 (term_count=3) triggers TERMINATE -> enters DoneFull with sleep_ms=0 and emits TERMINATE
+    let out3 = eng_term.step_tick(&mk_ufcs(3000, 9100, 100, 4555, 900));
+    assert_eq!(eng_term.phase_name(), "done_full");
+    assert_eq!(out3.sleep_ms, 0);
+    let r3 = csv_of(&out3.events);
+    assert_eq!(r3.len(), 1);
+    assert_eq!(r3[0].note, "TERMINATE");
+    assert_eq!(r3[0].target_ma, 0);
+
+    // Immediate next tick (t=3100ms): same phase "done_full", same SOC -> 0 duplicate rows!
+    let out4 = eng_term.step_tick(&mk_ufcs(3100, 5000, 100, 4520, 100));
+    assert!(csv_of(&out4.events).is_empty(), "immediate DoneFull tick must not duplicate CSV");
+    // +5s (t=8000ms): still throttled
+    assert!(csv_of(&eng_term.step_tick(&mk_ufcs(8000, 5000, 100, 4520, 80)).events).is_empty());
+    // +10s (t=13_000ms): emits stock_tail!
+    let r5 = csv_of(&eng_term.step_tick(&mk_ufcs(13_000, 5000, 100, 4520, 50)).events);
+    assert_eq!(r5.len(), 1);
+    assert_eq!(r5[0].note, "stock_tail");
+    assert_eq!(r5[0].target_ma, 0);
+
+    // 1b. TERMINATE_TAIL fallback (SOC=99, ibat<=350mA for 30s) -> TERMINATE_TAIL then throttled stock_tail
+    let (mut eng_tail, _) = ControlEngine::new(cfg.clone(), policy.clone(), caps, true);
+    let _ = eng_tail.step_tick(&mk_ufcs(1000, 9100, 99, 4555, 300));
+    let out_tt = eng_tail.step_tick(&mk_ufcs(32_000, 9100, 99, 4555, 300));
+    assert_eq!(eng_tail.phase_name(), "done_full");
+    let r_tt = csv_of(&out_tt.events);
+    assert_eq!(r_tt.len(), 1);
+    assert_eq!(r_tt[0].note, "TERMINATE_TAIL");
+    assert_eq!(r_tt[0].target_ma, 0);
+    assert!(csv_of(&eng_tail.step_tick(&mk_ufcs(32_100, 5000, 99, 4530, 150)).events).is_empty());
+    let r_tt_soc = csv_of(&eng_tail.step_tick(&mk_ufcs(35_000, 5000, 100, 4530, 100)).events);
+    assert_eq!(r_tt_soc.len(), 1);
+    assert_eq!(r_tt_soc[0].note, "stock_tail");
+    assert_eq!(r_tt_soc[0].soc, 100);
+
+    // 2. TR_GRACE_EXIT -> Idle -> low-freq stock_tail
+    let (mut eng_tr, _) = ControlEngine::new(cfg.clone(), policy.clone(), caps, true);
+    let _ = eng_tr.step_tick(&mk_ufcs(1000, 9000, 40, 4100, 4000));
+    assert!(eng_tr.is_engaged());
+    let _ = eng_tr.finish_timer_reset(
+        Some(BatteryLog {
+            charge_type: 4,
+            wired_online: 1,
+            wired_vbus_mv: 5000,
+            ui_soc: 40,
+            vbat_mv: 4050,
+            ibat_ma: 1000,
+            batt_temp: 350,
+            ..Default::default()
+        }),
+        6000,
+        false,
+        2000,
+        12,
+        true,
+    );
+    let out_grace = eng_tr.step_tick(&mk_ufcs(14_500, 5000, 40, 4050, 1000));
+    let rg = csv_of(&out_grace.events);
+    assert_eq!(rg.len(), 1);
+    assert_eq!(rg[0].note, "TR_GRACE_EXIT");
+    assert_eq!(eng_tr.phase_name(), "idle");
+    assert!(csv_of(&eng_tr.step_tick(&mk_ufcs(18_500, 5000, 40, 4050, 1000)).events).is_empty());
+    let rg_tail = csv_of(&eng_tr.step_tick(&mk_ufcs(24_500, 5000, 40, 4060, 1000)).events);
+    assert_eq!(rg_tail.len(), 1);
+    assert_eq!(rg_tail[0].note, "stock_tail");
+    assert_eq!(rg_tail[0].target_ma, 0);
+
+    // 3. PlcBypass after engage (with wired_online=0, usb_online=Some(true)) -> PLC_BYPASS then stock_tail
+    let (mut eng_plc, _) = ControlEngine::new(cfg, policy, caps, true);
+    let _ = eng_plc.step_tick(&mk_ufcs(1000, 9000, 60, 4200, 4000));
+    assert!(eng_plc.is_engaged());
+    let mk_plc = |now_ms: u64| {
+        let mut o = mk_ufcs(now_ms, 5000, 60, 4150, 0);
+        o.batt.as_mut().unwrap().wired_online = 0;
+        o.plc_on = true;
+        o.plc_status = "2".to_string();
+        o
+    };
+    let out_plc = eng_plc.step_tick(&mk_plc(2000));
+    let rp = csv_of(&out_plc.events);
+    assert_eq!(rp.len(), 1);
+    assert_eq!(rp[0].note, "PLC_BYPASS");
+    assert!(csv_of(&eng_plc.step_tick(&mk_plc(6000)).events).is_empty());
+    let rp_tail = csv_of(&eng_plc.step_tick(&mk_plc(12_000)).events);
+    assert_eq!(rp_tail.len(), 1);
+    assert_eq!(rp_tail[0].note, "stock_tail");
+    assert_eq!(rp_tail[0].target_ma, 0);
+}
+
+// ============================================================================
+// Mode A1 Shutdown-Voltage Unlock (`uv_unlock`) Test Suite
+// ============================================================================
+
+fn uv_be_u32s(vals: &[u32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(vals.len() * 4);
+    for &v in vals {
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+    out
+}
+
+fn uv_be_i32s(vals: &[i32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(vals.len() * 4);
+    for &v in vals {
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+    out
+}
+
+fn uv_be_rows(rows: &[(u32, u32, u32, u32)]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(rows.len() * 16);
+    for &(a, b, c, d) in rows {
+        out.extend_from_slice(&a.to_be_bytes());
+        out.extend_from_slice(&b.to_be_bytes());
+        out.extend_from_slice(&c.to_be_bytes());
+        out.extend_from_slice(&d.to_be_bytes());
+    }
+    out
+}
+
+fn install_op13_ddrc_fixture(env: &SysEnv) {
+    let gauge = env.dt_root.join("soc/oplus,mms_gauge");
+    let sil = gauge.join("silicon_p_770");
+    let ddrc = sil.join("ddrc_strategy");
+    fs::create_dir_all(ddrc.join("strategy_ratio_range_min")).unwrap();
+    fs::create_dir_all(ddrc.join("strategy_ratio_range_mid_low")).unwrap();
+    fs::create_dir_all(ddrc.join("strategy_ratio_range_mid")).unwrap();
+    fs::write(sil.join("deep_spec,uv_thr"), uv_be_u32s(&[2800])).unwrap();
+    fs::write(ddrc.join("oplus,ratio_range"), uv_be_u32s(&[20, 30, 50, 70, 90])).unwrap();
+    fs::write(ddrc.join("oplus,temp_range"), uv_be_i32s(&[-50, 100, 350])).unwrap();
+    fs::write(
+        ddrc.join("strategy_ratio_range_min/strategy_temp_normal"),
+        uv_be_rows(&[(0, 3100, 3100, 0), (15, 3000, 3060, 1), (500, 3100, 3100, 2)]),
+    )
+    .unwrap();
+    fs::write(
+        ddrc.join("strategy_ratio_range_mid_low/strategy_temp_normal"),
+        uv_be_rows(&[(0, 3000, 3060, 0), (15, 3000, 3060, 1), (300, 3050, 3100, 2)]),
+    )
+    .unwrap();
+    fs::write(
+        ddrc.join("strategy_ratio_range_mid/strategy_temp_normal"),
+        uv_be_rows(&[(0, 3000, 3060, 0), (100, 3100, 3150, 1), (300, 3200, 3250, 2)]),
+    )
+    .unwrap();
+    fs::write(
+        ddrc.join("strategy_ratio_range_mid/strategy_temp_warm"),
+        uv_be_rows(&[(0, 3000, 3060, 0), (100, 3100, 3150, 1), (300, 3200, 3250, 2)]),
+    )
+    .unwrap();
+    fs::write(
+        ddrc.join("strategy_ratio_range_mid/strategy_temp_cold"),
+        uv_be_rows(&[(0, 2800, 3000, 0), (300, 2950, 3050, 1)]),
+    )
+    .unwrap();
+
+    // Top-level decoy table that MUST be ignored when battery_type="silicon_p_770" matches.
+    let decoy = gauge.join("ddrc_strategy");
+    fs::create_dir_all(decoy.join("strategy_ratio_range_min")).unwrap();
+    fs::write(decoy.join("oplus,ratio_range"), uv_be_u32s(&[20, 30, 50, 70, 90])).unwrap();
+    fs::write(decoy.join("oplus,temp_range"), uv_be_i32s(&[-50, 100, 350])).unwrap();
+    fs::write(
+        decoy.join("strategy_ratio_range_min/strategy_temp_normal"),
+        uv_be_rows(&[(0, 3300, 3350, 0)]),
+    )
+    .unwrap();
+
+    fs::write(env.batt_dir.join("battery_type"), "silicon_p_770\n").unwrap();
+    fs::write(env.batt_dir.join("vbat_uv"), "3200\n").unwrap();
+    fs::write(env.batt_dir.join("battery_cc"), "344\n").unwrap();
+    let common = env.common_dir();
+    fs::write(common.join("deep_dischg_counts"), "1758\n").unwrap();
+    fs::write(common.join("deep_dischg_count_cali"), "0\n").unwrap();
+    fs::write(env.ps_batt_dir.join("temp"), "280\n").unwrap();
+    fs::write(env.ps_batt_dir.join("voltage_now"), "3850000\n").unwrap();
+
+    for name in [
+        crate::uv_unlock::VOT_GAUGE_SHUTDOWN,
+        crate::uv_unlock::VOT_TARGET_SHUTDOWN,
+        "GAUGE_TERM_VOLTAGE",
+    ] {
+        let dir = env.vot_dir.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("force_active"), "0\n").unwrap();
+        fs::write(dir.join("force_val"), "0\n").unwrap();
+        fs::write(
+            dir.join("status"),
+            format!(
+                "{n}: SPEC_VOTER:\t\ten=1 v=2800\n\
+                 {n}: DEEP_COUNT_VOTER:\ten=1 v=3200\n\
+                 {n}: effective=DEEP_COUNT_VOTER type=Max v=3200\n",
+                n = name
+            ),
+        )
+        .unwrap();
+    }
+    let _ = fs::remove_file(env.dt_ddrc_cache_file());
+}
+
+#[test]
+fn test_uv_dt_ddrc_4band_decoy_6band_mtk_and_poison_guards() {
+    use crate::uv_unlock::dt::{
+        eval_ddrc_with_spec, parse_ddrc_table, probe_dt_spec, DdrcEvalInput,
+    };
+
+    let (base, env) = make_temp_env("uv_dt_4band");
+    install_op13_ddrc_fixture(&env);
+
+    let spec = probe_dt_spec(&env.dt_root, Some("silicon_p_770")).unwrap();
+    assert_eq!(spec.uv_thr_mv, Some(CellMv(2800)));
+    assert_eq!(spec.fresh_vbat0_mv, CellMv(3000));
+    assert_eq!(spec.fresh_vbat1_mv, CellMv(3060));
+    assert!(!spec.is_top_level);
+
+    // cc=344, counts=1758 -> ratio=51 (mid) -> 3200 / 3250
+    let ev1 = eval_ddrc_with_spec(
+        &spec,
+        DdrcEvalInput {
+            counts: 1758,
+            cc: 344,
+            cali: 0,
+            temp_01c: Some(280),
+        },
+    )
+    .unwrap();
+    assert_eq!(ev1.region, 3);
+    assert_eq!((ev1.vbat0_mv, ev1.vbat1_mv), (CellMv(3200), CellMv(3250)));
+
+    // cc=395, counts=1964 -> ratio=49 (mid_low) -> 3050 / 3100
+    let ev2 = eval_ddrc_with_spec(
+        &spec,
+        DdrcEvalInput {
+            counts: 1964,
+            cc: 395,
+            cali: 0,
+            temp_01c: Some(331),
+        },
+    )
+    .unwrap();
+    assert_eq!(ev2.region, 2);
+    assert_eq!((ev2.vbat0_mv, ev2.vbat1_mv), (CellMv(3050), CellMv(3100)));
+
+    // Negative cold temperature -6.0°C (-60 <= -50 -> cold)
+    let ev3 = eval_ddrc_with_spec(
+        &spec,
+        DdrcEvalInput {
+            counts: 1758,
+            cc: 344,
+            cali: 0,
+            temp_01c: Some(-60),
+        },
+    )
+    .unwrap();
+    assert_eq!(ev3.temp_idx, 0);
+    assert_eq!(ev3.vbat0_mv, CellMv(2950));
+
+    // Mismatched battery_type fails closed
+    assert!(probe_dt_spec(&env.dt_root, Some("wrong_batt")).is_err());
+
+    // Poison guards
+    assert!(parse_ddrc_table(&[]).is_err());
+    assert!(parse_ddrc_table(&[0u8; 12]).is_err());
+    assert!(parse_ddrc_table(&uv_be_rows(&[(10, 3000, 3060, 0)])).is_err());
+    assert!(
+        parse_ddrc_table(&uv_be_rows(&[(0, 3000, 3060, 0), (100, 3100, 3150, 1), (50, 3200, 3250, 2)]))
+            .is_err()
+    );
+    assert!(parse_ddrc_table(&uv_be_rows(&[(0, 1500, 3060, 0)])).is_err());
+    assert!(
+        eval_ddrc_with_spec(
+            &spec,
+            DdrcEvalInput {
+                counts: 1_000_001,
+                cc: 10,
+                cali: 0,
+                temp_01c: Some(250),
+            }
+        )
+        .is_err()
+    );
+
+    // MediaTek layout: top-level `dt_root/oplus,mms_gauge` (not under `soc/`), 6-band, 1x scale,
+    // and disabled `soc/oplus,mms_gauge` overlay properly skipped.
+    let (base2, env2) = make_temp_env("uv_dt_mtk_6band");
+    let dis_soc = env2.dt_root.join("soc/oplus,mms_gauge");
+    fs::create_dir_all(dis_soc.join("ddrc_strategy")).unwrap();
+    fs::write(dis_soc.join("status"), b"disabled\0").unwrap();
+
+    let mtk_gauge = env2.dt_root.join("oplus,mms_gauge");
+    let ddrc6 = mtk_gauge.join("ddrc_strategy");
+    fs::create_dir_all(ddrc6.join("strategy_ratio_range_min")).unwrap();
+    fs::create_dir_all(ddrc6.join("strategy_ratio_range_high")).unwrap();
+    fs::write(mtk_gauge.join("deep_spec,uv_thr"), uv_be_u32s(&[2500])).unwrap();
+    fs::write(ddrc6.join("oplus,ratio_range"), uv_be_u32s(&[2, 3, 5, 7, 9])).unwrap();
+    fs::write(
+        ddrc6.join("oplus,temp_range"),
+        uv_be_i32s(&[-100, 0, 100, 200, 350]),
+    )
+    .unwrap();
+    fs::write(
+        ddrc6.join("strategy_ratio_range_min/strategy_temp_4"),
+        uv_be_rows(&[(0, 2500, 2700, 0), (500, 2700, 2700, 1)]),
+    )
+    .unwrap();
+    fs::write(
+        ddrc6.join("strategy_ratio_range_high/strategy_temp_4"),
+        uv_be_rows(&[(0, 2700, 2850, 0), (300, 3100, 3100, 1)]),
+    )
+    .unwrap();
+
+    let spec6 = probe_dt_spec(&env2.dt_root, Some("silicon_9000")).unwrap();
+    assert!(spec6.is_top_level);
+    assert_eq!(spec6.uv_thr_mv, Some(CellMv(2500)));
+    assert_eq!(
+        (spec6.fresh_vbat0_mv, spec6.fresh_vbat1_mv),
+        (CellMv(2500), CellMv(2700))
+    );
+    // 1x scale: counts=100, cc=10 -> ratio=10 >= 9 -> region=5 (high)
+    let ev6 = eval_ddrc_with_spec(
+        &spec6,
+        DdrcEvalInput {
+            counts: 100,
+            cc: 10,
+            cali: 0,
+            temp_01c: Some(250),
+        },
+    )
+    .unwrap();
+    assert_eq!(ev6.region, 5);
+    assert_eq!(ev6.temp_name, "strategy_temp_4");
+    assert_eq!((ev6.vbat0_mv, ev6.vbat1_mv), (CellMv(2700), CellMv(2850)));
+
+    let _ = fs::remove_dir_all(&base);
+    let _ = fs::remove_dir_all(&base2);
+}
+
+#[test]
+fn test_uv_policy_derivation_all_silicon_tiers_and_cache_roundtrip() {
+    use crate::uv_unlock::policy::{derive_uv_policy, DtDdrcSummary};
+
+    // Non-DDRC (graphite / tablet) fails closed
+    assert_eq!(derive_uv_policy(&DtDdrcSummary::default()), None);
+
+    // All 5 audited OPlus silicon-carbon uv_thr tiers -> exact min_mv + conservative default_target
+    let cases = [
+        (2450, 2750, 2750, 2450, 2750, 2450), // K15 Pro+ / Find X10 E
+        (2500, 2500, 2700, 2500, 2700, 2500), // Find X9 / X10 / Canoe
+        (2750, 2750, 2900, 2750, 2900, 2750), // OP15 / Ace 6 / 15T
+        (2800, 3000, 3060, 2800, 3060, 2800), // OP13
+        (3000, 3000, 3060, 2800, 3060, 3000), // Early Si-C (GT7 Pro / Ace 5 Pro / Find X8)
+        (3100, 3100, 3200, 3100, 3200, 3100), // P3-2: uv_thr > 3000 stays anchored to uv_thr
+    ];
+    for (uv, f0, f1, exp_min, exp_max, exp_def) in cases {
+        let sum = DtDdrcSummary {
+            has_ddrc: true,
+            uv_thr_mv: Some(CellMv(uv)),
+            fresh_vbat0_mv: Some(CellMv(f0)),
+            fresh_vbat1_mv: Some(CellMv(f1)),
+            ddrc_rel: "soc/oplus,mms_gauge/ddrc_strategy".to_string(),
+        };
+        let line = sum.to_cache_line();
+        assert_eq!(DtDdrcSummary::from_cache_line(&line), Some(sum.clone()));
+        let pol = derive_uv_policy(&sum).expect("valid silicon-carbon tier");
+        assert_eq!(pol.min_mv, CellMv(exp_min), "uv={}", uv);
+        assert_eq!(pol.max_mv, CellMv(exp_max), "uv={}", uv);
+        assert_eq!(pol.default_target, CellMv(exp_def), "uv={}", uv);
+    }
+
+    let neg = DtDdrcSummary::default();
+    assert_eq!(
+        DtDdrcSummary::from_cache_line(&neg.to_cache_line()),
+        Some(neg)
+    );
+}
+
+#[test]
+fn test_uv_pure_decision_guards_low_voltage_conflict_and_raising_threshold() {
+    use crate::uv_unlock::policy::{
+        decide_uv_hw, parse_shutdown_status, DesiredUvHw, UvCapState, UvConfig, UvConflict,
+        UvDecisionError, UvObs, UvPolicy, UvUnsupportedReason, UvVotableSnap,
+    };
+
+    let pol = UvPolicy {
+        uv_thr: CellMv(2800),
+        fresh_vbat0: CellMv(3000),
+        fresh_vbat1: CellMv(3060),
+        min_mv: CellMv(2800),
+        max_mv: CellMv(3060),
+        default_target: CellMv(2800),
+    };
+    let status = parse_shutdown_status(
+        "GAUGE_SHUTDOWN_VOLTAGE: SPEC_VOTER:\t\ten=1 v=2800\n\
+         GAUGE_SHUTDOWN_VOLTAGE: DEEP_COUNT_VOTER:\ten=1 v=3200\n\
+         GAUGE_SHUTDOWN_VOLTAGE: DISABLED_VOTER:\ten=0 v=3500\n\
+         GAUGE_SHUTDOWN_VOLTAGE: effective=DEBUG_FORCE_CLIENT type=Max v=2800\n",
+    );
+    assert_eq!(status.spec_val, Some(2800));
+    assert_eq!(status.deep_count_val, Some(3200));
+    assert_eq!(status.effective_val, Some(2800));
+
+    let obs_active_lowv = UvObs {
+        gauge_shutdown: UvVotableSnap {
+            exists: true,
+            force_active: true,
+            force_val: 2800,
+            status,
+        },
+        target_shutdown_exists: true,
+        target_shutdown_forced: true,
+        vbat_now: Some(CellMv(2950)),
+        vbat_uv: Some(CellMv(2800)),
+        orig_vbat0_dt: None,
+        policy_applied: false,
+    };
+
+    // 1. Conflict blocks enable AND returns NoOp on disable (never clears uvctl's votables!)
+    assert_eq!(
+        decide_uv_hw(
+            UvCapState::Conflict(UvConflict::Uvctl),
+            UvConfig {
+                enable: true,
+                target_mv: 2800,
+                no_super_ps: true,
+            },
+            &obs_active_lowv,
+            false,
+        ),
+        Err(UvDecisionError::ConflictModule(UvConflict::Uvctl))
+    );
+    assert_eq!(
+        decide_uv_hw(
+            UvCapState::Conflict(UvConflict::Uvctl),
+            UvConfig {
+                enable: false,
+                target_mv: 0,
+                no_super_ps: true,
+            },
+            &obs_active_lowv,
+            false,
+        ),
+        Ok(DesiredUvHw::NoOp)
+    );
+
+    // 2. Unsupported fails closed on enable, NoOp on disable
+    assert_eq!(
+        decide_uv_hw(
+            UvCapState::Unsupported(UvUnsupportedReason::NoDdrcTable),
+            UvConfig {
+                enable: true,
+                target_mv: 0,
+                no_super_ps: false,
+            },
+            &obs_active_lowv,
+            false,
+        ),
+        Err(UvDecisionError::Unsupported(
+            UvUnsupportedReason::NoDdrcTable
+        ))
+    );
+
+    // 3. Disabling at 2950 mV when vendor threshold is 3200 mV (need >= 3250) -> blocked!
+    let err_dis = decide_uv_hw(
+        UvCapState::Ready(pol),
+        UvConfig {
+            enable: false,
+            target_mv: 0,
+            no_super_ps: true,
+        },
+        &obs_active_lowv,
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(err_dis.code(), "uv_low_voltage");
+
+    // 4. Raising target from 2800 -> 3000 at 2950 mV (need >= 3050) -> blocked!
+    let err_raise = decide_uv_hw(
+        UvCapState::Ready(pol),
+        UvConfig {
+            enable: true,
+            target_mv: 3000,
+            no_super_ps: false,
+        },
+        &obs_active_lowv,
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(err_raise.code(), "uv_low_voltage");
+
+    // 5. Explicit allow_low_volt=true allows disabling
+    assert_eq!(
+        decide_uv_hw(
+            UvCapState::Ready(pol),
+            UvConfig {
+                enable: false,
+                target_mv: 0,
+                no_super_ps: true,
+            },
+            &obs_active_lowv,
+            true,
+        ),
+        Ok(DesiredUvHw::Disabled {
+            clear_shutdown_votables: true,
+            restore_super_ps: false,
+        })
+    );
+}
+
+#[test]
+fn test_uv_webui_set_conf_low_volt_guard_reset_and_charging_isolation() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (base, env) = make_temp_env("uv_e2e_a1");
+    install_op13_ddrc_fixture(&env);
+
+    // 1. Initial status: supported=1, active=0, stock orig=3200
+    let (rc, st) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc, 0);
+    assert!(st.contains("UV_SUPPORTED=1\n"), "got: {}", st);
+    assert!(st.contains("UV_MIN_MV=2800\n"));
+    assert!(st.contains("UV_MAX_MV=3060\n"));
+    assert!(st.contains("UV_ACTIVE=0\n"));
+    assert!(st.contains("UV_ORIG_VBAT0_MV=3200\n"));
+
+    // 2. Out-of-range target rejected before writing cvchg.conf
+    let (rc_bad, out_bad) = dispatch_webui(
+        &env,
+        &[
+            "set_conf".into(),
+            "UV_UNLOCK_ENABLE=1".into(),
+            "UV_TARGET_MV=2500".into(),
+        ],
+    );
+    assert_eq!(rc_bad, 1);
+    assert!(out_bad.contains("CODE=uv_target_out_of_range"));
+    assert_eq!(load_config_and_policy(&env).0.uv_unlock_enable, 0);
+
+    // 3. Valid Mode A1 activation (UV_NO_SUPER_PS=0 to avoid invoking host `su` in unit tests)
+    let (rc_on, out_on) = dispatch_webui(
+        &env,
+        &[
+            "set_conf".into(),
+            "UV_UNLOCK_ENABLE=1".into(),
+            "UV_TARGET_MV=2800".into(),
+            "UV_NO_SUPER_PS=0".into(),
+        ],
+    );
+    assert_eq!(rc_on, 0, "enable failed: {}", out_on);
+    let gsd = env.vot_dir.join(crate::uv_unlock::VOT_GAUGE_SHUTDOWN);
+    let tsd = env.vot_dir.join(crate::uv_unlock::VOT_TARGET_SHUTDOWN);
+    let gtm = env.vot_dir.join("GAUGE_TERM_VOLTAGE");
+    assert_eq!(
+        fs::read_to_string(gsd.join("force_active")).unwrap().trim(),
+        "1"
+    );
+    assert_eq!(
+        fs::read_to_string(gsd.join("force_val")).unwrap().trim(),
+        "2800"
+    );
+    assert_eq!(
+        fs::read_to_string(tsd.join("force_active")).unwrap().trim(),
+        "1"
+    );
+    assert_eq!(
+        fs::read_to_string(tsd.join("force_val")).unwrap().trim(),
+        "2800"
+    );
+    // Mode A1 MUST NEVER touch GAUGE_TERM_VOLTAGE (strictly zero gauge chip writes)
+    assert_eq!(
+        fs::read_to_string(gtm.join("force_active")).unwrap().trim(),
+        "0"
+    );
+    // force_active permission restored to 0444
+    let mode = fs::metadata(gsd.join("force_active"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o444);
+
+    // 4. Charging lifecycle operations MUST NEVER disturb Mode A1 shutdown votables
+    clear_control_forces(&env, false);
+    clear_all_forces(&env, false);
+    let (rc_sc, _) = dispatch_webui(&env, &["stop_and_clear".into()]);
+    assert_eq!(rc_sc, 0);
+    assert_eq!(
+        fs::read_to_string(gsd.join("force_active")).unwrap().trim(),
+        "1"
+    );
+    assert_eq!(
+        fs::read_to_string(gsd.join("force_val")).unwrap().trim(),
+        "2800"
+    );
+    assert_eq!(
+        fs::read_to_string(tsd.join("force_active")).unwrap().trim(),
+        "1"
+    );
+
+    // 5. `webui nodes` & `recon` include shutdown votable & [UV_SHUTDOWN]
+    let (rc_n, nodes_out) = dispatch_webui(&env, &["nodes".into()]);
+    assert_eq!(rc_n, 0);
+    assert!(nodes_out.contains("FAV=GAUGE_SHUTDOWN_VOLTAGE|1|2800\n"));
+    let recon = run_recon(&env);
+    assert!(recon.contains("[UV_SHUTDOWN]\n"));
+    assert!(recon.contains("uv_supported=1 reason=none conflict=none\n"));
+    assert!(recon.contains("ddrc_eval: node=silicon_p_770 ratio=51"));
+
+    // 6. Low battery voltage (2950mV < 3200+50) blocks BOTH disabling & reset_conf, preserving cvchg.conf
+    fs::write(env.ps_batt_dir.join("voltage_now"), "2950000\n").unwrap();
+    let (rc_low, out_low) = dispatch_webui(
+        &env,
+        &["set_conf".into(), "UV_UNLOCK_ENABLE=0".into()],
+    );
+    assert_eq!(rc_low, 1);
+    assert!(out_low.contains("CODE=uv_low_voltage"));
+    assert_eq!(load_config_and_policy(&env).0.uv_unlock_enable, 1);
+    assert_eq!(
+        fs::read_to_string(gsd.join("force_active")).unwrap().trim(),
+        "1"
+    );
+
+    let (rc_rst_low, out_rst_low) = dispatch_webui(&env, &["reset_conf".into()]);
+    assert_eq!(rc_rst_low, 1);
+    assert!(out_rst_low.contains("CODE=uv_low_voltage"));
+    assert_eq!(load_config_and_policy(&env).0.uv_unlock_enable, 1);
+
+    // 7. Explicit UV_FORCE=1 overrides low-voltage guard and does NOT persist UV_FORCE in cvchg.conf
+    let (rc_off, out_off) = dispatch_webui(
+        &env,
+        &[
+            "set_conf".into(),
+            "UV_UNLOCK_ENABLE=0".into(),
+            "UV_FORCE=1".into(),
+        ],
+    );
+    assert_eq!(rc_off, 0, "forced disable failed: {}", out_off);
+    assert_eq!(
+        fs::read_to_string(gsd.join("force_active")).unwrap().trim(),
+        "0"
+    );
+    assert_eq!(
+        fs::read_to_string(tsd.join("force_active")).unwrap().trim(),
+        "0"
+    );
+    let raw_conf = fs::read_to_string(&env.conf_path).unwrap();
+    assert!(!raw_conf.contains("UV_FORCE"));
+
+    // 8. Re-enable at safe voltage then verify uninstall releases shutdown votables with 0 residue
+    fs::write(env.ps_batt_dir.join("voltage_now"), "3850000\n").unwrap();
+    let (rc_on2, _) = dispatch_webui(
+        &env,
+        &[
+            "set_conf".into(),
+            "UV_UNLOCK_ENABLE=1".into(),
+            "UV_NO_SUPER_PS=0".into(),
+        ],
+    );
+    assert_eq!(rc_on2, 0);
+    assert_eq!(
+        fs::read_to_string(gsd.join("force_active")).unwrap().trim(),
+        "1"
+    );
+    let uninst = crate::uv_unlock::cleanup_on_uninstall(&env);
+    assert!(uninst.contains("conflict=none vot_cleared=1"));
+    assert_eq!(
+        fs::read_to_string(gsd.join("force_active")).unwrap().trim(),
+        "0"
+    );
+    assert_eq!(
+        fs::read_to_string(tsd.join("force_active")).unwrap().trim(),
+        "0"
+    );
+    assert!(!env.dt_ddrc_cache_file().exists());
+    assert!(!env.uv_policy_state_file().exists());
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_uv_conflict_with_uvctl_blocks_writes_and_protects_uninstall() {
+    use std::sync::atomic::AtomicBool;
+
+    let (base, env) = make_temp_env("uv_conflict");
+    install_op13_ddrc_fixture(&env);
+
+    // Simulate active standalone `uvctl` module holding GAUGE_SHUTDOWN_VOLTAGE=2800
+    let uvctl_dir = env.modules_root.join("uvctl");
+    fs::create_dir_all(&uvctl_dir).unwrap();
+    let gsd = env.vot_dir.join(crate::uv_unlock::VOT_GAUGE_SHUTDOWN);
+    fs::write(gsd.join("force_val"), "2800\n").unwrap();
+    fs::write(gsd.join("force_active"), "1\n").unwrap();
+
+    let (rc, st) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc, 0);
+    assert!(st.contains("UV_SUPPORTED=0\n"));
+    assert!(st.contains("UV_CONFLICT=uvctl\n"));
+    assert!(st.contains("UV_ACTIVE=0\n"));
+
+    // Enabling in cvchg fails closed and does NOT touch cvchg.conf
+    let (rc_en, out_en) = dispatch_webui(
+        &env,
+        &["set_conf".into(), "UV_UNLOCK_ENABLE=1".into()],
+    );
+    assert_eq!(rc_en, 1);
+    assert!(out_en.contains("CODE=uv_conflict_module"));
+    assert_eq!(load_config_and_policy(&env).0.uv_unlock_enable, 0);
+
+    // Both boot sync and uninstall MUST leave uvctl's GAUGE_SHUTDOWN_VOLTAGE completely intact!
+    let stop = AtomicBool::new(false);
+    let _ = crate::uv_unlock::sync_on_boot(
+        &env,
+        crate::uv_unlock::UvConfig {
+            enable: false,
+            target_mv: 0,
+            no_super_ps: true,
+        },
+        CellSeries::S2,
+        &stop,
+    );
+    let uninst = crate::uv_unlock::cleanup_on_uninstall(&env);
+    assert!(uninst.contains("conflict=uvctl vot_cleared=0"));
+    assert_eq!(
+        fs::read_to_string(gsd.join("force_active")).unwrap().trim(),
+        "1"
+    );
+    assert_eq!(
+        fs::read_to_string(gsd.join("force_val")).unwrap().trim(),
+        "2800"
+    );
+
+    // Disabling standalone `uvctl` clears conflict cleanly
+    fs::write(uvctl_dir.join("disable"), "").unwrap();
+    let (rc2, st2) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc2, 0);
+    assert!(st2.contains("UV_SUPPORTED=1\n"));
+    assert!(st2.contains("UV_CONFLICT=none\n"));
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_uv_low_vbat_plug_in_and_non_ddrc_fail_closed() {
+    use crate::device::normalize_mv;
+    use crate::uv_unlock::policy::{PolicyOrigState, UvPolicyState};
+
+    // Deep-discharged 2450mV silicon-carbon first-tick plug-in accepted
+    assert!(is_valid_cell_vbat_mv(2450));
+    assert!(is_valid_cell_vbat_mv(2350));
+    assert!(!is_valid_cell_vbat_mv(2349));
+    assert_eq!(normalize_mv(2_450_000), Some(2450));
+    assert_eq!(normalize_mv(2_000_000), None);
+
+    // Policy state round-trip
+    let pst = UvPolicyState {
+        orig: PolicyOrigState::Existed,
+        applied: true,
+        last_warn: "warn_1".to_string(),
+    };
+    assert!(!pst.is_clean());
+    assert_eq!(UvPolicyState::parse_str(&pst.serialize()), pst);
+
+    // Non-DDRC phone (graphite battery without ddrc_strategy) rejects Mode A1 fail-closed
+    let (base, env) = make_temp_env("uv_noddr");
+    let gsd = env.vot_dir.join(crate::uv_unlock::VOT_GAUGE_SHUTDOWN);
+    fs::create_dir_all(&gsd).unwrap();
+    fs::write(gsd.join("force_active"), "0\n").unwrap();
+    fs::write(gsd.join("force_val"), "0\n").unwrap();
+    let _ = fs::remove_file(env.dt_ddrc_cache_file());
+
+    let (rc, st) = dispatch_webui(&env, &["status".into()]);
+    assert_eq!(rc, 0);
+    assert!(st.contains("UV_SUPPORTED=0\n"));
+    assert!(st.contains("UV_UNSUPPORTED_REASON=no_ddrc_table\n"));
+
+    let (rc_en, out_en) = dispatch_webui(
+        &env,
+        &["set_conf".into(), "UV_UNLOCK_ENABLE=1".into()],
+    );
+    assert_eq!(rc_en, 1);
+    assert!(out_en.contains("CODE=uv_unsupported_device"));
+    assert_eq!(
+        fs::read_to_string(gsd.join("force_active")).unwrap().trim(),
+        "0"
+    );
+
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_uv_audit_p1_p2_p3_fixes_complete_regression() {
+    use crate::uv_unlock::dt::probe_dt_spec;
+    use crate::uv_unlock::policy::{
+        decide_uv_hw, is_binder_parcel_ok, parse_shutdown_status, UvCapState, UvConfig,
+        UvDecisionError, UvObs, UvPolicy, UvVotableSnap,
+    };
+    use crate::uv_unlock::{
+        cleanup_on_uninstall, probe_ddrc_summary, read_live_vbat_mv, VOT_GAUGE_SHUTDOWN,
+    };
+
+    // ---- P1-1: Strict Android `service call` Parcel EX_NONE (00000000) parser ----
+    assert!(is_binder_parcel_ok(
+        "Result: Parcel(\t 0x00000000: 00000000 00000004 00720074 00650075 '........t.r.u.e.' 0x00000010: 00000000 )"
+    ));
+    assert!(is_binder_parcel_ok("Result: Parcel(00000000    '....')"));
+    // UTF-16LE SecurityException MUST be rejected (EX_SECURITY = ffffffff, ASCII preview has dots)
+    assert!(!is_binder_parcel_ok(
+        "Result: Parcel(\n  0x00000000: ffffffff 00000011 00650053 00750063 '....S.e.c.u.r.i.t.y.E.x.c.e.p.t.i.o.n.'\n)"
+    ));
+    assert!(!is_binder_parcel_ok(
+        "Result: Parcel(  0x00000000: fffffffd 00000000 '........')"
+    ));
+    assert!(!is_binder_parcel_ok("Result: Parcel()"));
+    assert!(!is_binder_parcel_ok("Result: Parcel(NULL)"));
+    assert!(!is_binder_parcel_ok("Result: Parcel(Error: -1)"));
+    assert!(!is_binder_parcel_ok(
+        "Transaction too large\nResult: Parcel(00000000    '....')"
+    ));
+    assert!(!is_binder_parcel_ok(""));
+
+    // ---- P2-4a: `obs.vbat_now == None` fails closed on raise & disable ----
+    let pol = UvPolicy {
+        uv_thr: CellMv(2800),
+        fresh_vbat0: CellMv(3000),
+        fresh_vbat1: CellMv(3060),
+        min_mv: CellMv(2800),
+        max_mv: CellMv(3060),
+        default_target: CellMv(2800),
+    };
+    // ---- P2-4b: parse_shutdown_status aggregates ALL en=1 non-force voters (e.g. 3rd AGING_VOTER) ----
+    let st3 = parse_shutdown_status(
+        "GAUGE_SHUTDOWN_VOLTAGE: SPEC_VOTER:\t\ten=1 v=2800\n\
+         GAUGE_SHUTDOWN_VOLTAGE: DEEP_COUNT_VOTER:\ten=1 v=3200\n\
+         GAUGE_SHUTDOWN_VOLTAGE: AGING_SHUTDOWN_VOTER:\ten=1 v=3350\n\
+         GAUGE_SHUTDOWN_VOLTAGE: DEBUG_FORCE_CLIENT:\ten=1 v=2800\n\
+         GAUGE_SHUTDOWN_VOLTAGE: effective=DEBUG_FORCE_CLIENT type=Max v=2800\n",
+    );
+    let snap3 = UvVotableSnap {
+        exists: true,
+        force_active: true,
+        force_val: 2800,
+        status: st3,
+    };
+    assert_eq!(snap3.vendor_shutdown_mv(), Some(CellMv(3350)));
+
+    let obs_no_vbat = UvObs {
+        gauge_shutdown: snap3,
+        target_shutdown_exists: true,
+        target_shutdown_forced: true,
+        vbat_now: None,
+        vbat_uv: None,
+        orig_vbat0_dt: None,
+        policy_applied: false,
+    };
+    let err_no_vbat_dis = decide_uv_hw(
+        UvCapState::Ready(pol),
+        UvConfig {
+            enable: false,
+            target_mv: 0,
+            no_super_ps: true,
+        },
+        &obs_no_vbat,
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(err_no_vbat_dis.code(), "uv_voltage_unavailable");
+    assert!(matches!(
+        err_no_vbat_dis,
+        UvDecisionError::VoltageUnavailable {
+            target_mv: CellMv(3350)
+        }
+    ));
+    let err_no_vbat_raise = decide_uv_hw(
+        UvCapState::Ready(pol),
+        UvConfig {
+            enable: true,
+            target_mv: 2950,
+            no_super_ps: false,
+        },
+        &obs_no_vbat,
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(err_no_vbat_raise.code(), "uv_voltage_unavailable");
+    // Explicit allow_low_volt overrides
+    assert!(decide_uv_hw(
+        UvCapState::Ready(pol),
+        UvConfig {
+            enable: false,
+            target_mv: 0,
+            no_super_ps: true,
+        },
+        &obs_no_vbat,
+        true,
+    )
+    .is_ok());
+
+    // ---- P2-4c: 2S pack 5100mV (deep-discharged 2550mV/cell) is halved, NOT mistaken for 5100mV single cell ----
+    let (base_v, env_v) = make_temp_env("uv_audit_2s_pack");
+    fs::write(env_v.ps_batt_dir.join("voltage_now"), "5100000\n").unwrap();
+    assert_eq!(
+        read_live_vbat_mv(&env_v, CellSeries::S2, None),
+        Some(CellMv(2550))
+    );
+    // On 1S, 5100mV is out-of-range for single cell -> falls back to battery_log (4420mV)
+    assert_eq!(
+        read_live_vbat_mv(&env_v, CellSeries::S1, Some(4420)),
+        Some(CellMv(4420))
+    );
+    let _ = fs::remove_dir_all(&base_v);
+
+    // ---- P1-3: Atomic multi-key set_conf (no partial THERMAL_TARGET write on UV failure) ----
+    let (base_tx, env_tx) = make_temp_env("uv_audit_tx");
+    install_op13_ddrc_fixture(&env_tx);
+    let (rc_en, _) = dispatch_webui(
+        &env_tx,
+        &[
+            "set_conf".into(),
+            "UV_UNLOCK_ENABLE=1".into(),
+            "UV_TARGET_MV=2800".into(),
+            "UV_NO_SUPER_PS=0".into(),
+        ],
+    );
+    assert_eq!(rc_en, 0);
+    // Simulate deep-discharged 2S pack 5100mV (2550mV/cell < 3250mV): mixed batch MUST roll back ALL keys!
+    fs::write(env_tx.ps_batt_dir.join("voltage_now"), "5100000\n").unwrap();
+    let (rc_mix, out_mix) = dispatch_webui(
+        &env_tx,
+        &[
+            "set_conf".into(),
+            "THERMAL_TARGET=420".into(),
+            "UV_UNLOCK_ENABLE=0".into(),
+        ],
+    );
+    assert_eq!(rc_mix, 1);
+    assert!(out_mix.contains("CODE=uv_low_voltage"), "got: {}", out_mix);
+    let cfg_after_fail = load_config_and_policy(&env_tx).0;
+    assert_eq!(
+        cfg_after_fail.thermal_target, 450,
+        "failed UV batch must NOT partially persist THERMAL_TARGET"
+    );
+    assert_eq!(cfg_after_fail.uv_unlock_enable, 1);
+
+    // ---- P1-2: Cached ddrc_rel O(1) fallback when GAUGE_SHUTDOWN_VOLTAGE/status lacks voter lines ----
+    fs::write(env_tx.vot_dir.join(VOT_GAUGE_SHUTDOWN).join("status"), "").unwrap();
+    let (rc_st, st_out) = dispatch_webui(&env_tx, &["status".into()]);
+    assert_eq!(rc_st, 0);
+    assert!(
+        st_out.contains("UV_ORIG_VBAT0_MV=3200\n"),
+        "expected cached-dir O(1) fallback orig_vbat0=3200, got:\n{}",
+        st_out
+    );
+    let _ = fs::remove_dir_all(&base_tx);
+
+    // ---- P2-5: Early-boot ambiguous battery_type must NOT negative-cache `has_ddrc=0` ----
+    let (base_amb, env_amb) = make_temp_env("uv_audit_amb");
+    install_op13_ddrc_fixture(&env_amb);
+    // Add a second battery_type child under soc/oplus,mms_gauge and remove battery_type sysfs
+    let sil2 = env_amb.dt_root.join("soc/oplus,mms_gauge/silicon_p_880/ddrc_strategy");
+    fs::create_dir_all(sil2.join("strategy_ratio_range_min")).unwrap();
+    let _ = fs::remove_file(env_amb.batt_dir.join("battery_type"));
+    let _ = fs::remove_file(env_amb.dt_ddrc_cache_file());
+    let sum_early = probe_ddrc_summary(&env_amb);
+    assert!(!sum_early.has_ddrc);
+    assert!(
+        !env_amb.dt_ddrc_cache_file().exists(),
+        "transient early-boot battery_type absence must NOT write negative cache"
+    );
+    // Once battery_type appears, next probe immediately succeeds
+    fs::write(env_amb.batt_dir.join("battery_type"), "silicon_p_770\n").unwrap();
+    let sum_ready = probe_ddrc_summary(&env_amb);
+    assert!(sum_ready.has_ddrc);
+    assert_eq!(sum_ready.uv_thr_mv, Some(CellMv(2800)));
+    let _ = fs::remove_dir_all(&base_amb);
+
+    // ---- P2-6a: Conflict uninstall must NOT touch policy_xml owned by standalone uvctl ----
+    let (base_cf, env_cf) = make_temp_env("uv_audit_conflict_policy");
+    install_op13_ddrc_fixture(&env_cf);
+    fs::create_dir_all(env_cf.modules_root.join("uvctl")).unwrap();
+    fs::write(&env_cf.policy_xml, "<policy>uvctl_owned</policy>\n").unwrap();
+    fs::write(
+        env_cf.uv_policy_state_file(),
+        "POLICY_ORIG=absent\nPOLICY_APPLIED=1\nPOLICY_WARN=\n",
+    )
+    .unwrap();
+    let _ = cleanup_on_uninstall(&env_cf);
+    assert!(
+        env_cf.policy_xml.is_file(),
+        "conflict uninstall must NOT delete policy_xml when uvctl is active"
+    );
+    let _ = fs::remove_dir_all(&base_cf);
+
+    // ---- P2-6b: Migrated `UV_UNLOCK_ENABLE=1` on non-DDRC must NOT block saving unrelated keys ----
+    let (base_mig, env_mig) = make_temp_env("uv_audit_migrated_noddr");
+    let gsd = env_mig.vot_dir.join(VOT_GAUGE_SHUTDOWN);
+    fs::create_dir_all(&gsd).unwrap();
+    fs::write(gsd.join("force_active"), "0\n").unwrap();
+    fs::write(gsd.join("force_val"), "0\n").unwrap();
+    // Simulate migrated conf with UV_UNLOCK_ENABLE=1 on a graphite (non-DDRC) phone
+    let mut conf_txt = fs::read_to_string(&env_mig.conf_path).unwrap();
+    conf_txt.push_str("\nUV_UNLOCK_ENABLE=1\n");
+    fs::write(&env_mig.conf_path, conf_txt).unwrap();
+    let _ = fs::remove_file(env_mig.dt_ddrc_cache_file());
+    let (rc_th, out_th) = dispatch_webui(&env_mig, &["set_conf".into(), "THERMAL_TARGET=420".into()]);
+    assert_eq!(
+        rc_th, 0,
+        "migrated UV_UNLOCK_ENABLE=1 on non-DDRC must NOT block saving THERMAL_TARGET: {}",
+        out_th
+    );
+    assert_eq!(load_config_and_policy(&env_mig).0.thermal_target, 420);
+    // Explicitly touching UV_UNLOCK_ENABLE=1 still fails closed
+    let (rc_uv, out_uv) =
+        dispatch_webui(&env_mig, &["set_conf".into(), "UV_UNLOCK_ENABLE=1".into()]);
+    assert_eq!(rc_uv, 1);
+    assert!(out_uv.contains("CODE=uv_unsupported_device"));
+    let _ = fs::remove_dir_all(&base_mig);
+
+    // ---- P3-1: Fast-path skips placeholder `soc/oplus,mms_gauge` without ddrc_strategy & rejects traversal ----
+    let (base_p3, env_p3) = make_temp_env("uv_audit_p3_dt");
+    // Empty placeholder at soc/oplus,mms_gauge (no ddrc_strategy inside)
+    fs::create_dir_all(env_p3.dt_root.join("soc/oplus,mms_gauge")).unwrap();
+    // Real ddrc_strategy at top-level oplus,mms_gauge
+    let real_g = env_p3.dt_root.join("oplus,mms_gauge");
+    let real_ddrc = real_g.join("ddrc_strategy");
+    fs::create_dir_all(real_ddrc.join("strategy_ratio_range_min")).unwrap();
+    fs::write(real_g.join("deep_spec,uv_thr"), uv_be_u32s(&[2750])).unwrap();
+    fs::write(real_ddrc.join("oplus,ratio_range"), uv_be_u32s(&[20, 30, 50, 70, 90])).unwrap();
+    fs::write(real_ddrc.join("oplus,temp_range"), uv_be_i32s(&[-50, 100, 350])).unwrap();
+    fs::write(
+        real_ddrc.join("strategy_ratio_range_min/strategy_temp_normal"),
+        uv_be_rows(&[(0, 2750, 2900, 0)]),
+    )
+    .unwrap();
+    let spec_p3 = probe_dt_spec(&env_p3.dt_root, None).expect("must skip empty placeholder");
+    assert_eq!(spec_p3.uv_thr_mv, Some(CellMv(2750)));
+    assert!(
+        probe_dt_spec(&env_p3.dt_root, Some("../escape")).is_err(),
+        "path traversal in battery_type must be rejected"
+    );
+    let _ = fs::remove_dir_all(&base_p3);
+}
+
+#[test]
+fn test_real_fcc_and_overview_battery_metrics_in_status() {
+    use crate::sys::{parse_bs_update_fcc_from_dmesg, read_real_fcc};
+    use crate::webui::cmd_status;
+
+    // 1. Pure dmesg bs_update_data parser picks latest valid fcc > 500
+    let sample_dm = "\
+[  12.345] oplus_chg: bs_update_data soc=80 fcc=5810 rm=4640\n\
+[  45.678] oplus_chg: bs_update_data soc=81 fcc=5920 rm=4790\n\
+[  46.000] oplus_chg: bs_update_data soc=81 fcc=120 rm=0\n";
+    assert_eq!(parse_bs_update_fcc_from_dmesg(sample_dm), Some(5920));
+    assert_eq!(parse_bs_update_fcc_from_dmesg("no fcc here"), None);
+
+    // 2. oplus_mms/gauge/{item_id=7, data} read + item_id restore + 60s cache + display fallback
+    let (base, env) = make_temp_env("real_fcc_overview");
+    fs::create_dir_all(&env.oplus_mms_gauge_dir).unwrap();
+    fs::write(env.oplus_mms_gauge_dir.join("item_id"), "3\n").unwrap();
+    fs::write(env.oplus_mms_gauge_dir.join("data"), "6010\n").unwrap();
+
+    let (v1, s1) = read_real_fcc(&env, Some(5900));
+    assert_eq!((v1, s1), (Some(6010), "mms"));
+    assert_eq!(
+        fs::read_to_string(env.oplus_mms_gauge_dir.join("item_id"))
+            .unwrap()
+            .trim(),
+        "3",
+        "must restore original item_id"
+    );
+
+    // Remove source files -> 60s cache must still serve 6010 (mms)
+    fs::remove_dir_all(&env.oplus_mms_gauge_dir).unwrap();
+    let (v2, s2) = read_real_fcc(&env, Some(5900));
+    assert_eq!((v2, s2), (Some(6010), "mms"));
+
+    // Clear cache -> falls back to display FCC
+    let _ = fs::remove_file(env.fcc_cache_file());
+    let (v3, s3) = read_real_fcc(&env, Some(5880));
+    assert_eq!((v3, s3), (Some(5880), "display"));
+
+    // 3. cmd_status emits BATT_REAL_FCC, BATT_REAL_FCC_SRC, DEEP_DISCHG_COUNTS, UV_ORIG_VBAT1_MV
+    let _ = fs::remove_file(env.fcc_cache_file());
+    fs::create_dir_all(&env.oplus_mms_gauge_dir).unwrap();
+    fs::write(env.oplus_mms_gauge_dir.join("item_id"), "0\n").unwrap();
+    fs::write(env.oplus_mms_gauge_dir.join("data"), "5940\n").unwrap();
+    fs::write(env.common_dir().join("deep_dischg_counts"), "1758\n").unwrap();
+    fs::write(env.common_dir().join("deep_dischg_count_cali"), "0\n").unwrap();
+    fs::write(env.batt_dir.join("battery_cc"), "344\n").unwrap();
+    fs::write(env.ps_batt_dir.join("temp"), "250\n").unwrap();
+    let gauge_dt = env.dt_root.join("soc/oplus,mms_gauge");
+    let ddrc = gauge_dt.join("ddrc_strategy");
+    fs::create_dir_all(ddrc.join("strategy_ratio_range_min")).unwrap();
+    fs::create_dir_all(ddrc.join("strategy_ratio_range_mid")).unwrap();
+    fs::write(gauge_dt.join("deep_spec,uv_thr"), uv_be_u32s(&[2800])).unwrap();
+    fs::write(ddrc.join("oplus,ratio_range"), uv_be_u32s(&[20, 30, 50, 70, 90])).unwrap();
+    fs::write(ddrc.join("oplus,temp_range"), uv_be_i32s(&[-50, 100, 350])).unwrap();
+    fs::write(
+        ddrc.join("strategy_ratio_range_min/strategy_temp_normal"),
+        uv_be_rows(&[(0, 3000, 3060, 0)]),
+    )
+    .unwrap();
+    fs::write(
+        ddrc.join("strategy_ratio_range_mid/strategy_temp_normal"),
+        uv_be_rows(&[(0, 3200, 3250, 0)]),
+    )
+    .unwrap();
+    fs::write(
+        ddrc.join("strategy_ratio_range_mid/strategy_temp_warm"),
+        uv_be_rows(&[(0, 3200, 3250, 0)]),
+    )
+    .unwrap();
+    fs::create_dir_all(env.vot_dir.join("GAUGE_SHUTDOWN_VOLTAGE")).unwrap();
+    let _ = fs::remove_file(env.dt_ddrc_cache_file());
+
+    let st = cmd_status(&env);
+    assert!(st.contains("BATT_REAL_FCC=5940\n"), "{}", st);
+    assert!(st.contains("BATT_REAL_FCC_SRC=mms\n"), "{}", st);
+    assert!(st.contains("BATT_CYCLE=344\n"), "{}", st);
+    assert!(st.contains("DEEP_DISCHG_COUNTS=1758\n"), "{}", st);
+    assert!(st.contains("UV_ORIG_VBAT0_MV=3200\n"), "{}", st);
+    assert!(st.contains("UV_ORIG_VBAT1_MV=3250\n"), "{}", st);
+
+    // DRY_RUN=1 must NOT write oplus_mms/gauge/item_id; falls back to display FCC.
+    let _ = fs::remove_file(env.fcc_cache_file());
+    fs::write(env.oplus_mms_gauge_dir.join("item_id"), "3\n").unwrap();
+    let mut dry_env = env.clone();
+    dry_env.dry_run = true;
+    let (dry_fcc, dry_src) = read_real_fcc(&dry_env, Some(5900));
+    assert_eq!(dry_fcc, Some(5900));
+    assert_eq!(dry_src, "display");
+    assert_eq!(
+        crate::sys::read_trimmed(&env.oplus_mms_gauge_dir.join("item_id")).as_deref(),
+        Some("3")
+    );
+
+    let _ = fs::remove_dir_all(&base);
 }

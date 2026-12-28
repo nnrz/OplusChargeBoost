@@ -9,16 +9,18 @@
 - **Pre-commit 门禁**：仓库已挂载 `.git/hooks/pre-commit`，提交前自动校验 `noreply` 邮箱、禁止目录及暂存区敏感信息。
 
 ## 2. 目录与构建环境
-- 核心源码：`src/cvchg.c`、`src/rust/`（零依赖 Rust 统一二进制，替代旧版 Shell+C 主控）、`src/build.sh`、`Cargo.toml`、`.cargo/config.toml`
+- 核心源码：`src/cvchg.c`、`src/rust/`（零依赖 Rust 统一二进制，含 `control/` 决策与 I/O 外壳、`uv_unlock/` Mode A1 关机电压解容、`webui/` 后端 CLI 子模块）、`src/webui_tests/`（零依赖 `node --test` WebUI 单测与冒烟测试）、`src/build.sh`、`Cargo.toml`、`.cargo/config.toml`
 - 历史归档：`src/legacy-shell/`（`v1.24.5` 旧版 Shell + `charger_wait.c` 控制器留档，不参与构建打包）
-- 模块打包目录：`产物/cvchg/`（由 `bin/cvchg` 静态二进制、`bin/cvchg.ko`、薄包装 `.sh` 与 `webroot/` 组成）
+- 模块打包目录：`产物/cvchg/`（由 `bin/cvchg` 静态二进制、`bin/cvchg.ko`、薄包装 `.sh` 与零构建模块化 `webroot/`（`index.html`/`style.css`/`js/*.js`）组成）
 - 本机外部内核树与含 `pyelftools` 的 Python 路径通过未入库的 `.local/build.env`（`KB`、`PYTHON_ELF`）自动加载，禁止在 `src/build.sh` 中硬编码本机绝对路径；Rust 交叉编译需安装 `rustup target add aarch64-unknown-linux-musl`（内置 `rust-lld` 静态链接，无需外置交叉 gcc）。
 - 本地排障日志与基线文档：`/.local/issue/`、`/.local/报告/`（不入库）。
 
 ## 3. 常用验证与构建命令
-- 仅编译/测试 Rust 静态主控（含架构门禁 + `cargo test` + `clippy -D warnings`）：`./src/build.sh --rust`
+- 仅编译/测试 Rust 静态主控（含架构与 WebUI 门禁 + `cargo test` + `clippy -D warnings`）：`./src/build.sh --rust`
+- 仅校验 WebUI 模块结构、纯函数门禁与 JS 单测：`./src/build.sh --webui-check`
 - 编译内核模块并校验 ELF/CRC：`./src/build.sh`
 - 仅校验打包门禁与生成 zip：`./src/build.sh --pack-only`
+- 发版前校验（版本/ABI/`versionCode`/`release-notes/<TAG>.md`）：`./src/build.sh --release-check`
 - 构建并打包全量（Rust 静态二进制 + `cvchg.ko` + 全部门禁）：`./src/build.sh --all --pack`
 
 ## 4. 核心架构不变量与开发红线
@@ -27,4 +29,5 @@
 - **互斥 ADT 状态归属**：顶层相位收敛于 `ChargePhase`；仅在 `Active` 期间存活的状态一律归属 `ActiveSession`（离 `Active` 或切协议自动析构，禁止放入 `SessionMemory` 再多点手工清零）；`SessionMemory` 仅存跨重接管记忆，且涉及多协议的锁存（如 `tr_latched_mask`）须按 `FastProto` 位隔离互不串扰。
 - **协议策略收口与纯 Tracker 化**：协议差异统一收口在 `control/proto.rs` 的 `FastProto` 穷举 `match`；时间窗/防抖判定（如软退栈、峰值、验收、满充）收敛为小型纯状态结构体（接收 `&BatteryLog`/强类型样本 + 虚拟 `now_ms`），不在阻塞 I/O 循环中散落状态变量。
 - **零参数膨胀与零兼容壳**：生产代码保持 `0` 处 `#[allow(clippy::too_many_arguments)]` 与 `0` 处 `#[allow(dead_code)]`；多参优先封装强类型结构体入参，禁止新增 `*_with_ctx`/`*_with_*` 双签名兼容壳或仅供单测的 `Controller` 后门。
+- **WebUI 零构建模块化与纯函数隔离**：前端保持 `产物/cvchg/webroot/js/*.js` 零构建有序加载结构，严禁回退单体 `app.js` 或引入外部前端打包栈；纯逻辑模块 `js/{constants,parsers}.js` 严禁依赖 DOM/`ksu`/Storage 或反向依赖非纯模块（`state`/`bridge`/`ui`/`csv`/`adv`/`tuning`/`status`/`main`）；`index.html` 与 `js/*.js` 须 1-to-1 对齐且统一 `?v=N` 缓存版本号，改动须通过 `./src/build.sh --webui-check`（CI 缺 `node` 时 fail-closed）；Rust WebUI 后端按领域维护于 `src/rust/webui/{mod,status,csv,conf,ops}.rs`。
 - **闭环验证与提交隔离**：核心控制逻辑变更须配套补齐 `control/sim.rs` 闭环仿真或确定性虚拟时钟单测，并跑通 `./src/build.sh --rust`（含真实 CSV 离线回放与 `clippy -D warnings`）；架构重构、单点修 Bug 与发版准备保持原子独立提交。
