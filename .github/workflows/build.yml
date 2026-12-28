@@ -28,6 +28,7 @@ jobs:
   build-rust:
     name: Rust Static Controller (aarch64-musl)
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -72,6 +73,7 @@ jobs:
   build-ko:
     name: KMI ${{ matrix.kmi }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
@@ -208,14 +210,17 @@ jobs:
           git -C "$KT" checkout -q FETCH_HEAD
 
           if [ "${{ matrix.kernel_stub }}" = "true" ]; then
-            # 5.15 sm8550 common tree references vendor-only Kconfig dirs that are absent here.
+            # 5.15 sm8550 common tree references vendor-only Kconfig sources (init/Kconfig sources
+            # kernel/oplus_cpu/sched/Kconfig). Handle both dangling symlinks and missing dirs.
             for rel in kernel/oplus_cpu drivers/soc/oplus/storage; do
               if [ -L "$KT/$rel" ] && [ ! -e "$KT/$rel" ]; then
                 rm -f "$KT/$rel"
-                mkdir -p "$KT/$rel"
-                : > "$KT/$rel/Kconfig"
               fi
+              mkdir -p "$KT/$rel"
             done
+            mkdir -p "$KT/kernel/oplus_cpu/sched"
+            [ -f "$KT/kernel/oplus_cpu/sched/Kconfig" ] || : > "$KT/kernel/oplus_cpu/sched/Kconfig"
+            [ -f "$KT/drivers/soc/oplus/storage/Kconfig" ] || : > "$KT/drivers/soc/oplus/storage/Kconfig"
           fi
 
           make -C "$KT" ARCH=arm64 LLVM=1 gki_defconfig
@@ -318,9 +323,18 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install packaging & audit tools
+        timeout-minutes: 6
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends zip binutils mksh nodejs python3-pyelftools
+          export DEBIAN_FRONTEND=noninteractive
+          APT_OPTS="-o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 -o Acquire::Retries=2"
+          for i in 1 2 3; do
+            if timeout 100 sudo apt-get update $APT_OPTS; then break; fi
+            echo "apt-get update attempt $i failed; retrying in 5s..."
+            sleep 5
+          done
+          timeout 150 sudo apt-get install -y --no-install-recommends $APT_OPTS zip binutils mksh python3-pyelftools || \
+            timeout 150 sudo apt-get install -y --no-install-recommends $APT_OPTS zip binutils
+          python3 -c "import elftools" 2>/dev/null || sudo python3 -m pip install --break-system-packages pyelftools
 
       - name: Setup Node.js and pnpm
         uses: actions/setup-node@v4
@@ -488,7 +502,7 @@ jobs:
 
           ver = os.environ["MOD_VER"]
           code = int(os.environ["VERSION_CODE"])
-          base = "https://cvchg.star0.dpdns.org"
+          base = os.environ["RELEASE_BASE_URL"]
           data = {
               "version": ver,
               "versionCode": code,
