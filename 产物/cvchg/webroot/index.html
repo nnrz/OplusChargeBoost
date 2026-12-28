@@ -124,19 +124,31 @@
             <span class="kv-k">内核钩子</span>
             <span class="kv-v" id="hookVal">—</span>
           </div>
-          <div class="kv-row">
+          <div class="kv-row a17-only">
+            <span class="kv-k">SVOOC 直连上限</span>
+            <span class="kv-v"><span id="a17CapVal">—</span><small class="kv-unit">mA · 2s 校准</small></span>
+          </div>
+          <div class="kv-row a17-only">
+            <span class="kv-k">直连钩子</span>
+            <span class="kv-v" id="a17ReadyText">—</span>
+          </div>
+          <div class="kv-row a17-only">
+            <span class="kv-k">触发 / 压低</span>
+            <span class="kv-v"><span id="a17SeenVal">—</span> / <span id="a17CappedVal">—</span><small class="kv-unit">次</small></span>
+          </div>
+          <div class="kv-row a17-legacy">
             <span class="kv-k" id="targetLabel">目标电流 / Reset</span>
             <span class="kv-v"><span id="targetVal">—</span><small class="kv-unit" id="targetUnit">mA</small></span>
           </div>
-          <div class="kv-row">
+          <div class="kv-row a17-legacy">
             <span class="kv-k" id="capLabel">动态电流上限</span>
             <span class="kv-v"><span id="capVal">—</span><small class="kv-unit">mA</small></span>
           </div>
-          <div class="kv-row">
+          <div class="kv-row a17-legacy">
             <span class="kv-k">温控目标 / 预测</span>
             <span class="kv-v"><span id="thermalTargetVal">—</span> / <span id="thermalPred">—</span><small class="kv-unit">°C</small></span>
           </div>
-          <div class="kv-row">
+          <div class="kv-row a17-legacy">
             <span class="kv-k" id="thermalCeilLabel">温控电流上限</span>
             <span class="kv-v"><span id="thermalCeil">—</span><small class="kv-unit">mA</small></span>
           </div>
@@ -222,8 +234,8 @@
             <span class="menu-meta">交还原厂</span>
             <span class="menu-chevron">›</span>
           </button>
-          <div class="list-sep"></div>
-          <button type="button" class="menu-row" id="clearNodesBtn">
+          <div class="list-sep a17-legacy"></div>
+          <button type="button" class="menu-row a17-legacy" id="clearNodesBtn">
             <span class="menu-ico ico-amber">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M3 6h18"></path>
@@ -263,7 +275,7 @@
 
         <div class="section-label">快充协议</div>
         <section class="coui-card list-card">
-          <div class="switch-row">
+          <div class="switch-row a17-legacy">
             <div class="switch-text">
               <div class="switch-title-line">
                 <span class="switch-title">UFCS 协议</span>
@@ -273,7 +285,7 @@
             </div>
             <button class="coui-switch-btn on" id="ufcsSwitch" type="button" role="switch" aria-checked="true"><span class="coui-switch-thumb"></span></button>
           </div>
-          <div class="list-sep"></div>
+          <div class="list-sep a17-legacy"></div>
           <div class="switch-row">
             <div class="switch-text">
               <div class="switch-title-line">
@@ -284,8 +296,8 @@
             </div>
             <button class="coui-switch-btn on" id="voocSwitch" type="button" role="switch" aria-checked="true"><span class="coui-switch-thumb"></span></button>
           </div>
-          <div class="list-sep"></div>
-          <div class="switch-row">
+          <div class="list-sep a17-legacy"></div>
+          <div class="switch-row a17-legacy">
             <div class="switch-text">
               <div class="switch-title-line">
                 <span class="switch-title">PPS 协议</span>
@@ -299,16 +311,16 @@
 
         <div class="section-label">温控与高温保护</div>
         <section class="coui-card list-card">
-          <label class="field-row" for="inThermalTarget">
+          <label class="field-row a17-legacy" for="inThermalTarget">
             <span class="field-text"><span class="field-title">目标平衡温度</span><span class="field-sub" id="thermalTargetSub">30 – 49.5 °C · PI 闭环稳态目标</span></span>
             <span class="field-input"><input id="inThermalTarget" type="number" inputmode="decimal" step="0.5" min="30" max="49.5"><em>°C</em></span>
           </label>
-          <div class="list-sep"></div>
-          <label class="field-row" for="inThermalFloor">
+          <div class="list-sep a17-legacy"></div>
+          <label class="field-row a17-legacy" for="inThermalFloor">
             <span class="field-text"><span class="field-title">温控最低电流</span><span class="field-sub">300 – 2000 mA</span></span>
             <span class="field-input"><input id="inThermalFloor" type="number" inputmode="numeric" step="10" min="300" max="2000"><em>mA</em></span>
           </label>
-          <div class="list-sep"></div>
+          <div class="list-sep a17-legacy"></div>
           <label class="field-row" for="inEngageMaxTemp">
             <span class="field-text"><span class="field-title">高温退回 MAX_TEMP</span><span class="field-sub" id="engageMaxTempSub">35 – 49.5 °C · 达到即交还原厂</span></span>
             <span class="field-input"><input id="inEngageMaxTemp" type="number" inputmode="decimal" step="0.5" min="35" max="49.5"><em>°C</em></span>
@@ -320,39 +332,40 @@
           </label>
         </section>
 
-        <div class="section-label">电流封顶、CV_ONLY 与重接管</div>
+        <div class="section-label a17-legacy">电流封顶、CV_ONLY 与重接管</div>
+        <div class="section-label a17-only">SVOOC 直连上限</div>
         <section class="coui-card list-card">
-          <label class="field-row" for="inCapMax">
+          <label class="field-row a17-legacy" for="inCapMax">
             <span class="field-text"><span class="field-title">UFCS 封顶 UFCS_CAP_MAX</span><span class="field-sub" id="ufcsCapMaxSub">500 – 13700 mA</span></span>
             <span class="field-input"><input id="inCapMax" type="number" inputmode="numeric" step="100" min="500" max="13700"><em>mA</em></span>
           </label>
-          <div class="list-sep"></div>
-          <label class="field-row" for="inPpsCapMax">
+          <div class="list-sep a17-legacy"></div>
+          <label class="field-row a17-legacy" for="inPpsCapMax">
             <span class="field-text"><span class="field-title">PPS 封顶 PPS_CAP_MAX</span><span class="field-sub" id="ppsCapMaxSub">500 – 6000 mA</span></span>
             <span class="field-input"><input id="inPpsCapMax" type="number" inputmode="numeric" step="100" min="500" max="6000"><em>mA</em></span>
           </label>
-          <div class="list-sep"></div>
+          <div class="list-sep a17-legacy"></div>
           <label class="field-row" for="inSvoocCapMax">
             <span class="field-text"><span class="field-title">SVOOC 封顶 SVOOC_CAP_MAX</span><span class="field-sub" id="svoocCapMaxSub">500 – 12700 mA（100mA 步进）</span></span>
             <span class="field-input"><input id="inSvoocCapMax" type="number" inputmode="numeric" step="100" min="500" max="12700"><em>mA</em></span>
           </label>
-          <div class="list-sep"></div>
-          <label class="field-row" for="inSocCv">
+          <div class="list-sep a17-legacy"></div>
+          <label class="field-row a17-legacy" for="inSocCv">
             <span class="field-text"><span class="field-title">CV 电量门限 SOC_CV</span><span class="field-sub">0 – 100%</span></span>
             <span class="field-input"><input id="inSocCv" type="number" inputmode="numeric" step="1" min="0" max="100"><em>%</em></span>
           </label>
-          <div class="list-sep"></div>
-          <label class="field-row" for="inVbatCv">
+          <div class="list-sep a17-legacy"></div>
+          <label class="field-row a17-legacy" for="inVbatCv">
             <span class="field-text"><span class="field-title">CV 电压门限 VBAT_CV</span><span class="field-sub">4000 – 4600 mV</span></span>
             <span class="field-input"><input id="inVbatCv" type="number" inputmode="numeric" step="5" min="4000" max="4600"><em>mV</em></span>
           </label>
-          <div class="list-sep"></div>
-          <label class="field-row" for="inMaxReengage">
+          <div class="list-sep a17-legacy"></div>
+          <label class="field-row a17-legacy" for="inMaxReengage">
             <span class="field-text"><span class="field-title">掉 5V 重接管次数</span><span class="field-sub">0 – 10 次</span></span>
             <span class="field-input"><input id="inMaxReengage" type="number" inputmode="numeric" step="1" min="0" max="10"><em>次</em></span>
           </label>
-          <div class="list-sep"></div>
-          <div class="switch-row" style="flex-direction:column;align-items:stretch;gap:10px;">
+          <div class="list-sep a17-legacy"></div>
+          <div class="switch-row a17-legacy" style="flex-direction:column;align-items:stretch;gap:10px;">
             <div class="switch-text">
               <div class="switch-title-line">
                 <span class="switch-title">电池串联拓扑 CELL_SERIES</span>
@@ -368,8 +381,8 @@
           </div>
         </section>
 
-        <div class="section-label">增强策略</div>
-        <section class="coui-card list-card">
+        <div class="section-label a17-legacy">增强策略</div>
+        <section class="coui-card list-card a17-legacy">
           <div class="switch-row">
             <div class="switch-text">
               <div class="switch-title-line">
@@ -444,8 +457,8 @@
           </details>
         </section>
 
-        <div class="section-label">内核钩子开关</div>
-        <section class="coui-card list-card">
+        <div class="section-label a17-legacy">内核钩子开关</div>
+        <section class="coui-card list-card a17-legacy">
           <div class="switch-row">
             <div class="switch-text">
               <div class="switch-title-line">
@@ -487,8 +500,8 @@
           </div>
         </section>
 
-        <div class="section-label">进阶控制参数</div>
-        <details class="coui-card collapsible">
+        <div class="section-label a17-legacy">进阶控制参数</div>
+        <details class="coui-card collapsible a17-legacy">
           <summary class="accordion-head">
             <div class="accordion-text">
               <div class="switch-title">电压环 PID 与采样参数</div>
@@ -525,8 +538,8 @@
           </div>
         </details>
 
-        <div class="section-label">高压与过压保护阈值</div>
-        <section class="coui-card list-card danger-card">
+        <div class="section-label a17-legacy">高压与过压保护阈值</div>
+        <section class="coui-card list-card danger-card a17-legacy">
           <div class="switch-row">
             <div class="switch-text">
               <div class="switch-title-line">
@@ -566,8 +579,8 @@
       <section class="tab-panel" id="tab-diag" role="tabpanel" aria-labelledby="dock-tab-2" aria-hidden="true" inert>
         <h1 class="page-title">诊断与日志</h1>
 
-        <div class="section-label">运行状态与守护进程</div>
-        <section class="coui-card diag-card">
+        <div class="section-label a17-legacy">运行状态与守护进程</div>
+        <section class="coui-card diag-card a17-legacy">
           <p class="card-desc" id="diagDeviceSub">机型拓扑、守护进程与保护状态</p>
           <div class="kv-grid">
             <div class="kv-cell"><span>守护与控制进程</span><b id="procState">—</b></div>
@@ -577,8 +590,8 @@
           </div>
         </section>
 
-        <div class="section-label">内核能力与安全护栏</div>
-        <section class="coui-card diag-card">
+        <div class="section-label a17-legacy">内核能力与安全护栏</div>
+        <section class="coui-card diag-card a17-legacy">
           <p class="card-desc">按功能聚合展示 UFCS / PPS / SVOOC 共享内核钩子与保护状态</p>
           <div class="kv-grid">
             <div class="kv-cell"><span>去阶梯 / 电流接管</span><b id="unstepState">—</b></div>
@@ -589,12 +602,25 @@
           </div>
         </section>
 
-        <div class="section-head">
+        <div class="section-head a17-legacy">
           <span class="section-label" id="nodesSubtitle">核心强控节点实时状态</span>
           <button class="coui-text-btn" id="reloadNodesBtn" type="button">刷新节点</button>
         </div>
-        <section class="coui-card vot-card" id="nodesList">
+        <section class="coui-card vot-card a17-legacy" id="nodesList">
           <div class="vot-empty">加载中…</div>
+        </section>
+
+        <div class="section-label a17-only">Android 17 直连状态</div>
+        <section class="coui-card diag-card a17-only">
+          <p class="card-desc">仅限制 SVOOC 请求电流上限，不运行恒压反馈闭环；高温、停服务或租约到期自动交还原厂。</p>
+          <div class="kv-grid">
+            <div class="kv-cell"><span>直连守护服务</span><b id="a17DiagService">—</b></div>
+            <div class="kv-cell"><span>SVOOC 直连钩子</span><b id="a17DiagHook">—</b></div>
+            <div class="kv-cell"><span>当前 SVOOC 上限</span><b id="a17DiagCap">—</b></div>
+            <div class="kv-cell"><span>触发 / 压低次数</span><b id="a17DiagStats">—</b></div>
+            <div class="kv-cell"><span>高温门控与回退</span><b id="a17DiagTemp">—</b></div>
+            <div class="kv-cell kv-span"><span>低电流满充保护</span><b id="a17DiagGuard">—</b></div>
+          </div>
         </section>
 
         <div class="section-label">工具与日志</div>

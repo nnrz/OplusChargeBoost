@@ -48,6 +48,7 @@
  */
 #include <linux/atomic.h>
 #include <linux/irqflags.h>
+#include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/kprobes.h>
 #include <linux/module.h>
@@ -88,7 +89,7 @@ static void puc_restore_all(void);
 
 /* 单调递增 ABI 版本号：钩子/参数契约变更时递增，须与 src/rust/sys.rs EXPECTED_KO_ABI 一致，
  * 供守护进程在软重启/热升级后识别并自动 rmmod + insmod 替换驻留的旧版 cvchg.ko。 */
-#define CVCHG_KO_ABI 9
+#define CVCHG_KO_ABI 10
 
 static int ko_abi_get(char *buf, const struct kernel_param *kp)
 {
@@ -4167,6 +4168,11 @@ static atomic_t a17_curr_seen = ATOMIC_INIT(0);
 static atomic_t a17_curr_capped = ATOMIC_INIT(0);
 
 #define A17_FASTCHG_HOOK_OFF 0x84UL
+/* +0x84 is `ldr x8, [x25, #imm]`；imm12 被 R_AARCH64_LDST64_ABS_LO12_NC
+ * 重定位到 g_switching_chip，运行期会从 #0 变为实际低 12 位。仅屏蔽 imm12。
+ */
+#define A17_FASTCHG_HOOK_MASK 0xffc003ffu
+#define A17_FASTCHG_HOOK_WORD 0xf9400328u
 
 static bool __init a17_scan_fastchg(unsigned long fn)
 {
@@ -4184,7 +4190,8 @@ static bool __init a17_scan_fastchg(unsigned long fn)
 		return false;
 	if (cv_rd32(fn + 0x80) != 0x1a888143u)
 		return false;
-	if (cv_rd32(fn + A17_FASTCHG_HOOK_OFF) != 0xf9400328u)
+	if ((cv_rd32(fn + A17_FASTCHG_HOOK_OFF) & A17_FASTCHG_HOOK_MASK) !=
+	    A17_FASTCHG_HOOK_WORD)
 		return false;
 	if (cv_rd32(fn + 0x88) != 0xb9028263u)
 		return false;
@@ -4243,18 +4250,268 @@ static const struct kernel_param_ops a17_stat_ops = { .get = a17_stat_get };
 module_param_cb(a17_stat, &a17_stat_ops, NULL, 0444);
 MODULE_PARM_DESC(a17_stat, "read: a17_curr_ok seen capped (Android17 SVOOC cap-only hook)");
 
+static unsigned long __init a17_sym_addr_named(const char *qualified,
+					      const char *plain, int *err)
+{
+	struct kprobe probe = { 0 };
+	unsigned long a;
+
+	probe.symbol_name = qualified;
+	*err = register_kprobe(&probe);
+	if (*err) {
+		pr_info("cvchg: a17 qualified symbol register rc=%d, retry plain\n", *err);
+		probe.addr = NULL;
+		probe.symbol_name = plain;
+		*err = register_kprobe(&probe);
+	}
+	if (*err)
+		return 0;
+	a = (unsigned long)probe.addr;
+	unregister_kprobe(&probe);
+	if (!kaddr_valid(a) || (a & 3)) {
+		*err = -EINVAL;
+		return 0;
+	}
+	return a;
+}
+
+static unsigned long __init a17_sym_addr(int *err)
+{
+	return a17_sym_addr_named("oplus_chg:oplus_voocphy_set_fastchg_current",
+				  "oplus_voocphy_set_fastchg_current", err);
+}
+
+/* ============================================================================
+ * A17 低电流满充误判保护（a17_full_guard，默认关闭，租约 6s）
+ *
+ * 原厂 oplus_voocphy_curr_event_handle 在低电流计数达到阈值时，会从两个
+ * 固定调用点向 oplus_voocphy_set_status_and_notify_ap 传入 FAST_NOTIFY_FULL(5)。
+ * 实机观察到正常温度、约 80% SOC 时该通知会触发 fastchg_to_normal 退出快充。
+ * 仅在以下条件全部满足时跳过该次调用，其余调用/通知全部走原厂：
+ *   - 模块参数 a17_full_guard=1 且服务在 6s 内续租；
+ *   - w1 == 5；
+ *   - LR 精确等于已验证的两个调用点返回地址；
+ *   - 装载时 notify/curr 两段代码指纹均匹配。
+ * 跳过时把 regs->pc 设为 LR 并让 pre_handler 返回非零（arm64 kprobe 语义：
+ * 不单步、不执行被探测函数）。无法确认指纹/注册失败则 a17_full_stat ok=0，
+ * 服务不会启用；停止续租/异常/卸载后租约到期即完全恢复原厂。
+ * ==========================================================================*/
+static bool a17_full_kp_ok;
+static int a17_full_guard;
+static unsigned long a17_full_until;
+static unsigned long a17_full_lr1;
+static unsigned long a17_full_lr2;
+static atomic_t a17_full_seen = ATOMIC_INIT(0);
+static atomic_t a17_full_suppressed = ATOMIC_INIT(0);
+static atomic_t a17_full_passed = ATOMIC_INIT(0);
+
+#define A17_FULL_LEASE_MS 6000
+#define A17_FULL_LR1_OFF 0x628UL
+#define A17_FULL_LR2_OFF 0x664UL
+
+static bool __init a17_scan_full_notify(unsigned long fn)
+{
+	if (cv_rd32(fn + 0x00) != 0xd503233fu ||
+	    cv_rd32(fn + 0x08) != 0xa9bc7bfdu ||
+	    cv_rd32(fn + 0x28) != 0x2a0103f4u ||
+	    cv_rd32(fn + 0x30) != 0x71000d1fu ||
+	    cv_rd32(fn + 0x34) != 0x54001f8au ||
+	    cv_rd32(fn + 0x38) != 0x51000688u ||
+	    cv_rd32(fn + 0x40) != 0x7100351fu ||
+	    cv_rd32(fn + 0x44) != 0x54000c08u ||
+	    cv_rd32(fn + 0x48) != 0x5283de29u ||
+	    cv_rd32(fn + 0x4c) != 0x8b090277u)
+		return false;
+	return true;
+}
+
+static bool __init a17_scan_full_curr(unsigned long fn)
+{
+ u32 bl1 = cv_rd32(fn + 0x624);
+ u32 bl2 = cv_rd32(fn + 0x660);
+
+	if ((bl1 & 0xfc000000u) != 0x94000000u ||
+	    (bl2 & 0xfc000000u) != 0x94000000u)
+		return false;
+	/* Only non-relocated words are compared; ldr/str/ldrb and ADRP slots
+	 * carry runtime relocations to strings/voocphy_log_level. */
+	if (cv_rd32(fn + 0x614) != 0x71000d1fu ||
+	    cv_rd32(fn + 0x618) != 0x54003e2au ||
+	    cv_rd32(fn + 0x620) != 0x528000a1u ||
+	    cv_rd32(fn + 0x628) != 0x14000002u ||
+	    cv_rd32(fn + 0x630) != 0xb949a269u ||
+	    cv_rd32(fn + 0x638) != 0x6b09029fu ||
+	    cv_rd32(fn + 0x63c) != 0x5400016du ||
+	    cv_rd32(fn + 0x644) != 0x11000529u ||
+	    cv_rd32(fn + 0x648) != 0x12001d2au ||
+	    cv_rd32(fn + 0x64c) != 0x7100215fu ||
+	    cv_rd32(fn + 0x654) != 0x540000c3u ||
+	    cv_rd32(fn + 0x65c) != 0x528000a1u ||
+	    cv_rd32(fn + 0x664) != 0x14000002u)
+  return false;
+ return true;
+}
+
+static int a17_full_pre(struct kprobe *kp, struct pt_regs *regs)
+{
+ unsigned long lr = (unsigned long)regs->regs[30];
+ unsigned long until;
+ int cnt;
+
+ (void)kp;
+ if ((u32)regs->regs[1] != 5u)
+  return 0;
+ if (lr != READ_ONCE(a17_full_lr1) && lr != READ_ONCE(a17_full_lr2))
+  return 0;
+ atomic_inc(&a17_full_seen);
+ if (!READ_ONCE(a17_full_guard)) {
+  atomic_inc(&a17_full_passed);
+  return 0;
+ }
+ until = READ_ONCE(a17_full_until);
+ if (!until || time_after_eq(jiffies, until)) {
+  atomic_inc(&a17_full_passed);
+  return 0;
+ }
+ regs->pc = lr;
+ cnt = atomic_inc_return(&a17_full_suppressed);
+ if ((cnt <= 3 || (cnt % 100) == 0) && READ_ONCE(svooc_debug))
+  pr_info("cvchg: a17 full guard suppressed (cnt=%d)\n", cnt);
+ return 1;
+}
+
+static struct kprobe a17_full_kp = { .pre_handler = a17_full_pre };
+
+static int a17_full_guard_set(const char *val, const struct kernel_param *kp)
+{
+ int v = 0, ret = kstrtoint(val, 0, &v);
+
+ (void)kp;
+ if (ret)
+  return ret;
+ if (v != 0 && v != 1)
+  return -EINVAL;
+ if (v == 1) {
+  if (!a17_full_kp_ok)
+   return -ENODEV;
+  WRITE_ONCE(a17_full_guard, 1);
+  WRITE_ONCE(a17_full_until, jiffies + msecs_to_jiffies(A17_FULL_LEASE_MS));
+ } else {
+  WRITE_ONCE(a17_full_guard, 0);
+  WRITE_ONCE(a17_full_until, 0);
+ }
+ return 0;
+}
+
+static int a17_full_guard_get(char *buf, const struct kernel_param *kp)
+{
+ int n = int_str(buf, READ_ONCE(a17_full_guard));
+
+ (void)kp;
+ buf[n++] = '\n';
+ return n;
+}
+
+static const struct kernel_param_ops a17_full_guard_ops = {
+ .set = a17_full_guard_set,
+ .get = a17_full_guard_get,
+};
+module_param_cb(a17_full_guard, &a17_full_guard_ops, &a17_full_guard, 0644);
+MODULE_PARM_DESC(a17_full_guard, "1 = arm A17 low-current FULL notify suppression (6s lease, renewed by service); 0 = off (default 0)");
+
+static int a17_full_stat_get(char *buf, const struct kernel_param *kp)
+{
+ int n = 0, armed;
+ unsigned long until = READ_ONCE(a17_full_until);
+
+ (void)kp;
+ armed = a17_full_kp_ok && READ_ONCE(a17_full_guard) && until &&
+	 time_before(jiffies, until);
+ /* 5列：ok seen suppressed passed armed */
+ n += int_str(buf + n, a17_full_kp_ok ? 1 : 0);
+ buf[n++] = ' ';
+ n += int_str(buf + n, atomic_read(&a17_full_seen) & 0x7FFFFFFF);
+ buf[n++] = ' ';
+ n += int_str(buf + n, atomic_read(&a17_full_suppressed) & 0x7FFFFFFF);
+ buf[n++] = ' ';
+ n += int_str(buf + n, atomic_read(&a17_full_passed) & 0x7FFFFFFF);
+ buf[n++] = ' ';
+ n += int_str(buf + n, armed ? 1 : 0);
+ buf[n++] = '\n';
+ return n;
+}
+
+static const struct kernel_param_ops a17_full_stat_ops = { .get = a17_full_stat_get };
+module_param_cb(a17_full_stat, &a17_full_stat_ops, NULL, 0444);
+MODULE_PARM_DESC(a17_full_stat, "read: ok seen suppressed passed armed (Android17 low-current FULL guard)");
+
+static void __init a17_init_full_guard(void)
+{
+ unsigned long notify_fn, curr_fn;
+ int ret, err = 0;
+
+ if (!a17_curr_kp_ok || a17_full_kp_ok)
+  return;
+ notify_fn = a17_sym_addr_named("oplus_chg:oplus_voocphy_set_status_and_notify_ap",
+				"oplus_voocphy_set_status_and_notify_ap", &err);
+ if (!notify_fn) {
+  pr_warn("cvchg: a17 full guard notify symbol resolve failed rc=%d\n", err);
+  return;
+ }
+ err = 0;
+ curr_fn = a17_sym_addr_named("oplus_chg:oplus_voocphy_curr_event_handle",
+			       "oplus_voocphy_curr_event_handle", &err);
+ if (!curr_fn) {
+  pr_warn("cvchg: a17 full guard curr symbol resolve failed rc=%d\n", err);
+  return;
+ }
+ if (!a17_scan_full_notify(notify_fn) || !a17_scan_full_curr(curr_fn)) {
+  pr_warn("cvchg: a17 full guard fingerprint mismatch notify=%px curr=%px\n",
+	 (void *)notify_fn, (void *)curr_fn);
+  return;
+ }
+ a17_full_lr1 = curr_fn + A17_FULL_LR1_OFF;
+ a17_full_lr2 = curr_fn + A17_FULL_LR2_OFF;
+ if (!kaddr_valid(a17_full_lr1) || !kaddr_valid(a17_full_lr2))
+  return;
+ a17_full_kp.symbol_name = NULL;
+ a17_full_kp.offset = 0;
+ a17_full_kp.addr = (kprobe_opcode_t *)notify_fn;
+ ret = register_kprobe(&a17_full_kp);
+ if (ret != 0) {
+  pr_warn("cvchg: register_kprobe(a17_full) -> %d\n", ret);
+  return;
+ }
+ if ((u32)a17_full_kp.opcode != 0xd503233fu) {
+  unregister_kprobe(&a17_full_kp);
+  pr_warn("cvchg: a17 full guard opcode mismatch (%#x), unregistered\n",
+	 (u32)a17_full_kp.opcode);
+  return;
+ }
+ a17_full_kp_ok = true;
+ pr_info("cvchg: a17 full guard kprobe ready (notify entry, LR offsets +%#lx/+%#lx)\n",
+	 (unsigned long)A17_FULL_LR1_OFF, (unsigned long)A17_FULL_LR2_OFF);
+}
+
 static void __init a17_init_hooks(void)
 {
 	unsigned long fn;
-	int ret;
+	int ret, err = 0;
 
 	/* 旧 svooc 入口已接管时绝不叠加第二条改流路径 */
 	if (svooc_curr_kp_ok)
 		return;
-	fn = warm_sym_addr_mod("oplus_chg:oplus_voocphy_set_fastchg_current",
-			       "oplus_voocphy_set_fastchg_current");
-	if (!fn || !a17_scan_fastchg(fn)) {
-		pr_warn("cvchg: a17 svooc 指纹未匹配，跳过直连电流钩子\n");
+	fn = a17_sym_addr(&err);
+	if (!fn) {
+		pr_warn("cvchg: a17 svooc 符号解析/kprobe 地址获取失败 rc=%d，跳过直连电流钩子\n", err);
+		return;
+	}
+	if (!a17_scan_fastchg(fn)) {
+		pr_warn("cvchg: a17 svooc 指纹未匹配 fn=%px words=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
+			(void *)fn, cv_rd32(fn), cv_rd32(fn + 0x28),
+			cv_rd32(fn + 0x2c), cv_rd32(fn + 0x38),
+			cv_rd32(fn + 0x3c), cv_rd32(fn + 0x80),
+			cv_rd32(fn + A17_FASTCHG_HOOK_OFF), cv_rd32(fn + 0x88));
 		return;
 	}
 	a17_curr_kp.symbol_name = NULL;
@@ -4265,7 +4522,8 @@ static void __init a17_init_hooks(void)
 		pr_warn("cvchg: register_kprobe(a17_curr) -> %d\n", ret);
 		return;
 	}
-	if ((u32)a17_curr_kp.opcode != 0xf9400328u) {
+	if (((u32)a17_curr_kp.opcode & A17_FASTCHG_HOOK_MASK) !=
+	    A17_FASTCHG_HOOK_WORD) {
 		unregister_kprobe(&a17_curr_kp);
 		pr_warn("cvchg: a17 opcode mismatch (%#x), unregistered\n",
 			(u32)a17_curr_kp.opcode);
@@ -4274,6 +4532,7 @@ static void __init a17_init_hooks(void)
 	a17_curr_kp_ok = true;
 	pr_info("cvchg: a17 svooc cap-only kprobe @ %px (+%#lx)\n",
 		a17_curr_kp.addr, (unsigned long)A17_FASTCHG_HOOK_OFF);
+	a17_init_full_guard();
 }
 
 static int __init cvchg_init(void)
@@ -4391,6 +4650,12 @@ static void __exit cvchg_exit(void)
 	WRITE_ONCE(svooc_warm_hook, 0);
 	WRITE_ONCE(svooc_ibus_ma, 0);
 	WRITE_ONCE(svooc_init_cap_ma, 0);
+	WRITE_ONCE(a17_full_guard, 0);
+	WRITE_ONCE(a17_full_until, 0);
+	if (a17_full_kp_ok) {
+		unregister_kprobe(&a17_full_kp);
+		a17_full_kp_ok = false;
+	}
 	if (a17_curr_kp_ok) {
 		unregister_kprobe(&a17_curr_kp);
 		a17_curr_kp_ok = false;

@@ -2219,6 +2219,10 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "SVOOC_STAT=\n",
         "TFG_STAT=\n",
         "A17_STAT=\n",
+        "PLATFORM_ROUTE=voter\n",
+        "A17_DIRECT_READY=0\n",
+        "A17_FULL_GUARD=\n",
+        "A17_FULL_STAT=\n",
         "PUC_PATCHED=2\n",
         "PUC_SKIPPED=0\n",
         "VBAT_MV=4420\n",
@@ -5546,11 +5550,13 @@ fn test_svooc_ap_unit_gates_quantization_cap_and_cleanup() {
     fs::write(env.cvchg_param_dir.join("svooc_init_cap_ma"), "7300\n").unwrap();
     fs::write(env.cvchg_param_dir.join("svooc_full_hook"), "1\n").unwrap();
     fs::write(env.cvchg_param_dir.join("svooc_warm_hook"), "1\n").unwrap();
+    fs::write(env.cvchg_param_dir.join("a17_full_guard"), "1\n").unwrap();
     clear_kernel_hooks(&env);
     assert_eq!(read_trimmed(&env.cvchg_param_dir.join("svooc_ibus_ma")).as_deref(), Some("0"));
     assert_eq!(read_trimmed(&env.cvchg_param_dir.join("svooc_init_cap_ma")).as_deref(), Some("0"));
     assert_eq!(read_trimmed(&env.cvchg_param_dir.join("svooc_full_hook")).as_deref(), Some("0"));
     assert_eq!(read_trimmed(&env.cvchg_param_dir.join("svooc_warm_hook")).as_deref(), Some("0"));
+    assert_eq!(read_trimmed(&env.cvchg_param_dir.join("a17_full_guard")).as_deref(), Some("0"));
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -8852,6 +8858,98 @@ fn test_a17_direct_high_temp_hold_latches_hysteresis() {
 }
 
 #[test]
+fn test_a17_full_guard_gate_and_virtual_clock_lease() {
+    use crate::service::{
+        a17_full_guard_safe, A17FullGuardAction, A17FullGuardLease, A17FullGuardObs,
+    };
+
+    let base = A17FullGuardObs {
+        guard_ready: true,
+        vooc_enabled: true,
+        cap_valid: true,
+        wired_online: true,
+        high_temp_hold: false,
+        batt_temp_01c: Some(350),
+        vbat_mv: Some(4200),
+        ui_soc: Some(50),
+        batt_soc: Some(50),
+    };
+    assert!(a17_full_guard_safe(&base));
+    assert!(a17_full_guard_safe(&A17FullGuardObs {
+        batt_temp_01c: Some(429),
+        vbat_mv: Some(4350),
+        ui_soc: Some(90),
+        batt_soc: Some(90),
+        ..base
+    }));
+    for bad in [
+        A17FullGuardObs { guard_ready: false, ..base },
+        A17FullGuardObs { vooc_enabled: false, ..base },
+        A17FullGuardObs { cap_valid: false, ..base },
+        A17FullGuardObs { wired_online: false, ..base },
+        A17FullGuardObs { high_temp_hold: true, ..base },
+        A17FullGuardObs { batt_temp_01c: Some(430), ..base },
+        A17FullGuardObs { batt_temp_01c: Some(149), ..base },
+        A17FullGuardObs { batt_temp_01c: None, ..base },
+        A17FullGuardObs { vbat_mv: Some(4351), ..base },
+        A17FullGuardObs { vbat_mv: Some(0), ..base },
+        A17FullGuardObs { vbat_mv: None, ..base },
+        A17FullGuardObs { ui_soc: Some(91), ..base },
+        A17FullGuardObs { batt_soc: Some(91), ..base },
+        A17FullGuardObs { ui_soc: Some(-1), ..base },
+        A17FullGuardObs { ui_soc: None, ..base },
+        A17FullGuardObs { batt_soc: None, ..base },
+    ] {
+        assert!(!a17_full_guard_safe(&bad), "unsafe observation accepted: {:?}", bad);
+    }
+
+    let mut lease = A17FullGuardLease::default();
+    assert!(!lease.active(0));
+    assert_eq!(lease.observe(0, true, true), A17FullGuardAction::Renew);
+    assert!(lease.active(0));
+    assert!(lease.active(5999));
+    assert!(!lease.active(6000));
+    assert_eq!(lease.observe(1000, true, true), A17FullGuardAction::None);
+    assert!(lease.active(1000));
+    assert_eq!(lease.observe(2000, true, true), A17FullGuardAction::Renew);
+    assert_eq!(lease.observe(4000, true, false), A17FullGuardAction::None);
+    assert!(lease.active(7999));
+    assert!(!lease.active(8000));
+    assert_eq!(lease.observe(8000, true, false), A17FullGuardAction::None);
+    assert_eq!(lease.observe(9000, true, true), A17FullGuardAction::Renew);
+    assert!(lease.active(9000));
+    assert_eq!(lease.observe(9500, false, true), A17FullGuardAction::None);
+    assert!(!lease.active(9500));
+    lease.clear();
+}
+
+#[test]
+fn test_a17_full_guard_stat_and_opt_in_parsing() {
+    let (base, env) = make_temp_env("a17_full_stat");
+    let stat = env.cvchg_param_dir.join("a17_full_stat");
+    let guard = env.cvchg_param_dir.join("a17_full_guard");
+    assert_eq!(crate::device::a17_full_stat(&env), None);
+    assert_eq!(crate::device::a17_full_guard_requested(&env), 0);
+    fs::write(&stat, "1 7 3 4 1\n").unwrap();
+    assert_eq!(crate::device::a17_full_stat(&env), Some((true, 7, 3, 4, true)));
+    fs::write(&guard, "1\n").unwrap();
+    assert_eq!(crate::device::a17_full_guard_requested(&env), 1);
+    fs::write(&guard, "2\n").unwrap();
+    assert_eq!(crate::device::a17_full_guard_requested(&env), 0);
+    for bad in [
+        "1 7 3 4",
+        "1 7 3 4 1 9",
+        "2 7 3 4 1",
+        "1 -1 3 4 1",
+        "1 7 3 4 2",
+    ] {
+        fs::write(&stat, format!("{}\n", bad)).unwrap();
+        assert_eq!(crate::device::a17_full_stat(&env), None, "{}", bad);
+    }
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
 fn test_android17_direct_route_is_exact_kmi_voter_first_and_runtime_stat_gated() {
     fn write_fake_ko(path: &PathBuf, vermagic: &str) {
         let modinfo = format!("vermagic={}\0", vermagic).into_bytes();
@@ -8958,6 +9056,44 @@ fn test_android17_direct_route_is_exact_kmi_voter_first_and_runtime_stat_gated()
     .unwrap();
     assert_eq!(crate::device::a17_direct_candidate(&env), None);
     assert!(crate::device::platform_preflight(&env).is_err());
+
+    // A17 route status is gated by the live a17_stat probe, and A17 config
+    // mutations must not touch legacy voter/hook parameters.
+    fs::write(&env.osrelease_file, format!("{}\n", osrel)).unwrap();
+    fs::write(&stat, "1 12 3\n").unwrap();
+    assert!(matches!(
+        crate::device::platform_preflight(&env),
+        Ok(crate::device::PlatformRoute::A17DirectSvoocCap { .. })
+    ));
+    let a17_status = crate::webui::cmd_status(&env);
+    assert!(
+        a17_status.contains("PLATFORM_ROUTE=a17-svooc-cap-only\n"),
+        "{}",
+        a17_status
+    );
+    assert!(a17_status.contains("A17_DIRECT_READY=1\n"), "{}", a17_status);
+    assert!(a17_status.contains("A17_STAT=1 12 3\n"), "{}", a17_status);
+    assert!(a17_status.contains("A17_FULL_GUARD=\n"), "{}", a17_status);
+    assert!(a17_status.contains("A17_FULL_STAT=\n"), "{}", a17_status);
+    assert!(a17_status.contains("CTL_PHASE=stopped\n"), "{}", a17_status);
+
+    let init_cap = env.cvchg_param_dir.join("svooc_init_cap_ma");
+    fs::write(&init_cap, "777\n").unwrap();
+    let (code, out) = crate::webui::cmd_set_conf(&env, &["SVOOC_CAP_MAX=5000".to_string()]);
+    assert_eq!(code, 0, "{}", out);
+    assert!(out.contains("REPLUG_REQUIRED=0\n"), "{}", out);
+    assert_eq!(fs::read_to_string(&init_cap).unwrap().trim(), "777");
+    let (code, out) = crate::webui::cmd_reset_conf(&env);
+    assert_eq!(code, 0, "{}", out);
+    assert!(out.contains("REPLUG_REQUIRED=0\n"), "{}", out);
+    assert_eq!(fs::read_to_string(&init_cap).unwrap().trim(), "777");
+    fs::write(&stat, "0 0 0\n").unwrap();
+    let a17_status_not_ready = crate::webui::cmd_status(&env);
+    assert!(
+        a17_status_not_ready.contains("A17_DIRECT_READY=0\n"),
+        "{}",
+        a17_status_not_ready
+    );
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -9553,9 +9689,9 @@ fn test_dt_status_filter_vbatt_num_fallback_and_auto_dt_calibration() {
 }
 
 #[test]
-fn test_ko_abi9_canary_recon_and_stat_compat() {
+fn test_ko_abi10_canary_recon_and_stat_compat() {
     let (base, env) = make_temp_env("ko_abi9_canary");
-    assert_eq!(EXPECTED_KO_ABI, 9);
+    assert_eq!(EXPECTED_KO_ABI, 10);
 
     // 1. 9-col puc_stat (with orig_last_vbat) remains 100% compatible with existing 8-col consumers
     fs::write(

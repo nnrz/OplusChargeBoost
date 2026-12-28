@@ -40,9 +40,41 @@
       : d.CAPS_ADSP_VOOC_ASSIST === "1";
   }
 
+  function isA17(d) {
+    return !!d && d.PLATFORM_ROUTE === "a17-svooc-cap-only";
+  }
+
+  function parseA17Stat(d) {
+    var p = String((d && d.A17_STAT) || "").trim().split(/\s+/);
+    if (p.length !== 3) return { valid: false, ok: false, seen: 0, capped: 0 };
+    var okNum = Number(p[0]), seen = Number(p[1]), capped = Number(p[2]);
+    if ((okNum !== 0 && okNum !== 1) || !isFinite(seen) || !isFinite(capped) ||
+        seen < 0 || capped < 0 || Math.floor(seen) !== seen || Math.floor(capped) !== capped) {
+      return { valid: false, ok: false, seen: 0, capped: 0 };
+    }
+    return { valid: true, ok: okNum === 1, seen: seen, capped: capped };
+  }
+
+  function parseA17FullStat(d) {
+    var p = String((d && d.A17_FULL_STAT) || "").trim().split(/\s+/);
+    if (p.length !== 5) return { valid: false, ok: false, seen: 0, suppressed: 0, passed: 0, armed: false };
+    var okNum = Number(p[0]), seen = Number(p[1]), suppressed = Number(p[2]), passed = Number(p[3]), armedNum = Number(p[4]);
+    if ((okNum !== 0 && okNum !== 1) || (armedNum !== 0 && armedNum !== 1) ||
+        !isFinite(seen) || !isFinite(suppressed) || !isFinite(passed) ||
+        seen < 0 || suppressed < 0 || passed < 0 ||
+        Math.floor(seen) !== seen || Math.floor(suppressed) !== suppressed || Math.floor(passed) !== passed) {
+      return { valid: false, ok: false, seen: 0, suppressed: 0, passed: 0, armed: false };
+    }
+    return { valid: true, ok: okNum === 1, seen: seen, suppressed: suppressed, passed: passed, armed: armedNum === 1 };
+  }
+
   function liveProtoName(d) {
     var ct = String((d && d.CHARGE_TYPE) || "0");
     if (ct === "14") {
+      if (isA17(d)) {
+        if (d.CFG_SVOOC_CV_ENABLE !== "0" && d.CFG_VOOC_ENABLE !== "0") return "SVOOC (直连上限)";
+        return "SVOOC (原厂)";
+      }
       if (d && d.CFG_SVOOC_CV_ENABLE !== "0" && d.CFG_VOOC_ENABLE !== "0") {
         if (d.CAPS_AP_VOOCPHY === "1") return "SVOOC (AP 加速)";
         if (d.CAPS_ADSP_VOOC_ASSIST === "1") return "SVOOC (ADSP 温控)";
@@ -53,6 +85,9 @@
   }
 
   var PHASE_MAP = {
+    a17_direct:   { text: "SVOOC 直连限流", cls: "ok" },
+    a17_hold:     { text: "高温释放 · 交还原厂", cls: "warn" },
+    a17_wait:     { text: "直连钩子等待中", cls: "warn" },
     engaged:      { text: "模块接管", cls: "ok" },
     cv_only:      { text: "CV 只降不升", cls: "ok" },
     adsp_assist:  { text: "ADSP 温控解限", cls: "ok" },
@@ -1009,7 +1044,15 @@
       d.POLICY_ENGAGE_MAX_TEMP || "",
       d.POLICY_UFCS_LT_SVOOC || "",
       d.POLICY_UFCS_MAX_W || "",
-      d.POLICY_SVOOC_MAX_W || ""
+      d.POLICY_SVOOC_MAX_W || "",
+      d.PLATFORM_ROUTE || "",
+      d.A17_DIRECT_READY || "",
+      d.A17_STAT || "",
+      d.A17_FULL_GUARD || "",
+      d.A17_FULL_STAT || "",
+      d.SVC_PID || "",
+      d.SVOOC_IBUS_MA || "",
+      d.CFG_SVOOC_CAP_MAX || ""
     ].join("|");
     if (key === lastNoticeKey) return;
     lastNoticeKey = key;
@@ -1037,6 +1080,42 @@
     }
     if (d.MOD_DISABLED === "1") {
       pushNotice("warn", "模块在 KernelSU 中处于禁用状态。");
+    }
+    if (isA17(d)) {
+      var a17StN = parseA17Stat(d);
+      var a17FullN = parseA17FullStat(d);
+      var a17Ready = d.A17_DIRECT_READY === "1" && a17StN.valid && a17StN.ok;
+      var a17Ht = d.CTL_PHASE === "a17_hold" || d.CTL_PHASE === "high_temp" || d.HT_HOLD === "1";
+      var a17VoocOff = d.CFG_VOOC_ENABLE === "0" || d.CFG_SVOOC_CV_ENABLE === "0";
+      pushNotice("info", "Android 17 直连模式仅限制 SVOOC 请求电流上限，不运行恒压/温控反馈闭环；配置保存后约 2 秒由守护服务重读生效。");
+      if (num(d.SVC_PID, 0) <= 0) {
+        pushNotice("warn", "SVOOC 直连守护服务未运行，当前上限可能未释放；请重启控制服务或检查模块日志。");
+      }
+      if (!a17Ready) {
+        pushNotice("warn", "SVOOC 直连钩子未就绪（A17_STAT 无效或探针未注册），当前仅保留原厂充电策略。");
+      }
+      if (a17Ht) {
+        pushNotice("warn", "当前处于高温退回原厂状态，SVOOC 直连上限已释放；降温并达到恢复阈值后由守护服务自动恢复。");
+      }
+      if (a17VoocOff) {
+        pushNotice("warn", "SVOOC 直连上限当前已停用（VOOC_ENABLE=0 或 SVOOC_CV_ENABLE=0），不修改原厂充电策略。");
+      } else if (a17Ready && !a17Ht && num(d.SVOOC_IBUS_MA, 0) < 300) {
+        pushNotice("info", "SVOOC 直连上限当前待机（未施加封顶）；满足充电与温度条件后会按配置上限校准。");
+      }
+      if (d.A17_FULL_GUARD === "1") {
+        if (!a17FullN.valid || !a17FullN.ok) {
+          pushNotice("warn", "低电流满充保护已请求但当前不可用（A17_FULL_STAT 无效或探针未就绪），不会拦截原厂满充通知。");
+        } else if (a17FullN.armed) {
+          pushNotice("info", "低电流满充保护租约有效：观测 " + a17FullN.seen + " 次 / 拦截 " + a17FullN.suppressed + " 次 / 放行 " + a17FullN.passed + " 次（仅在 <43°C、≤4350mV、≤90% SOC 等安全条件下续租）。");
+        } else {
+          pushNotice("warn", "低电流满充保护已请求但租约未激活（等待安全充电条件或服务未续租），原厂满充通知保持生效。");
+        }
+      } else {
+        pushNotice("info", "低电流满充保护默认关闭（a17_full_guard=0）；原厂满充通知保持生效。启用需 root 写 /sys/module/cvchg/parameters/a17_full_guard=1。");
+      }
+      mountNotices(host);
+      mountNotices(tuningHost);
+      return;
     }
     var fastProtoOn = d.CFG_UFCS_ENABLE === "1" || d.CFG_PPS_ENABLE === "1" || (d.CFG_VOOC_ENABLE === "1" && canUseSvoocAccel(d));
     if (!isHt && fastProtoOn) {
@@ -1123,7 +1202,20 @@
     setText("realSocVal", d.BATT_SOC || "—");
 
     var hookText = "自动待机";
-    if (!ctx.hookLoaded) {
+    var a17StO = ctx.a17 ? parseA17Stat(d) : null;
+    if (ctx.a17) {
+      if (ctx.isHt) {
+        hookText = "高温释放 · 已交还原厂";
+      } else if (!ctx.hookLoaded || d.A17_DIRECT_READY !== "1" || !a17StO.valid || !a17StO.ok) {
+        hookText = "直连钩子未就绪";
+      } else if (d.CFG_VOOC_ENABLE === "0" || d.CFG_SVOOC_CV_ENABLE === "0") {
+        hookText = "SVOOC 上限已停用";
+      } else if (num(d.SVOOC_IBUS_MA, 0) < 300) {
+        hookText = "直连待机（未施加封顶）";
+      } else {
+        hookText = "SVOOC 直连上限 " + d.SVOOC_IBUS_MA + " mA";
+      }
+    } else if (!ctx.hookLoaded) {
       hookText = "未加载";
     } else if (ctx.isHt) {
       hookText = "高温退回";
@@ -1148,6 +1240,12 @@
       }
     }
     setText("hookVal", hookText);
+    if (ctx.a17) {
+      setText("a17CapVal", d.SVOOC_IBUS_MA || "0");
+      setText("a17ReadyText", (d.A17_DIRECT_READY === "1" && a17StO.valid && a17StO.ok) ? "已注册" : "未就绪");
+      setText("a17SeenVal", a17StO.valid ? String(a17StO.seen) : "—");
+      setText("a17CappedVal", a17StO.valid ? String(a17StO.capped) : "—");
+    }
 
     setText("vbatVal", d.VBAT_MV || "—");
     setText("ibatVal", d.IBAT_MA || "—");
@@ -1173,9 +1271,18 @@
     setText("thermalPred", hasThermalPred ? (num(d.THERMAL_PRED, 0) / 10).toFixed(1) : "—");
 
     // 首页服务状态 & 清节点按钮运行态禁用
-    setText("svcSummary",
-      (ctx.svcUp ? "守护运行中" : "守护未运行") + " · " +
-      (ctx.zwUp ? "控制器接管线程活跃" : (ctx.cwUp ? "Netlink 等待插电" : "控制器空闲")));
+    if (ctx.a17) {
+      var a17StS = parseA17Stat(d);
+      var a17HookTxt = ctx.isHt ? "高温已释放"
+        : ((d.A17_DIRECT_READY === "1" && a17StS.valid && a17StS.ok) ? "钩子就绪" : "钩子未就绪");
+      setText("svcSummary", ctx.svcUp
+        ? ("直连守护运行中 · 每 2s 校准上限 · " + a17HookTxt)
+        : "直连守护未运行 · 上限可能未释放");
+    } else {
+      setText("svcSummary",
+        (ctx.svcUp ? "守护运行中" : "守护未运行") + " · " +
+        (ctx.zwUp ? "控制器接管线程活跃" : (ctx.cwUp ? "Netlink 等待插电" : "控制器空闲")));
+    }
 
     var clearBtn = $("clearNodesBtn");
     var clearHint = $("clearNodesHint");
@@ -1187,6 +1294,32 @@
   }
 
   function renderTuningPills(d, ctx) {
+    if (ctx.a17) {
+      var a17VoocOn = d.CFG_VOOC_ENABLE === "1";
+      if ($("voocSwitch")) $("voocSwitch").disabled = false;
+      var vp = $("voocNodePill");
+      if (vp) {
+        vp.className = "mini-tag";
+        if (ctx.isHt) {
+          vp.classList.add("amber");
+          vp.textContent = "高温已释放";
+        } else if (!a17VoocOn || d.CFG_SVOOC_CV_ENABLE === "0") {
+          vp.classList.add("gray");
+          vp.textContent = "直连上限已停用";
+        } else if (d.A17_DIRECT_READY !== "1") {
+          vp.classList.add("amber");
+          vp.textContent = "钩子未就绪";
+        } else if (num(d.SVOOC_IBUS_MA, 0) >= 300) {
+          vp.classList.add("green");
+          vp.textContent = "直连上限 " + d.SVOOC_IBUS_MA + " mA";
+        } else {
+          vp.classList.add("amber");
+          vp.textContent = "直连待机";
+        }
+      }
+      setText("voocDesc", "Android 17 直连模式：开启后由守护服务按 SVOOC_CAP_MAX 限制请求电流；关闭后立即释放上限并交还原厂。");
+      return;
+    }
     var ufcsOn = d.CFG_UFCS_ENABLE === "1";
     var voocOn = d.CFG_VOOC_ENABLE === "1";
     var ppsOn  = d.CFG_PPS_ENABLE === "1";
@@ -1294,7 +1427,50 @@
     setText("ladderResetHint", ladderStateText(d, false));
   }
 
+  function renderA17DiagMetrics(d, ctx) {
+    if ($("diagDeviceSub")) {
+      var parts = [];
+      if (d.KMI_KEY && d.KMI_KEY !== "unknown") parts.push(d.KMI_KEY);
+      if (d.DEVICE_MODEL) parts.push(d.DEVICE_MODEL);
+      parts.push("Android 17 直连限流");
+      $("diagDeviceSub").textContent = parts.join(" · ");
+    }
+    var st = parseA17Stat(d);
+    var hookOk = d.A17_DIRECT_READY === "1" && st.valid && st.ok;
+    renderKvTwoLine($("a17DiagService"),
+      ctx.svcUp ? ("直连守护 #" + d.SVC_PID) : "直连守护未运行",
+      ctx.svcUp ? "每 2s 重读配置并校准上限" : "上限可能未释放，请重启服务");
+    renderKvTwoLine($("a17DiagHook"), hookOk ? "已注册" : "未就绪",
+      st.valid ? ("A17_STAT ok=" + (st.ok ? 1 : 0) + " · seen=" + st.seen + " · capped=" + st.capped)
+        : "A17_STAT 无效或缺失");
+    var capNow = num(d.SVOOC_IBUS_MA, 0);
+    var capOff = d.CFG_VOOC_ENABLE === "0" || d.CFG_SVOOC_CV_ENABLE === "0";
+    renderKvTwoLine($("a17DiagCap"), capNow > 0 ? (capNow + " mA") : "未施加",
+      "配置上限 " + (d.CFG_SVOOC_CAP_MAX || "—") + " mA" + (capOff ? " · 已停用" : ""));
+    renderKvTwoLine($("a17DiagStats"),
+      st.valid ? ("触发 " + st.seen + " 次 / 压低 " + st.capped + " 次") : "—",
+      "钩子观测 / 实际封顶次数");
+    var fg = parseA17FullStat(d);
+    var guardReq = d.A17_FULL_GUARD === "1";
+    var guardMain = !guardReq ? "默认关闭（原厂生效）"
+      : ((!fg.valid || !fg.ok) ? "请求开启 · 不可用"
+        : (fg.armed ? "租约有效 · 拦截中" : "请求开启 · 租约未激活"));
+    var guardSub = fg.valid
+      ? ("观测 " + fg.seen + " · 拦截 " + fg.suppressed + " · 放行 " + fg.passed + (guardReq ? "" : " · a17_full_guard=0"))
+      : "A17_FULL_STAT 缺失或无效";
+    renderKvTwoLine($("a17DiagGuard"), guardMain, guardSub);
+    var maxT = (num(d.CFG_ENGAGE_MAX_TEMP, 495) / 10).toFixed(1);
+    var resT = (num(d.CFG_ENGAGE_RESUME_TEMP, 475) / 10).toFixed(1);
+    renderKvTwoLine($("a17DiagTemp"),
+      ctx.isHt ? "高温释放中 · 已交还原厂" : "温控门控正常",
+      "退回 ≥" + maxT + "°C · 恢复 ≤" + resT + "°C");
+  }
+
   function renderDiagMetrics(d, ctx) {
+    if (ctx.a17) {
+      renderA17DiagMetrics(d, ctx);
+      return;
+    }
     if ($("diagDeviceSub")) {
       var parts = [];
       if (d.KMI_KEY && d.KMI_KEY !== "unknown") parts.push(d.KMI_KEY);
@@ -1498,6 +1674,7 @@
     state.status = d;
     syncPolicyConstraints(d);
     var ctx = {
+      a17: isA17(d),
       isHt: d.CTL_PHASE === "high_temp" || d.HT_HOLD === "1",
       isBypass: d.CTL_PHASE === "bypass" || d.PLC_BYPASS === "1",
       hookLoaded: d.HOOK_LOADED === "1",
@@ -1505,6 +1682,8 @@
       zwUp: num(d.ZW_PID, 0) > 0,
       cwUp: num(d.CW_PID, 0) > 0
     };
+    if (ctx.a17 && d.CTL_PHASE === "a17_hold") ctx.isHt = true;
+    document.body.classList.toggle("a17-direct", ctx.a17);
 
     renderOverviewStatus(d, ctx);
     renderTuningPills(d, ctx);
@@ -1775,6 +1954,8 @@
           toast("配置已保存；当前处于高温退回原厂状态，降温恢复后自动生效");
         } else if (kv.REPLUG_REQUIRED === "1") {
           toast("配置已保存，请物理重新拔插充电器使其生效");
+        } else if (isA17(state.status)) {
+          toast("配置已保存，约 2 秒内由直连守护生效");
         } else {
           toast("配置已应用并生效");
         }
@@ -2124,6 +2305,7 @@
   }
 
   async function loadNodes() {
+    if (isA17(state.status)) return true;
     var res = await execAsync(sh("nodes"));
     var kv = parseKV(res.out);
     if (!isCmdOk(res, kv)) {
@@ -3033,6 +3215,11 @@
       if (!state.status) return;
       var el = $(switchId);
       if (el && el.disabled) return;
+      if (isA17(state.status)) {
+        if (switchId !== "voocSwitch") return;
+        togglePendingSwitch("voocSwitch");
+        return;
+      }
       var nextOn = !isSwitchOn(switchId);
       if (!nextOn) {
         var uAfter = switchId === "ufcsSwitch" ? false : isSwitchOn("ufcsSwitch");
@@ -3125,7 +3312,12 @@
     // Tab 1 服务与安全运维按钮
     onEl("restartSvcBtn", "click", function () {
       if (state.busy) return;
-      openModal("重启控制服务", "将停止当前控制器并清理全部强控节点与内核钩子后重新拉起后台守护进程（cvchg service，已启动系统将立即重连监听）。是否继续？", function () {
+      var a17Restart = isA17(state.status);
+      openModal("重启控制服务",
+        a17Restart
+          ? "将停止当前守护并清零 SVOOC 直连上限与内核钩子后重新拉起后台服务；重启期间交还原厂充电。是否继续？"
+          : "将停止当前控制器并清理全部强控节点与内核钩子后重新拉起后台守护进程（cvchg service，已启动系统将立即重连监听）。是否继续？",
+        function () {
         enqueueMutation(async function () {
           setBusy(true);
           mutationGen++;
@@ -3145,7 +3337,12 @@
 
     onEl("stopClearBtn", "click", function () {
       if (state.busy) return;
-      openModal("停用并释放节点", "将停止所有后台服务、清零全部强控 votable 节点与内核钩子并恢复 mmi=1，立即退回原厂充电策略（不卸载模块）。", function () {
+      var a17Stop = isA17(state.status);
+      openModal("停用并释放节点",
+        a17Stop
+          ? "将停止所有后台服务、清零 SVOOC 直连上限并释放内核钩子，立即退回原厂充电策略（不卸载模块）。"
+          : "将停止所有后台服务、清零全部强控 votable 节点与内核钩子并恢复 mmi=1，立即退回原厂充电策略（不卸载模块）。",
+        function () {
         enqueueMutation(async function () {
           setBusy(true);
           mutationGen++;
@@ -3157,7 +3354,7 @@
               await loadStatus(true);
               return;
             }
-            toast("已停用模块接管并释放全部强控节点");
+            toast(a17Stop ? "已停用直连守护并释放 SVOOC 上限" : "已停用模块接管并释放全部强控节点");
             await loadStatus(true);
           } finally { setBusy(false); }
         });
@@ -3188,7 +3385,12 @@
 
     onEl("resetConfBtn", "click", function () {
       if (state.busy) return;
-      openModal("恢复默认配置", "将把 cvchg.conf 重置为默认参数（智能温控 45.0°C + UFCS/VOOC/PPS 全开）。确认重置？", function () {
+      var a17Reset = isA17(state.status);
+      openModal("恢复默认配置",
+        a17Reset
+          ? "将把 cvchg.conf 重置为默认参数（SVOOC 上限恢复默认、VOOC 开启）。确认重置？"
+          : "将把 cvchg.conf 重置为默认参数（智能温控 45.0°C + UFCS/VOOC/PPS 全开）。确认重置？",
+        function () {
         enqueueMutation(async function () {
           setBusy(true);
           mutationGen++;
@@ -3207,7 +3409,7 @@
             } else if (kv.REPLUG_REQUIRED === "1") {
               toast("已恢复默认配置，请物理重新拔插充电器使其生效");
             } else {
-              toast("已恢复默认配置");
+              toast(a17Reset ? "已恢复默认配置，约 2 秒内生效" : "已恢复默认配置");
             }
             await loadStatus(true);
           } finally { setBusy(false); }

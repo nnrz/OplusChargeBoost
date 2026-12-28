@@ -9,13 +9,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use crate::config::{conf_write_default_for_policy, load_config_and_policy, Config};
 use crate::control::read_effective_temp_bounds;
 use crate::device::{
-    a17_direct_hook_ready, a17_direct_stat, platform_preflight, select_ko_for_kernel, DevicePolicy,
-    KoSelection, PlatformCaps, PlatformRoute,
+    a17_direct_hook_ready, a17_direct_stat, a17_full_guard_requested, a17_full_stat,
+    platform_preflight, select_ko_for_kernel, DevicePolicy, KoSelection, PlatformCaps, PlatformRoute,
 };
 use crate::netlink::wait_for_charger;
 use crate::sys::{
@@ -979,6 +979,100 @@ pub(crate) fn latch_high_temp_hold(
     active
 }
 
+pub(crate) const A17_FULL_RENEW_MS: u64 = 2000;
+pub(crate) const A17_FULL_LEASE_MS: u64 = 6000;
+pub(crate) const A17_FULL_TEMP_MIN_01C: i64 = 150;
+pub(crate) const A17_FULL_TEMP_MAX_01C: i64 = 430;
+pub(crate) const A17_FULL_VBAT_MAX_MV: i64 = 4350;
+pub(crate) const A17_FULL_SOC_MAX: i64 = 90;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct A17FullGuardObs {
+    pub guard_ready: bool,
+    pub vooc_enabled: bool,
+    pub cap_valid: bool,
+    pub wired_online: bool,
+    pub high_temp_hold: bool,
+    pub batt_temp_01c: Option<i64>,
+    pub vbat_mv: Option<i64>,
+    pub ui_soc: Option<i64>,
+    pub batt_soc: Option<i64>,
+}
+
+/// Fail-closed safety gate for the A17 low-current FULL notification guard.
+/// The guard is only armed below 43.0C, at <=4350mV and <=90% SOC while
+/// charging with a valid VOOC/SVOOC cap and without a high-temperature hold.
+pub(crate) fn a17_full_guard_safe(obs: &A17FullGuardObs) -> bool {
+    if !obs.guard_ready
+        || !obs.vooc_enabled
+        || !obs.cap_valid
+        || !obs.wired_online
+        || obs.high_temp_hold
+    {
+        return false;
+    }
+    let Some(temp) = obs.batt_temp_01c else {
+        return false;
+    };
+    if !(A17_FULL_TEMP_MIN_01C..A17_FULL_TEMP_MAX_01C).contains(&temp) {
+        return false;
+    }
+    let Some(vbat) = obs.vbat_mv else {
+        return false;
+    };
+    if vbat <= 0 || vbat > A17_FULL_VBAT_MAX_MV {
+        return false;
+    }
+    let (Some(ui_soc), Some(batt_soc)) = (obs.ui_soc, obs.batt_soc) else {
+        return false;
+    };
+    if ui_soc < 0 || batt_soc < 0 || ui_soc > A17_FULL_SOC_MAX || batt_soc > A17_FULL_SOC_MAX {
+        return false;
+    }
+    true
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum A17FullGuardAction {
+    None,
+    Renew,
+}
+
+/// Pure renewal cadence/lease helper; tests drive it with a virtual clock.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct A17FullGuardLease {
+    last_renew_ms: Option<u64>,
+}
+
+impl A17FullGuardLease {
+    pub(crate) fn observe(&mut self, now_ms: u64, opt_in: bool, safe: bool) -> A17FullGuardAction {
+        if !opt_in {
+            self.last_renew_ms = None;
+            return A17FullGuardAction::None;
+        }
+        if !safe {
+            return A17FullGuardAction::None;
+        }
+        if self
+            .last_renew_ms
+            .map_or(true, |last| now_ms.saturating_sub(last) >= A17_FULL_RENEW_MS)
+        {
+            self.last_renew_ms = Some(now_ms);
+            return A17FullGuardAction::Renew;
+        }
+        A17FullGuardAction::None
+    }
+
+    pub(crate) fn active(&self, now_ms: u64) -> bool {
+        self.last_renew_ms
+            .map_or(false, |last| now_ms.saturating_sub(last) < A17_FULL_LEASE_MS)
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.last_renew_ms = None;
+    }
+}
+
 /// Android17 direct route: cap-only SVOOC control, never the full voter feedback loop.
 fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -> i32 {
     if !env.conf_path.is_file() {
@@ -997,6 +1091,7 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
     apply_ko_load_plan(env, log_path, &osrel);
     if !a17_direct_hook_ready(env) {
         let _ = crate::sys::cv_set(env, "svooc_ibus_ma", "0");
+        let _ = crate::sys::cv_set(env, "a17_full_guard", "0");
         append_log(
             log_path,
             "A17_DIRECT_HOOK_UNAVAILABLE; exiting without control (a17_stat missing/ok=0 or exact-KMI module missing)",
@@ -1010,12 +1105,18 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
 
     let mut applied: Option<i64> = None;
     let mut last_failed: Option<i64> = None;
+    let loop_start = Instant::now();
+    let mut full_lease = A17FullGuardLease::default();
+    let mut full_active_last = false;
+    let mut full_blocked_logged = false;
+    let mut full_error_logged = false;
     loop {
         if SVC_STOP.load(Ordering::Relaxed) {
             break;
         }
         if !a17_direct_stat(env).is_some_and(|(ok, _, _)| ok) {
             let _ = crate::sys::cv_set(env, "svooc_ibus_ma", "0");
+            let _ = crate::sys::cv_set(env, "a17_full_guard", "0");
             append_log(
                 log_path,
                 "A17_DIRECT_HOOK_LOST (a17_stat missing/ok=0); clearing cap and exiting",
@@ -1064,12 +1165,84 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
                 );
             }
         }
+        let now_ms = loop_start.elapsed().as_millis() as u64;
+        let full_stat = a17_full_stat(env);
+        let full_ready = full_stat.as_ref().is_some_and(|(ok, _, _, _, _)| *ok);
+        let full_opt_in = a17_full_guard_requested(env) == 1;
+        let full_obs = A17FullGuardObs {
+            guard_ready: full_ready,
+            vooc_enabled: cfg.vooc_enable == 1 && cfg.svooc_cv_enable == 1,
+            cap_valid: (300..=12700).contains(&desired),
+            wired_online: batt.as_ref().is_some_and(|b| b.wired_online == 1),
+            high_temp_hold: hold,
+            batt_temp_01c: bt,
+            vbat_mv: batt.as_ref().map(|b| b.vbat_mv),
+            ui_soc: batt.as_ref().map(|b| b.ui_soc),
+            batt_soc: batt.as_ref().map(|b| b.batt_soc),
+        };
+        let full_safe = a17_full_guard_safe(&full_obs);
+        let was_active = full_active_last;
+        let full_action = full_lease.observe(now_ms, full_opt_in, full_safe);
+        let full_active = full_lease.active(now_ms);
+        if was_active && !full_active {
+            append_log(
+                log_path,
+                "a17 full guard released (lease expired or disabled); original FULL notify path restored",
+            );
+        }
+        full_active_last = full_active;
+        if full_opt_in && !full_safe && !full_blocked_logged {
+            append_log(
+                log_path,
+                &format!(
+                    "a17 full guard not renewed (safe=false): guard_ready={} vooc={} cap_valid={} online={} hold={} temp={:?} vbat={:?} ui_soc={:?} batt_soc={:?}",
+                    u8::from(full_obs.guard_ready),
+                    u8::from(full_obs.vooc_enabled),
+                    u8::from(full_obs.cap_valid),
+                    u8::from(full_obs.wired_online),
+                    u8::from(full_obs.high_temp_hold),
+                    full_obs.batt_temp_01c,
+                    full_obs.vbat_mv,
+                    full_obs.ui_soc,
+                    full_obs.batt_soc
+                ),
+            );
+            full_blocked_logged = true;
+        } else if full_safe {
+            full_blocked_logged = false;
+        }
+        if full_action == A17FullGuardAction::Renew {
+            if crate::sys::cv_set(env, "a17_full_guard", "1") {
+                if !was_active {
+                    append_log(
+                        log_path,
+                        &format!(
+                            "a17 full guard armed: lease={}ms renew={}ms temp={:?} vbat={:?} soc={:?}",
+                            A17_FULL_LEASE_MS,
+                            A17_FULL_RENEW_MS,
+                            full_obs.batt_temp_01c,
+                            full_obs.vbat_mv,
+                            full_obs.ui_soc.zip(full_obs.batt_soc)
+                        ),
+                    );
+                }
+                full_error_logged = false;
+            } else if !full_error_logged {
+                append_log(
+                    log_path,
+                    "a17 full guard renew failed: a17_full_guard=1 write rejected (guard hook not ready or module mismatch)",
+                );
+                full_error_logged = true;
+            }
+        }
         sleep_stop_aware(2000);
     }
     let _ = crate::sys::cv_set(env, "svooc_ibus_ma", "0");
+    let _ = crate::sys::cv_set(env, "a17_full_guard", "0");
+    full_lease.clear();
     append_log(
         log_path,
-        "a17 direct service stopping; svooc_ibus_ma restored to 0",
+        "a17 direct service stopping; svooc_ibus_ma and a17_full_guard restored to 0",
     );
     0
 }

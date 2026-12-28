@@ -1668,3 +1668,7 @@ html.modal-open, body.modal-open { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .coui-dock, .coui-sheet, .tab-panel, .top-icon-pair, .top-save-group { transition-duration: 0.01ms !important; }
 }
+
+/* A17 direct cap-only route: keep legacy voter controls out of the way. */
+body.a17-direct .a17-legacy { display: none !important; }
+body:not(.a17-direct) .a17-only { display: none !important; }

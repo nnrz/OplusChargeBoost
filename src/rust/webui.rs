@@ -15,7 +15,9 @@ use crate::config::{conf_update_keys, conf_write_default, load_config_and_policy
 use crate::control::{
     effective_temp_bounds_with_svooc, parse_svooc_stat, parse_warm_stat, read_effective_temp_bounds,
 };
-use crate::device::{platform_preflight, DevicePolicy, PlatformCaps};
+use crate::device::{
+    a17_direct_stat, platform_preflight, DevicePolicy, PlatformCaps, PlatformRoute,
+};
 use crate::power::cap_for_proto;
 use crate::sys::{
     clear_all_forces, clear_control_forces, clear_kernel_hooks, cvchg_loaded, find_cmd,
@@ -250,6 +252,8 @@ pub fn cmd_status(env: &SysEnv) -> String {
     let svooc_stat = read_trimmed(&env.cvchg_param_dir.join("svooc_stat")).unwrap_or_default();
     let tfg_stat = read_trimmed(&env.cvchg_param_dir.join("tfg_stat")).unwrap_or_default();
     let a17_stat = read_trimmed(&env.cvchg_param_dir.join("a17_stat")).unwrap_or_default();
+    let a17_full_guard = read_trimmed(&env.cvchg_param_dir.join("a17_full_guard")).unwrap_or_default();
+    let a17_full_stat = read_trimmed(&env.cvchg_param_dir.join("a17_full_stat")).unwrap_or_default();
 
     let mut puc_patched: u64 = 0;
     let mut puc_skipped: u64 = 0;
@@ -459,6 +463,13 @@ pub fn cmd_status(env: &SysEnv) -> String {
     let pps_dis_val = read_vot("PPS_DISABLE", "force_val");
 
     let caps = PlatformCaps::probe(env);
+    let platform_route = match platform_preflight(env) {
+        Ok(PlatformRoute::Voter) => "voter",
+        Ok(PlatformRoute::A17DirectSvoocCap { .. }) => "a17-svooc-cap-only",
+        Err(_) => "unsupported",
+    };
+    let is_a17_direct = platform_route == "a17-svooc-cap-only";
+    let a17_direct_ready = u8::from(a17_direct_stat(env).is_some_and(|(ok, _, _)| ok));
     let active_ct = (chgtype > 0).then_some(chgtype);
     let svooc_active_policy = chgtype == 14
         && cfg.vooc_enable == 1
@@ -477,7 +488,17 @@ pub fn cmd_status(env: &SysEnv) -> String {
     let (plc_active, plc_status) = plc_bypass_status(env);
 
     let proto_managed = chgtype == 8 || chgtype == 15 || svooc_active_policy;
-    let ctl_phase: String = if pids.svc_pid == 0 && pids.ctl_pid == 0 {
+    let ctl_phase: String = if is_a17_direct {
+        if pids.svc_pid == 0 {
+            "stopped".into()
+        } else if ht_hold {
+            "a17_hold".into()
+        } else if a17_direct_ready == 1 {
+            "a17_direct".into()
+        } else {
+            "a17_wait".into()
+        }
+    } else if pids.svc_pid == 0 && pids.ctl_pid == 0 {
         "stopped".into()
     } else if pids.wait_pid != 0 && pids.ctl_pid == 0 {
         "waiting_plug".into()
@@ -658,6 +679,10 @@ pub fn cmd_status(env: &SysEnv) -> String {
     out.push_str(&format!("SVOOC_STAT={}\n", svooc_stat));
     out.push_str(&format!("TFG_STAT={}\n", tfg_stat));
     out.push_str(&format!("A17_STAT={}\n", a17_stat));
+    out.push_str(&format!("PLATFORM_ROUTE={}\n", platform_route));
+    out.push_str(&format!("A17_DIRECT_READY={}\n", a17_direct_ready));
+    out.push_str(&format!("A17_FULL_GUARD={}\n", a17_full_guard));
+    out.push_str(&format!("A17_FULL_STAT={}\n", a17_full_stat));
     out.push_str(&format!("PUC_PATCHED={}\n", puc_patched));
     out.push_str(&format!("PUC_SKIPPED={}\n", puc_skipped));
     out.push_str(&format!("VBAT_MV={}\n", vbat_mv));
@@ -948,6 +973,19 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
     let ht_active = read_ht_active_fast(env, pids.ctl_pid);
     let ht_hold = ht_hold_status(env, &cfg, &policy, None, None, pids.ctl_pid, ht_active);
 
+    // A17 direct mode has no legacy controller/votable backend. The service
+    // re-reads conf every tick, so a config change must not touch old nodes or
+    // demand a replug after a harmless no-op sync.
+    if matches!(platform_preflight(env), Ok(PlatformRoute::A17DirectSvoocCap { .. })) {
+        return (
+            0,
+            format!(
+                "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED=0\nDEFERRED_HIGH_TEMP={}\n",
+                u8::from(ht_hold)
+            ),
+        );
+    }
+
     let mut replug = 0u8;
     let mut deferred_ht = 0u8;
 
@@ -1013,6 +1051,16 @@ pub fn cmd_reset_conf(env: &SysEnv) -> (i32, String) {
     let pids = find_module_pids_fast(env);
     let ht_active = read_ht_active_fast(env, pids.ctl_pid);
     let ht_hold = ht_hold_status(env, &cfg, &policy, None, None, pids.ctl_pid, ht_active);
+
+    if matches!(platform_preflight(env), Ok(PlatformRoute::A17DirectSvoocCap { .. })) {
+        return (
+            0,
+            format!(
+                "RESULT=ok\nCODE=ok\nREPLUG_REQUIRED=0\nDEFERRED_HIGH_TEMP={}\n",
+                u8::from(ht_hold)
+            ),
+        );
+    }
 
     let mut deferred_ht = 0u8;
     if ht_hold {

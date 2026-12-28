@@ -1570,6 +1570,35 @@ pub fn a17_direct_hook_ready(env: &SysEnv) -> bool {
         && a17_direct_stat(env).is_some_and(|(ok, _, _)| ok)
 }
 
+/// Read the A17 low-current FULL guard stat: `ok seen suppressed passed armed`.
+pub fn a17_full_stat(env: &SysEnv) -> Option<(bool, i64, i64, i64, bool)> {
+    let raw = read_trimmed(&env.cvchg_param_dir.join("a17_full_stat"))?;
+    let mut parts = raw.split_whitespace();
+    let ok = parse_i64_strict(parts.next()?)?;
+    let seen = parse_i64_strict(parts.next()?)?;
+    let suppressed = parse_i64_strict(parts.next()?)?;
+    let passed = parse_i64_strict(parts.next()?)?;
+    let armed = parse_i64_strict(parts.next()?)?;
+    if parts.next().is_some()
+        || (ok != 0 && ok != 1)
+        || (armed != 0 && armed != 1)
+        || seen < 0
+        || suppressed < 0
+        || passed < 0
+    {
+        return None;
+    }
+    Some((ok == 1, seen, suppressed, passed, armed == 1))
+}
+
+/// User/root opt-in request for the A17 low-current FULL guard (0=off, 1=renew lease).
+pub fn a17_full_guard_requested(env: &SysEnv) -> i64 {
+    read_trimmed(&env.cvchg_param_dir.join("a17_full_guard"))
+        .and_then(|s| parse_i64_strict(&s))
+        .filter(|&v| v == 0 || v == 1)
+        .unwrap_or(0)
+}
+
 /// Installer/service/config preflight: strict voter route first, then exact-KMI
 /// Android17 direct cap route. Full feedback control remains voter-only.
 pub fn platform_preflight(env: &SysEnv) -> Result<PlatformRoute, String> {
