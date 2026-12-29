@@ -77,11 +77,17 @@ export function csvEpoch(name: string): number {
   return m ? Number(m[1]) : 0;
 }
 
-export function parseCsvListEntries(csvLines: string[], filterEmptyCsv = true) {
+export function parseCsvListEntries(csvLines: string[], filterEmptyCsv = true, activeCsv = '') {
   const { all } = parseCsvListLines(csvLines);
   const sorted = [...all].sort((a, b) => csvEpoch(b.name) - csvEpoch(a.name));
-  const empty = sorted.filter((x) => x.rows <= 1);
-  const visible = filterEmptyCsv ? sorted.filter((x) => x.rows > 1) : sorted;
+  // The currently recording session is NEVER treated as a disposable empty session.
+  const empty = sorted.filter((x) => x.rows <= 1 && x.name !== activeCsv);
+  const filtered = filterEmptyCsv ? sorted.filter((x) => x.rows > 1 || x.name === activeCsv) : sorted;
+  // Always pin the live recording session first so the user sees charging in real time.
+  const activeEntry = activeCsv ? all.find((x) => x.name === activeCsv) : undefined;
+  const visible = activeEntry
+    ? [activeEntry, ...filtered.filter((x) => x.name !== activeCsv)]
+    : filtered;
   return { all: sorted, visible, empty };
 }
 

@@ -1245,13 +1245,19 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
             }
         }
         if let Some(b) = batt.as_ref() {
-            let note: &'static str = if hold {
-                "a17_hold"
-            } else if desired > 0 {
-                "a17_direct"
-            } else {
-                "a17_wait"
-            };
+            // Only label as an active SVOOC direct-cap session when the charger is
+            // genuinely in SVOOC/VOOC fast charge (charge_type == 14) and delivering
+            // current into the battery. Plain USB / PD charging or unplugged idle
+            // states record a17_wait with target_ma=0 so curves never fake 6000 mA.
+            let is_fast_charge = b.charge_type == 14 && (b.wired_online == 1 || b.ibat_raw < -50);
+            let (note, sample_target, engaged, phase): (&'static str, i64, bool, &'static str) =
+                if hold {
+                    ("a17_hold", 0, false, "high_temp")
+                } else if is_fast_charge && desired > 0 {
+                    ("a17_direct", desired, true, "engaged")
+                } else {
+                    ("a17_wait", 0, false, "idle")
+                };
             let sample = SessionSample {
                 soc: b.ui_soc,
                 vbat_mv: b.vbat_mv,
@@ -1259,10 +1265,10 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
                 temp01: b.batt_temp,
                 vbus_mv: b.wired_vbus_mv,
                 chgtype: b.charge_type,
-                target_ma: desired,
+                target_ma: sample_target,
                 note,
-                phase: if hold { "high_temp" } else if desired > 0 { "engaged" } else { "idle" },
-                engaged: desired > 0 && !hold,
+                phase,
+                engaged,
                 cv_only: false,
                 ceiling_ma: desired,
                 thermal_pred: 0,

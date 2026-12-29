@@ -34,13 +34,31 @@ pub struct SessionSample {
     pub proto_replug_mask: u8,
 }
 
-fn compress_old_csvs(log_dir: &Path, current_csv: &Path) {
+fn compress_old_csvs(log_dir: &Path, current_csv: &Path, protected_csv: &str) {
     let gzip_cmd = find_cmd("gzip");
     let Ok(entries) = fs::read_dir(log_dir) else { return };
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0i64, |d| d.as_secs() as i64);
     for entry in entries.flatten() {
         let p = entry.path();
         let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if name == protected_csv {
+            continue;
+        }
+        // Only compress sessions whose epoch filename is more than 30s old AND
+        // whose mtime is also not actively being appended to right now.
         if p != current_csv && p.is_file() && name.starts_with("cvchg-run-") && name.ends_with(".csv") {
+            let epoch_old = name
+                .strip_prefix("cvchg-run-")
+                .and_then(|s| s.strip_suffix(".csv"))
+                .and_then(|s| s.parse::<i64>().ok())
+                .map_or(true, |ep| now_secs - ep > 30);
+            if !epoch_old {
+                continue;
+            }
+            // A live SessionCsvLogger session never exceeds 30s with <3 lines, so any
+            // session older than 30s by epoch filename is finished and safe to archive.
             let n = fs::read_to_string(&p).map_or(0, |s| s.lines().count());
             if n <= 2 {
                 let _ = fs::remove_file(&p);
@@ -58,32 +76,44 @@ pub struct SessionCsvLogger {
     last_state: String,
     owns_state: bool,
     closed: bool,
+    series_name: String,
 }
 
 impl SessionCsvLogger {
+
     pub fn new(env: &SysEnv, series: CellSeries) -> Self {
         let _ = fs::create_dir_all(&env.log_dir);
-        let _ = fs::create_dir_all(env.mod_dir.join("logs"));
+        let protected = crate::webui::state_file_csv_name(env);
         let csv_path = env.log_dir.join(format!("cvchg-run-{}.csv", epoch_secs()));
-        compress_old_csvs(&env.log_dir, &csv_path);
-        let _ = fs::write(
-            &csv_path,
-            format!(
-                "{}{},init,,,,,,,start series={}\n",
-                SESSION_CSV_HEADER,
-                epoch_secs_f64(),
-                series.as_str()
-            ),
-        );
-        let csv_file = OpenOptions::new().create(true).append(true).open(&csv_path).ok();
-        Self {
+        compress_old_csvs(&env.log_dir, &csv_path, &protected);
+        let series_name = series.as_str().to_string();
+        let mut s = Self {
             csv_path,
             state_path: env.state_file(),
-            csv_file,
+            csv_file: None,
             last_state: String::new(),
             owns_state: false,
             closed: false,
-        }
+            series_name,
+        };
+        s.reopen_or_init_csv(true);
+        s
+    }
+
+    fn reopen_or_init_csv(&mut self, force_init: bool) {
+        self.csv_file = None;
+        let header = format!(
+            "{}{},init,,,,,,,start series={}\n",
+            SESSION_CSV_HEADER,
+            epoch_secs_f64(),
+            self.series_name
+        );
+        let _ = if force_init || !self.csv_path.is_file() {
+            fs::write(&self.csv_path, header)
+        } else {
+            Ok(())
+        };
+        self.csv_file = OpenOptions::new().create(true).append(true).open(&self.csv_path).ok();
     }
 
     pub fn csv_path(&self) -> &Path {
@@ -96,6 +126,12 @@ impl SessionCsvLogger {
             epoch_secs_f64(), sample.soc, sample.vbat_mv, sample.ibat_ma, sample.temp01,
             sample.vbus_mv, sample.chgtype, sample.target_ma, sample.note
         );
+        // If an external actor deleted or renamed the on-disk file, the open fd
+        // still succeeds on Linux (deleted inode) and would silently drop all
+        // future samples. Detect missing path and recreate with header + init.
+        if !self.csv_path.is_file() {
+            self.reopen_or_init_csv(true);
+        }
         if self.csv_file.is_none() {
             self.csv_file = OpenOptions::new().create(true).append(true).open(&self.csv_path).ok();
         }
@@ -104,10 +140,7 @@ impl SessionCsvLogger {
                 return;
             }
         }
-        self.csv_file = OpenOptions::new().create(true).append(true).open(&self.csv_path).ok();
-        if let Some(ref mut f) = self.csv_file {
-            let _ = f.write_all(line.as_bytes());
-        }
+        self.reopen_or_init_csv(false);
     }
 
     fn write_state(&mut self, sample: &SessionSample) {
@@ -151,15 +184,27 @@ impl SessionCsvLogger {
             self.write_csv_line(s);
         }
         self.closed = true;
-        let _ = fs::remove_file(&self.state_path);
+        self.remove_own_state();
         self.owns_state = false;
+    }
+}
+
+impl SessionCsvLogger {
+    fn remove_own_state(&self) {
+        let mine = self.csv_base_name();
+        let owner_is_me = fs::read_to_string(&self.state_path).is_ok_and(|s| {
+            s.lines().any(|l| l.strip_prefix("CSV_FILE=") == Some(mine.as_str()))
+        });
+        if owner_is_me {
+            let _ = fs::remove_file(&self.state_path);
+        }
     }
 }
 
 impl Drop for SessionCsvLogger {
     fn drop(&mut self) {
         if self.owns_state && !self.closed {
-            let _ = fs::remove_file(&self.state_path);
+            self.remove_own_state();
         }
     }
 }

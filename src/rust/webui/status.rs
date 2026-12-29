@@ -353,7 +353,7 @@ pub(crate) fn status_snapshot(env: &SysEnv, pids: ModulePids) -> String {
                             }
                         }
                         "CSV_FILE"
-                            if !v.contains('/') && !v.contains('\\') && validate_csv_name(v) =>
+                            if !v.contains('/') && !v.contains('\\') && validate_csv_name(v) && env.log_dir.join(v).is_file() =>
                         {
                             active_csv = v.to_string();
                         }

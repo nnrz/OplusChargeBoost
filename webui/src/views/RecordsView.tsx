@@ -27,7 +27,7 @@ export default function RecordsView() {
   const [detailOpen, setDetailOpen] = useState(false);
   const [pruning, setPruning] = useState(false);
 
-  const { all, visible, empty } = useMemo(() => parseCsvListEntries(diag.csvLines, filterEmpty), [diag.csvLines, filterEmpty]);
+  const { all, visible, empty } = useMemo(() => parseCsvListEntries(diag.csvLines, filterEmpty, status.ACTIVE_CSV || ''), [diag.csvLines, filterEmpty, status.ACTIVE_CSV]);
 
   // Keep a valid selection even if user toggled filter while an empty session was chosen.
   useEffect(() => {
@@ -102,7 +102,7 @@ export default function RecordsView() {
             <select aria-label="选择充电会话" className="sessionSelect" value={visible.some((s) => s.name === selectedCsv) ? selectedCsv : ''} onChange={(e) => selectCsv(e.currentTarget.value)}>
               {visible.length === 0 && <option value="">暂无可见会话</option>}
               {visible.map((s) => (
-                <option key={s.name} value={s.name}>{s.name} · {s.rows} 行{s.name === status.ACTIVE_CSV ? ' · 当前' : ''}</option>
+                <option key={s.name} value={s.name}>{s.name} · {s.rows} 行{s.name === status.ACTIVE_CSV ? ' · 记录中' : ''}</option>
               ))}
             </select>
           </label>
@@ -161,10 +161,11 @@ export default function RecordsView() {
             <EmptyState title={csvLoading ? '正在加载记录…' : '暂无有效采样点'} description={csvLoading ? '正在通过 csv_read 读取会话数据' : '该会话没有可绘制的有效行，可尝试切换其他会话。'} />
           )}
 
+          {isLive && <p className="rowDesc">当前会话正在记录中：为防止丢失数据已禁用删除，可通过“导出 CSV”备份。</p>}
           <div className="btnWrap csvActions">
             <Button size="sm" variant="secondary" disabled={!selectedCsv} onClick={() => void exportCsv(selectedCsv)}>导出 CSV</Button>
             <Button size="sm" variant="secondary" disabled={!selectedCsv || points.length === 0} onClick={() => setDetailOpen(true)}>详细图表</Button>
-            <Button size="sm" variant="danger" disabled={!selectedCsv} onClick={() => setConfirmDelete(selectedCsv)}>删除会话</Button>
+            <Button size="sm" variant="danger" disabled={!selectedCsv || isLive} title={isLive ? '当前会话正在记录中，不可删除' : ''} onClick={() => setConfirmDelete(selectedCsv)}>删除会话</Button>
           </div>
           <p className="mutedText footNote">说明：估算容量与能量采用梯形积分，自动跳过间隔大于 60s 的采样断层；电流已按绝对值显示（原始负值为充电）。</p>
         </Card>

@@ -19,6 +19,11 @@ pub use ops::{
     cmd_stop_and_clear,
 };
 pub use status::cmd_status;
+pub(crate) use csv::state_file_csv_name;
+#[cfg(test)]
+pub(crate) use csv::resolve_active_csv_of;
+#[cfg(test)]
+pub(crate) use csv::{cmd_csv_delete_inner as cmd_csv_delete_testing, cmd_csv_prune_empty_inner as cmd_csv_prune_empty_testing};
 #[cfg(test)]
 pub(crate) use csv::is_plain_sample_note;
 #[cfg(test)]

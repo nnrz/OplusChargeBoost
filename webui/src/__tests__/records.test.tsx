@@ -45,17 +45,27 @@ describe('CSV session records view', () => {
 
   it('export and delete flow runs commands and confirms via Dialog', async () => {
     const calls: string[] = [];
-    render(<App initialStatus={createMockStatus('voter')} initialTab="records" executor={makeExecutor({}, undefined, defaultCsvRead(), calls)} pollIntervalMs={0} />);
+    render(<App initialStatus={createMockStatus('voter')} initialTab="records" executor={makeExecutor({}, 'RESULT=ok\nCSV=cvchg-run-1767000000.csv|3\nCSV=cvchg-run-1766999000.csv|5\n---BEGIN---\nlog\n', defaultCsvRead(), calls)} pollIntervalMs={0} />);
     expect(await screen.findByText('76.8 W')).toBeTruthy();
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: '导出 CSV' }));
     await waitFor(() => expect(calls.some((c) => c.includes("webui export csv 'cvchg-run-1767000000.csv'"))).toBe(true));
     expect(await screen.findByText(/CSV 已导出到 Download/)).toBeTruthy();
 
-    await user.click(screen.getByRole('button', { name: '删除会话' }));
-    expect(await screen.findByText(/确认永久删除 cvchg-run-1767000000.csv/)).toBeTruthy();
+    // Active session must be protected from deletion
+    const liveDelete = screen.getByRole('button', { name: '删除会话' }) as HTMLButtonElement;
+    expect(liveDelete.disabled).toBe(true);
+
+    // Switch to a historical session and delete it via confirmation dialog
+    const select = screen.getByRole('combobox', { name: '选择充电会话' }) as HTMLSelectElement;
+    const opts = Array.from(select.options).map((o) => o.value).filter((v) => v && v !== 'cvchg-run-1767000000.csv');
+    expect(opts.length).toBeGreaterThan(0);
+    await user.selectOptions(select, opts[0]);
+    const histDelete = screen.getByRole('button', { name: '删除会话' }) as HTMLButtonElement;
+    await waitFor(() => expect(histDelete.disabled).toBe(false));
+    await user.click(histDelete);
+    expect(await screen.findByText(new RegExp('确认永久删除 ' + opts[0]))).toBeTruthy();
     await user.click(screen.getByRole('button', { name: '确认删除' }));
-    // active csv -> mocked generic ok or backend csv_in_use; assert delete command was issued
-    await waitFor(() => expect(calls.some((c) => c.includes("webui csv_delete 'cvchg-run-1767000000.csv'"))).toBe(true));
+    await waitFor(() => expect(calls.some((c) => c.includes("webui csv_delete '" + opts[0] + "'"))).toBe(true));
   });
 });

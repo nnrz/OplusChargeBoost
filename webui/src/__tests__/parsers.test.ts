@@ -115,3 +115,19 @@ describe('config cross-key validation', () => {
     expect(validateConfBeforeSave({ ...baseVals, SVOOC_CAP_MAX: 13000 }, pol, { route: 'a17' })).toMatch(/SVOOC_CAP_MAX/);
   });
 });
+
+describe('active session protection in list parser', () => {
+  it('pins ACTIVE_CSV first and never hides it as empty', () => {
+    const lines = ['CSV=cvchg-run-200.csv|2', 'CSV=cvchg-run-201.csv|1'];
+    const res = parseCsvListEntries(lines, true, 'cvchg-run-201.csv');
+    expect(res.visible[0].name).toBe('cvchg-run-201.csv');
+    expect(res.visible.length).toBe(2);
+    expect(res.empty.map((e) => e.name)).toEqual([]);
+  });
+  it('excludes inactive 1-row sessions when filter is on', () => {
+    const lines = ['CSV=cvchg-run-201.csv|1', 'CSV=cvchg-run-202.csv|0'];
+    const res = parseCsvListEntries(lines, true, 'cvchg-run-201.csv');
+    expect(res.visible.map((x) => x.name)).toEqual(['cvchg-run-201.csv']);
+    expect(res.empty.length).toBe(1);
+  });
+});

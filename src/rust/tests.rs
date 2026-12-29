@@ -9061,36 +9061,37 @@ fn test_a17_full_guard_stat_and_opt_in_parsing() {
     let _ = fs::remove_dir_all(base);
 }
 
+fn write_fake_ko(path: &PathBuf, vermagic: &str) {
+    let modinfo = format!("vermagic={}\0", vermagic).into_bytes();
+    let shstr = b"\0.modinfo\0.shstrtab\0";
+    let mod_off = 64usize;
+    let shstr_off = mod_off + modinfo.len();
+    let shoff = (shstr_off + shstr.len() + 7) & !7;
+    let mut data = vec![0u8; shoff + 3 * 64];
+    data[0..4].copy_from_slice(b"\x7fELF");
+    data[4] = 2;
+    data[5] = 1;
+    data[0x28..0x30].copy_from_slice(&(shoff as u64).to_le_bytes());
+    data[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes());
+    data[0x3c..0x3e].copy_from_slice(&3u16.to_le_bytes());
+    data[0x3e..0x40].copy_from_slice(&2u16.to_le_bytes());
+    data[mod_off..mod_off + modinfo.len()].copy_from_slice(&modinfo);
+    data[shstr_off..shstr_off + shstr.len()].copy_from_slice(shstr);
+    let mut sec = |idx: usize, name: u32, ty: u32, off: usize, size: usize| {
+        let h = shoff + idx * 64;
+        data[h..h + 4].copy_from_slice(&name.to_le_bytes());
+        data[h + 4..h + 8].copy_from_slice(&ty.to_le_bytes());
+        data[h + 0x18..h + 0x20].copy_from_slice(&(off as u64).to_le_bytes());
+        data[h + 0x20..h + 0x28].copy_from_slice(&(size as u64).to_le_bytes());
+        data[h + 0x30..h + 0x38].copy_from_slice(&1u64.to_le_bytes());
+    };
+    sec(1, 1, 1, mod_off, modinfo.len());
+    sec(2, 10, 3, shstr_off, shstr.len());
+    fs::write(path, data).unwrap();
+}
+
 #[test]
 fn test_android17_direct_route_is_exact_kmi_voter_first_and_runtime_stat_gated() {
-    fn write_fake_ko(path: &PathBuf, vermagic: &str) {
-        let modinfo = format!("vermagic={}\0", vermagic).into_bytes();
-        let shstr = b"\0.modinfo\0.shstrtab\0";
-        let mod_off = 64usize;
-        let shstr_off = mod_off + modinfo.len();
-        let shoff = (shstr_off + shstr.len() + 7) & !7;
-        let mut data = vec![0u8; shoff + 3 * 64];
-        data[0..4].copy_from_slice(b"\x7fELF");
-        data[4] = 2;
-        data[5] = 1;
-        data[0x28..0x30].copy_from_slice(&(shoff as u64).to_le_bytes());
-        data[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes());
-        data[0x3c..0x3e].copy_from_slice(&3u16.to_le_bytes());
-        data[0x3e..0x40].copy_from_slice(&2u16.to_le_bytes());
-        data[mod_off..mod_off + modinfo.len()].copy_from_slice(&modinfo);
-        data[shstr_off..shstr_off + shstr.len()].copy_from_slice(shstr);
-        let mut sec = |idx: usize, name: u32, ty: u32, off: usize, size: usize| {
-            let h = shoff + idx * 64;
-            data[h..h + 4].copy_from_slice(&name.to_le_bytes());
-            data[h + 4..h + 8].copy_from_slice(&ty.to_le_bytes());
-            data[h + 0x18..h + 0x20].copy_from_slice(&(off as u64).to_le_bytes());
-            data[h + 0x20..h + 0x28].copy_from_slice(&(size as u64).to_le_bytes());
-            data[h + 0x30..h + 0x38].copy_from_slice(&1u64.to_le_bytes());
-        };
-        sec(1, 1, 1, mod_off, modinfo.len());
-        sec(2, 10, 3, shstr_off, shstr.len());
-        fs::write(path, data).unwrap();
-    }
 
     let (base, env) = make_temp_env("a17_direct");
     let osrel = "5.15.197-android13-8-o-01222-g2edadc49749d";

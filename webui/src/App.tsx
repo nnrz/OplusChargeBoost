@@ -164,9 +164,16 @@ function AppInner(props: AppProps) {
     if (tab === 'records' || tab === 'diag') void refreshDiag();
   }, [tab, route, refreshDiag]);
 
+  // Keep session list fresh on records tab while an active recording exists.
+  useEffect(() => {
+    if (tab !== 'records') return;
+    const id = window.setInterval(() => { if (!document.hidden) void refreshDiag(); }, 5000);
+    return () => window.clearInterval(id);
+  }, [tab, refreshDiag]);
+
   // Auto-select ACTIVE_CSV or newest visible session when list updates.
   useEffect(() => {
-    const { visible } = parseCsvListEntries(diag.csvLines, filterEmpty);
+    const { visible } = parseCsvListEntries(diag.csvLines, filterEmpty, status.ACTIVE_CSV || '');
     const active = status.ACTIVE_CSV || '';
     const cur = selectedCsvRef.current;
     const curStillVisible = visible.some((s) => s.name === cur);

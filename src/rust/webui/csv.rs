@@ -573,39 +573,64 @@ fn prune_csv_cache_entry(env: &SysEnv, bn: &str) {
     }
 }
 
-fn resolve_active_csv_name(env: &SysEnv) -> String {
-    let pids = find_module_pids_fast(env);
-    if pids.ctl_pid == 0 {
-        return String::new();
-    }
+pub(crate) fn state_file_csv_name(env: &SysEnv) -> String {
     if let Some(st) = read_full(&env.state_file()) {
         for line in st.lines() {
             if let Some(v) = line.strip_prefix("CSV_FILE=") {
-                let cand = Path::new(v.trim())
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("");
-                if validate_csv_name(cand) {
+                let cand = v.trim();
+                if Path::new(cand).file_name().and_then(|s| s.to_str()) == Some(cand)
+                    && validate_csv_name(cand)
+                    && env.log_dir.join(cand).is_file()
+                {
                     return cand.to_string();
                 }
             }
         }
     }
-    list_csv_files_sorted(&env.log_dir, true)
-        .first()
-        .map(|(latest, _, _, _)| latest.clone())
-        .unwrap_or_default()
+    String::new()
+}
+
+pub(crate) fn resolve_active_csv_name(env: &SysEnv) -> String {
+    let pids = find_module_pids_fast(env);
+    resolve_active_csv_of(env, &pids)
+}
+
+pub(crate) fn resolve_active_csv_of(env: &SysEnv, pids: &crate::sys::ModulePids) -> String {
+    if pids.ctl_pid == 0 && pids.svc_pid == 0 {
+        return String::new();
+    }
+    let from_state = state_file_csv_name(env);
+    if !from_state.is_empty()
+        && (pids.ctl_pid != 0
+            || matches!(
+                crate::device::platform_preflight(env),
+                Ok(crate::device::PlatformRoute::A17DirectSvoocCap { .. })
+                    | Ok(crate::device::PlatformRoute::GenericSysfs)
+            ))
+    {
+        return from_state;
+    }
+    if pids.ctl_pid != 0 {
+        if let Some((latest, _, _, _)) = list_csv_files_sorted(&env.log_dir, true).first() {
+            return latest.clone();
+        }
+    }
+    String::new()
 }
 
 pub fn cmd_csv_delete(env: &SysEnv, bn: &str) -> (i32, String) {
+    let active_csv = resolve_active_csv_name(env);
+    cmd_csv_delete_inner(env, bn, &active_csv)
+}
+
+pub(crate) fn cmd_csv_delete_inner(env: &SysEnv, bn: &str, active_csv: &str) -> (i32, String) {
     if !validate_csv_name(bn) {
         return (1, err_out("invalid_filename", None));
     }
     let path = env.log_dir.join(bn);
-    if !path.is_file() {
+    if !path.is_file() || path.file_name().and_then(|s| s.to_str()) != Some(bn) {
         return (1, err_out("not_found", None));
     }
-    let active_csv = resolve_active_csv_name(env);
     if !active_csv.is_empty() && active_csv == bn {
         return (1, err_out("csv_in_use", None));
     }
@@ -623,6 +648,10 @@ pub fn cmd_csv_delete(env: &SysEnv, bn: &str) -> (i32, String) {
 /// Reuses `.csv_rows.cache` for `.csv.gz` files so cleanup never forks `gzip -dc` redundantly.
 pub fn cmd_csv_prune_empty(env: &SysEnv) -> (i32, String) {
     let active_csv = resolve_active_csv_name(env);
+    cmd_csv_prune_empty_inner(env, &active_csv)
+}
+
+pub(crate) fn cmd_csv_prune_empty_inner(env: &SysEnv, active_csv: &str) -> (i32, String) {
     let files = list_csv_files_sorted(&env.log_dir, false);
     let cache_path = env.csv_cache_file();
     if files.is_empty() {
