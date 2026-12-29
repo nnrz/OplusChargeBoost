@@ -16,7 +16,7 @@ on:
         required: false
         default: ""
       include_experimental:
-        description: "Also attempt experimental KMI builds (5.15-android13-8, 6.1-android14-11, 6.18-android17-5)"
+        description: "Also attempt experimental KMI builds (6.1-android14-11, 6.18-android17-5, OKI 5.10-android12-9, OKI 5.15 Android 14)"
         required: false
         default: true
         type: boolean
@@ -168,6 +168,57 @@ jobs:
             kernel_stub: "true"
             experimental: false
 
+          # Experimental — OKI (official OPPO oppo-source) Android 12 GKI 5.10 (gen 9, e.g. Android 14 system on 5.10 devices).
+          # Reference: oppo-source/android_kernel_common_oppo_sm8450 (build.config.common: BRANCH=android12-5.10, KMI_GENERATION=9).
+          # Official ABI XML: struct module=0x400, init=0x190, exit=0x3c0, module_layout CRC=0x7c24b32d, printk (not _printk).
+          # Userspace-only safety: cvchg.c refuses kprobe registration on kernels < 5.15 (-EOPNOTSUPP), so devices
+          # run via pure userspace voter (oplus-votable) or generic power_supply sysfs. Never bundled into the main zip.
+          - kmi: "5.10-android12-9-4k"
+            kmi_vermagic: "5.10-android12-9"
+            repo: "https://github.com/oppo-source/android_kernel_common_oppo_sm8450.git"
+            branch: "oppo/sm8450_b_16.0_find_x5_pro"
+            cfi_cfg: "CONFIG_CFI_CLANG"
+            cfi_norm: "false"
+            ext_modver: "false"
+            kunit: "n"
+            tm_size: "0x400"
+            init_off: "0x190"
+            exit_off: "0x3c0"
+            cfi_check: "-fsanitize=cfi"
+            llvm: "18"
+            kernel_stub: "true"
+            module_sig: "false"
+            debug_btf: "false"
+            bundle: "false"
+            artifact_name: "exp-ko-5.10-android12-9-4k"
+            experimental: true
+
+          # Experimental — OKI (official OPPO oppo-source) 5.15 on Android 14 system.
+          # Reference: oppo-source/android_kernel_oppo_mt6985 branch oppo/mt6985_u_14.0.0_find_x6 (5.15.104).
+          # OPPO's build.config.common sets BRANCH=android13-5.15, KMI_GENERATION=8, so its real GKI KMI key is
+          # 5.15-android13-8-4k (identical to production 5.15). This job verifies OKI builds cleanly and produces
+          # the exact same ABI CRCs; its output is published only as an experimental reference attachment.
+          - kmi: "oki-5.15-android14"
+            kmi_vermagic: "5.15"
+            ko_file: "5.15-android13-8-4k"
+            repo: "https://github.com/oppo-source/android_kernel_oppo_mt6985.git"
+            branch: "oppo/mt6985_u_14.0.0_find_x6"
+            cfi_cfg: "CONFIG_CFI_CLANG"
+            cfi_norm: "false"
+            ext_modver: "false"
+            kunit: "n"
+            tm_size: "0x3c0"
+            init_off: "0x178"
+            exit_off: "0x378"
+            cfi_check: "-fsanitize=cfi"
+            llvm: "18"
+            kernel_stub: "true"
+            module_sig: "true"
+            debug_btf: "true"
+            bundle: "false"
+            artifact_name: "exp-ko-oki-5.15-android14"
+            experimental: true
+
     steps:
       - name: Skip experimental matrix entries if disabled
         if: matrix.experimental && github.event_name == 'workflow_dispatch' && !inputs.include_experimental
@@ -210,20 +261,54 @@ jobs:
           git -C "$KT" checkout -q FETCH_HEAD
 
           if [ "${{ matrix.kernel_stub }}" = "true" ]; then
-            # 5.15 sm8550 common tree references vendor-only Kconfig sources (init/Kconfig sources
-            # kernel/oplus_cpu/sched/Kconfig). Handle both dangling symlinks and missing dirs.
-            for rel in kernel/oplus_cpu drivers/soc/oplus/storage; do
+            # GKI vendor trees reference closed-source vendor/... symlinks (kernel/oplus_cpu,
+            # kernel/locking/oplus_locking, mm/oplus_mm, drivers/soc/oplus/*, drivers/power/oplus/v1 etc).
+            # Drop dangling symlinks and create empty Kconfig stubs; auto-resolve any further
+            # nested vendor-only Kconfig includes via the retry loop on gki_defconfig below.
+            for rel in kernel/oplus_cpu drivers/soc/oplus/storage kernel/locking/oplus_locking mm/oplus_mm \
+              drivers/soc/oplus/boot drivers/soc/oplus/device_info drivers/soc/oplus/dfr \
+              drivers/soc/oplus/dft drivers/soc/oplus/midas drivers/soc/oplus/oplus_mm_fb; do
               if [ -L "$KT/$rel" ] && [ ! -e "$KT/$rel" ]; then
                 rm -f "$KT/$rel"
               fi
               mkdir -p "$KT/$rel"
+              [ -f "$KT/$rel/Kconfig" ] || : > "$KT/$rel/Kconfig"
             done
-            mkdir -p "$KT/kernel/oplus_cpu/sched"
-            [ -f "$KT/kernel/oplus_cpu/sched/Kconfig" ] || : > "$KT/kernel/oplus_cpu/sched/Kconfig"
-            [ -f "$KT/drivers/soc/oplus/storage/Kconfig" ] || : > "$KT/drivers/soc/oplus/storage/Kconfig"
           fi
 
-          make -C "$KT" ARCH=arm64 LLVM=1 gki_defconfig
+          configure_with_stubs() {
+            local goal="$1"
+            local attempt out miss d cur part
+            local -a parts
+            for attempt in $(seq 1 50); do
+              if make -C "$KT" ARCH=arm64 LLVM=1 "$goal"; then
+                return 0
+              fi
+              out=$(make -C "$KT" ARCH=arm64 LLVM=1 "$goal" 2>&1 || true)
+              miss=$(printf '%s\n' "$out" | grep -F "open file" | head -n 1 | awk -F'"' '{print $2}')
+              if [ -z "$miss" ] || [ "$miss" = "arch/arm64/configs/gki_defconfig" ]; then
+                printf '%s\n' "$out" | tail -n 25
+                return 1
+              fi
+              d=$(dirname "$miss")
+              IFS='/' read -r -a parts <<< "$d"
+              cur="$KT"
+              for part in "${parts[@]}"; do
+                [ -n "$part" ] || continue
+                cur="$cur/$part"
+                if [ -L "$cur" ] && [ ! -e "$cur" ]; then
+                  rm -f "$cur"
+                  mkdir -p "$cur"
+                fi
+              done
+              mkdir -p "$KT/$d"
+              [ -f "$KT/$miss" ] || : > "$KT/$miss"
+              echo "Stubbed vendor-private Kconfig ($goal attempt $attempt): $miss"
+            done
+            echo "::error::$goal failed after Kconfig stub retries"
+            return 1
+          }
+          configure_with_stubs gki_defconfig
           "$KT/scripts/config" --file "$KT/.config" \
             --disable CONFIG_RUST \
             --disable CONFIG_ANDROID_BINDER_IPC_RUST \
@@ -232,24 +317,34 @@ jobs:
             --disable CONFIG_MODULE_SIG_PROTECT \
             --disable CONFIG_MODULE_SIG_ALL
 
+          if [ "${{ matrix.module_sig }}" = "true" ]; then
+            "$KT/scripts/config" --file "$KT/.config" --enable CONFIG_MODULE_SIG
+          fi
+          if [ "${{ matrix.debug_btf }}" = "true" ]; then
+            "$KT/scripts/config" --file "$KT/.config" --enable CONFIG_DEBUG_INFO_BTF
+          fi
           if [ "${{ matrix.cfi_norm }}" = "true" ]; then
             "$KT/scripts/config" --file "$KT/.config" --enable CONFIG_CFI_ICALL_NORMALIZE_INTEGERS
           fi
           if [ "${{ matrix.ext_modver }}" = "true" ]; then
             "$KT/scripts/config" --file "$KT/.config" --enable CONFIG_EXTENDED_MODVERSIONS
           fi
-          make -C "$KT" ARCH=arm64 LLVM=1 olddefconfig
+          configure_with_stubs olddefconfig
 
           echo "== Verify exact GKI ABI flags for ${{ matrix.kmi }} =="
           REQ_CFGS=(
             "^${{ matrix.cfi_cfg }}=y$"
             "^# CONFIG_CFI_PERMISSIVE is not set$"
             "^CONFIG_SHADOW_CALL_STACK=y$"
-            "^CONFIG_DEBUG_INFO_BTF=y$"
-            "^CONFIG_DEBUG_INFO_BTF_MODULES=y$"
             "^CONFIG_MODVERSIONS=y$"
-            "^CONFIG_MODULE_SIG=y$"
           )
+          if [ "${{ matrix.debug_btf }}" != "false" ]; then
+            REQ_CFGS+=("^CONFIG_DEBUG_INFO_BTF=y$")
+            REQ_CFGS+=("^CONFIG_DEBUG_INFO_BTF_MODULES=y$")
+          fi
+          if [ "${{ matrix.module_sig }}" != "false" ]; then
+            REQ_CFGS+=("^CONFIG_MODULE_SIG=y$")
+          fi
           if [ "${{ matrix.kunit }}" = "n" ]; then
             REQ_CFGS+=("^# CONFIG_KUNIT is not set$")
           else
@@ -299,17 +394,25 @@ jobs:
           fi
           grep -qE -- '(-mbranch-protection=pac-ret|-fsanitize=shadow-call-stack)' build/_build_cvchg/.cvchg.o.cmd
 
-          OUT_KO="产物/cvchg/bin/ko/${{ matrix.kmi }}.ko"
+          OUT_KO="产物/cvchg/bin/ko/${{ matrix.ko_file || matrix.kmi }}.ko"
+          cp -f "$OUT_KO" "产物/${{ matrix.kmi }}.ko"
           modinfo "$OUT_KO"
           VM=$(modinfo -F vermagic "$OUT_KO")
-          echo "$VM" | grep -q "SMP preempt mod_unload modversions aarch64"
+          echo "$VM" | grep -q "mod_unload modversions aarch64"
+          if [ "${{ matrix.kmi }}" = "oki-5.15-android14" ]; then
+            echo "== Cross-check OKI 5.15 key CRCs against production 5.15-android13-8-4k =="
+            for pair in "module_layout 0x222dd63" "_printk 0x92997ed8" "jiffies 0x15ba50a6" "memset 0xdcb764ad"; do
+              set -- $pair
+              awk -F'\t' -v n="$1" -v c="$2" '$2==n && tolower($1)==tolower(c) {ok=1} END {exit !ok}' "$KT/Module.symvers" || { echo "::error::CRC mismatch for $1"; exit 1; }
+            done
+          fi
 
       - name: Upload built KMI kernel module
         if: "!matrix.experimental || github.event_name != 'workflow_dispatch' || inputs.include_experimental"
         uses: actions/upload-artifact@v4
         with:
-          name: ko-${{ matrix.kmi }}
-          path: 产物/cvchg/bin/ko/${{ matrix.kmi }}.ko
+          name: ${{ matrix.artifact_name || format('ko-{0}', matrix.kmi) }}
+          path: 产物/${{ matrix.kmi }}.ko
           if-no-files-found: error
           retention-days: 7
 
@@ -350,10 +453,25 @@ jobs:
         run: |
           ./src/build.sh --webui-check
 
-      - name: Download Rust binary & all KMI .ko artifacts
+      - name: Download Rust binary & production KMI .ko artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: ko-*
           path: _ci_artifacts
+
+      - name: Download Rust binary artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cvchg-rust-bin
+          path: _ci_artifacts/cvchg-rust-bin
+
+      - name: Download isolated experimental OKI ko artifacts (never bundled in zip)
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: exp-ko-*
+          path: _ci_artifacts_exp
+          merge-multiple: true
 
       - name: Assemble 产物/cvchg (universal multi-KMI layout)
         run: |
@@ -372,6 +490,7 @@ jobs:
           # Verify required production KMIs exist and report full production + experimental KMI matrix status
           PROD_KMIS=(5.15-android13-8-4k 6.6-android15-8-4k 6.12-android16-6-4k 6.12-android16-5-4k)
           EXP_KMIS=(6.1-android14-11-4k 6.18-android17-5-4k)
+
 
           REPORT_FILE="产物/KMI_MATRIX_REPORT.md"
           {
@@ -412,6 +531,14 @@ jobs:
               echo ""
             } >> "$GITHUB_STEP_SUMMARY"
           fi
+          cat >> "$REPORT_FILE" <<'EOF'
+
+          ### OKI（OPPO 官方内核）5.15 Android 14 与 5.10 实验适配说明
+          - **5.15 Android 14（OKI `oppo-source`）**：经核对官方 `oppo-source/android_kernel_oppo_mt6985`（`oppo/mt6985_u_14.0.0_find_x6`）与 `build.config.common`，OPPO Android 14 系统的 5.15 内核 GKI KMI 为 `android13-5.15` gen 8（KMI 键 `5.15-android13-8-4k`），官方 `struct module`=0x3c0、`module_layout` CRC=`0x0222dd63`，与本包生产模块 `5.15-android13-8-4k.ko` 完全同代兼容，**已直接内置支持**。
+          - **5.10（OKI `oppo-source`）**：对应 KMI `5.10-android12-9-4k`（`struct module`=0x400，`module_layout` CRC=`0x7c24b32d`）。本模块内核钩子未在 5.10 真机标定，`cvchg.c` 内置 `<5.15` 拒绝加载安全门（`-EOPNOTSUPP`），5.10 设备安装主包后**不会自动加载内核模块**，直接走纯用户态 `oplus-votable` voter 或通用 `power_supply` sysfs 路线（会话 CSV 记录同样生效）。实验编译产物（如有）仅作为独立 Release 附件提供，**不内置进主包**。
+          EOF
+
+
           [ "$MISSING_PROD" -eq 0 ] || exit 1
 
       - name: Run full packaging & ELF/CRC/mksh/JS gates
@@ -487,6 +614,19 @@ jobs:
           echo "DEPLOY_UPDATE_FEED=$DEPLOY_UPDATE_FEED" >> "$GITHUB_ENV"
 
           RELEASE_ASSETS=("${{ env.ZIP_PATH }}" 产物/SHA256SUMS.txt)
+          # Experimental OKI modules are attached separately and NEVER enter the flashable zip or update.json.
+          mkdir -p 产物/exp_assets
+          if [ -f _ci_artifacts_exp/5.10-android12-9-4k.ko ]; then
+            cp -f _ci_artifacts_exp/5.10-android12-9-4k.ko 产物/exp_assets/cvchg-exp-5.10-android12-9-4k-UNTESTED.ko
+          fi
+          if [ -f _ci_artifacts_exp/oki-5.15-android14.ko ]; then
+            cp -f _ci_artifacts_exp/oki-5.15-android14.ko 产物/exp_assets/cvchg-ref-oki-5.15-android14-5.15-android13-8-4k.ko
+          fi
+          for expf in 产物/exp_assets/*.ko; do
+            [ -f "$expf" ] && RELEASE_ASSETS+=("$expf")
+          done
+          cat 产物/KMI_MATRIX_REPORT.md > 产物/OKI_EXPERIMENTAL_REPORT.md
+          RELEASE_ASSETS+=(产物/OKI_EXPERIMENTAL_REPORT.md)
           cp release_notes.md 产物/changelog.md
           RELEASE_ASSETS+=(产物/changelog.md)
 

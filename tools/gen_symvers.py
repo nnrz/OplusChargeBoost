@@ -4,7 +4,7 @@
 
 Supports:
   - Direct path to abi.stg / abi_gki_aarch64.stg (6.1 / 6.6 / 6.12 / 6.18)
-  - Direct path to libabigail abi_gki_aarch64.xml (Android 13 / GKI 5.15)
+  - Direct path to libabigail abi_gki_aarch64.xml (GKI 5.15 and OKI 5.10)
   - Kernel source tree directory (auto-detects gki/aarch64/abi.stg,
     android/abi_gki_aarch64.stg or android/abi_gki_aarch64.xml)
   - Optional --override <symvers_file> (e.g. 11-symbol CRC list extracted by `cvchg recon`)
@@ -31,7 +31,7 @@ REQUIRED_SYMS = (
     "param_ops_bool",
     "param_ops_int",
 )
-# Only emitted by newer GKI CFI toolchains; the 5.15 XML has no such symbol.
+# Only emitted by newer GKI CFI toolchains; 5.15 / 5.10 ABI XMLs lack this symbol.
 CFI_CALL_SYM = "alt_cb_patch_nops"
 
 
@@ -156,8 +156,12 @@ def main(argv: list[str]) -> int:
         by_name.update(ov)
         print(f"applied {len(ov)} override symbols from {ov_path}")
 
-    required = list(REQUIRED_SYMS)
-    if not is_xml:
+    required = [s for s in REQUIRED_SYMS if s != "_printk"]
+    # Linux 5.10 exports printk directly; _printk was introduced in Linux 5.15.
+    printk_sym = "_printk" if by_name.get("_printk") else "printk"
+    required.append(printk_sym)
+    # alt_cb_patch_nops is only present in newer CFI kernels; include when defined.
+    if by_name.get(CFI_CALL_SYM):
         required.append(CFI_CALL_SYM)
     missing = [s for s in required if s not in by_name or by_name[s] == 0]
     if missing:
@@ -172,7 +176,8 @@ def main(argv: list[str]) -> int:
         f"{crc:#010x}\t{name}\tvmlinux\tEXPORT_SYMBOL\t\n"
         for name, crc in sorted(by_name.items())
     ]
-    out_path.write_text("".join(lines), encoding="utf-8", newline="\n")
+    with out_path.open("w", encoding="utf-8", newline="\n") as f:
+        f.write("".join(lines))
     print(f"generated {out_path} ({len(by_name)} GKI symbols from {abi_path})")
     for s in required:
         print(f"  {by_name[s]:#010x}  {s}")

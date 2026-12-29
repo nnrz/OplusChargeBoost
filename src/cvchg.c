@@ -5193,7 +5193,13 @@ static int __init cvchg_init(void)
 		return -EINVAL;
 	}
 
-	/* 仅 6.1+ KMI 运行旧钩子指纹扫描；5.15 构建只走下面的 A17 直连 entry。 */
+	/* 仅 6.1+ KMI 运行旧 voter 钩子指纹扫描；5.15 KMI 只走 SVOOC 直连上限 entry。 */
+	if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)) {
+		/* 5.10 等早期内核尚未完成钩子指令指纹标定：拒绝加载内核钩子，
+		 * 由用户态 voter（oplus-votable）或通用 sysfs 路线安全接管。 */
+		pr_warn("cvchg: kernel < 5.15 not calibrated for kprobes; refusing hook load (use userspace voter/sysfs)\n");
+		return -EOPNOTSUPP;
+	}
 	if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) {
 	/* 钩子 A：阶梯末档改写。先确定注入点（锚点自定位 / 手工 delta） */
 	if (ladder_dup_delta > 0) {
@@ -5262,7 +5268,7 @@ puc_skip:;
 	/* 钩子 G：33W PPS 机型免 DTBO 运行期 55W 过流门槛对齐（默认关闭） */
 	pps_ibat_init_hook();
 	} else {
-		/* 5.15（Android17 实机）仅注册 A17 直连钩子：旧 6.x 的 puc/vote/warm/pdo/
+		/* 5.15 系列仅注册 SVOOC 直连上限钩子：旧 6.x 的 puc/vote/warm/pdo/
 		 * svooc/tfg 指纹扫描器在此构建中不执行，避免同名但布局不同的意外注册。 */
 		a17_init_hooks();
 	}

@@ -1586,7 +1586,10 @@ pub fn select_ko_for_kernel(mod_dir: &Path, osrelease: &str) -> KoSelection {
 
     // 5.15 只接受按 KMI 精确匹配的专用模块；绝不回退到通用 bin/cvchg.ko 或
     // 其它 major.minor 的残留候选（5.15 实机 ABI 与 6.x 完全不同）。
-    if parse_kernel_major_minor(osrelease) == Some((5, 15)) {
+    if matches!(
+        parse_kernel_major_minor(osrelease),
+        Some((5, 15)) | Some((5, 10))
+    ) {
         return KoSelection::NoneAvailable { kmi };
     }
 

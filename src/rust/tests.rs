@@ -13557,3 +13557,149 @@ fn test_session_csv_rows_parse_via_cmd_csv_read() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+
+#[test]
+fn test_session_logger_self_heals_and_never_deletes_active_csv_on_a17() {
+    use crate::session_log::{SessionCsvLogger, SessionSample};
+    use crate::sys::ModulePids;
+
+    let (base, env) = make_temp_env("a17_csv_guard");
+    let osrel = "5.15.197-android13-8-o-01222-g2edadc49749d";
+    fs::write(&env.osrelease_file, format!("{}\n", osrel)).unwrap();
+    let ko_dir = env.mod_dir.join("bin/ko");
+    fs::create_dir_all(&ko_dir).unwrap();
+    // Build a valid minimal vermagic-bearing ELF64 so platform_preflight selects A17.
+    let ko_path = ko_dir.join("5.15-android13-8-4k.ko");
+    write_fake_ko(&ko_path, "5.15.180 SMP preempt mod_unload modversions aarch64");
+    fs::remove_dir_all(&env.vot_dir).unwrap();
+    assert!(matches!(
+        crate::device::platform_preflight(&env),
+        Ok(crate::device::PlatformRoute::A17DirectSvoocCap { .. })
+    ));
+
+    // Write an older tiny 1-data-row session (mtime older than 30s) that prune SHOULD delete.
+    let old_path = env.log_dir.join("cvchg-run-1700000000.csv");
+    fs::write(&old_path, "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n1700000000.1,50,4100,1000,330,9000,14,5000,a17_direct\n").unwrap();
+    // Make mtime old via touch-like shell command not needed: test protects active even if 1 row!
+    let mut logger = SessionCsvLogger::new(&env, crate::units::CellSeries::S1);
+    let sample = SessionSample {
+        soc: 40, vbat_mv: 3800, ibat_ma: -2500, temp01: 330, vbus_mv: 8800, chgtype: 14,
+        target_ma: 5000, note: "a17_direct", phase: "engaged", engaged: true, cv_only: false,
+        ceiling_ma: 5000, thermal_pred: 0, timer_count: 0, drop_count: 0, proto_replug_mask: 0,
+    };
+    logger.record(&sample);
+    logger.record(&sample);
+    let bn = logger.csv_path().file_name().unwrap().to_str().unwrap().to_string();
+    assert!(logger.csv_path().is_file());
+
+    let svc_pids = ModulePids { svc_pid: 424242, ctl_pid: 0, wait_pid: 0 };
+
+    // 1) While A17 service is running (ctl_pid == 0, svc_pid > 0), active CSV is protected:
+    let (rc_del, out_del) = crate::webui::cmd_csv_delete_testing(&env, &bn, &crate::webui::resolve_active_csv_of(&env, &svc_pids));
+    assert_eq!(rc_del, 1, "active A17 CSV deletion must fail: {}", out_del);
+    assert!(out_del.contains("csv_in_use"), "{}", out_del);
+    assert!(logger.csv_path().is_file());
+
+    // 2) Even if active CSV currently has just header + init (count_csv_rows <= 1), prune skips it.
+    fs::write(logger.csv_path(), crate::session_log::SESSION_CSV_HEADER).unwrap();
+    let (rc_pr, out_pr) = crate::webui::cmd_csv_prune_empty_testing(&env, &crate::webui::resolve_active_csv_of(&env, &svc_pids));
+    assert_eq!(rc_pr, 0, "{}", out_pr);
+    assert!(logger.csv_path().is_file(), "active 1-row CSV must not be pruned: {}", out_pr);
+
+    // 3) Self-healing: simulate external deletion of active CSV on disk; next record recreates it.
+    fs::remove_file(logger.csv_path()).unwrap();
+    assert!(!logger.csv_path().is_file());
+    logger.record(&sample);
+    assert!(logger.csv_path().is_file(), "logger must recreate deleted CSV file on disk");
+    let content = fs::read_to_string(logger.csv_path()).unwrap();
+    assert!(content.starts_with("epoch,soc,vbat_mv"), "recreated CSV must contain header: {}", content);
+    assert!(content.contains("start series=1S"), "recreated CSV must contain init row: {}", content);
+    assert!(content.contains(",-2500,"), "new sample must be appended: {}", content);
+
+    // 4) status ACTIVE_CSV reflects real file
+    let st = crate::webui::status_snapshot(&env, svc_pids);
+    assert!(st.contains(&format!("ACTIVE_CSV={}\n", bn)), "{}", st);
+
+    logger.finish(None);
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn test_kmi_keys_5_10_and_5_15_android14_parsing_and_routing() {
+    use crate::device::KoSelection;
+
+    // KMI key parsing: OKI 5.10 is android12-9; OKI Android 14 5.15 is still android13-8.
+    assert_eq!(
+        crate::device::parse_kmi_key("5.10.168-android12-9-gabcdef123456-4k").as_deref(),
+        Some("5.10-android12-9-4k")
+    );
+    assert_eq!(
+        crate::device::parse_kmi_key("5.10.236-android12-9-o-gabcdef123456").as_deref(),
+        Some("5.10-android12-9-4k")
+    );
+    assert_eq!(
+        crate::device::parse_kmi_key("5.15.104-android13-8-g12345678-4k").as_deref(),
+        Some("5.15-android13-8-4k")
+    );
+    assert_eq!(
+        crate::device::parse_kmi_key("5.15.120-android14-4-g12345678-4k").as_deref(),
+        Some("5.15-android14-4-4k")
+    );
+
+    // Neither 5.10 nor 5.15 may ever fall back to a legacy unversioned bin/cvchg.ko.
+    let (base, env) = make_temp_env("oki_kmi_route");
+    fs::create_dir_all(env.mod_dir.join("bin/ko")).unwrap();
+    write_fake_ko(
+        &env.mod_dir.join("bin/cvchg.ko"),
+        "5.10.168 SMP preempt mod_unload modversions aarch64",
+    );
+    for osrel in [
+        "5.10.168-android12-9-gabcdef123456-4k",
+        "5.15.104-android13-8-g12345678-4k",
+    ] {
+        assert!(
+            matches!(
+                select_ko_for_kernel(&env.mod_dir, osrel),
+                KoSelection::NoneAvailable { .. }
+            ),
+            "legacy ko must not be selected for {osrel}"
+        );
+    }
+
+    // When exact 5.10 KMI module is placed in bin/ko, select_ko_for_kernel matches it by KMI key.
+    let kmi510 = env.mod_dir.join("bin/ko/5.10-android12-9-4k.ko");
+    write_fake_ko(
+        &kmi510,
+        "5.10.236 SMP preempt mod_unload modversions aarch64",
+    );
+    match select_ko_for_kernel(&env.mod_dir, "5.10.168-android12-9-gabcdef123456-4k") {
+        KoSelection::MatchedKmi { path, kmi } => {
+            assert_eq!(path, kmi510);
+            assert_eq!(kmi, "5.10-android12-9-4k");
+        }
+        other => panic!("expected exact 5.10 KMI match, got {other:?}"),
+    }
+
+    // OKI Android 14 5.15 kernel reuses the production 5.15-android13-8-4k.ko module.
+    write_fake_ko(
+        &env.mod_dir.join("bin/ko/5.15-android13-8-4k.ko"),
+        "5.15.180 SMP preempt mod_unload modversions aarch64",
+    );
+    fs::write(&env.osrelease_file, "5.15.104-android13-8-o-01222-gabcdef123456\n").unwrap();
+    let a17c = crate::device::a17_direct_candidate(&env);
+    assert_eq!(
+        a17c,
+        Some(env.mod_dir.join("bin/ko/5.15-android13-8-4k.ko")),
+        "osrel content={:?} kmi={:?} vermagic={:?}",
+        fs::read_to_string(&env.osrelease_file),
+        crate::device::parse_kmi_key("5.15.104-android13-8-o-01222-gabcdef123456"),
+        crate::device::read_ko_vermagic(&env.mod_dir.join("bin/ko/5.15-android13-8-4k.ko")),
+    );
+
+    // 5.10 kernel must NEVER enter the 5.15 A17 direct-hook route.
+    fs::write(&env.osrelease_file, "5.10.168-android12-9-o-gabcdef123456\n").unwrap();
+    assert_eq!(crate::device::a17_direct_candidate(&env), None);
+
+    let _ = fs::remove_dir_all(&base);
+}
