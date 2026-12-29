@@ -188,6 +188,7 @@ jobs:
             llvm: "18"
             kernel_stub: "true"
             llvm_ias: "1"
+            cross_compile: "aarch64-linux-gnu-"
             module_sig: "false"
             debug_btf: "false"
             bundle: "false"
@@ -234,7 +235,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison flex libelf-dev libdw-dev libssl-dev zlib1g-dev pkg-config kmod cpio dwarves file
+            bc bison flex libelf-dev libdw-dev libssl-dev zlib1g-dev pkg-config kmod cpio dwarves file binutils-aarch64-linux-gnu
           sudo apt-get install -y --no-install-recommends python3-pyelftools \
             || python3 -m pip install --break-system-packages pyelftools
           if [ "${{ matrix.llvm }}" = "18" ] && sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18; then
@@ -257,6 +258,10 @@ jobs:
           if [ "${{ matrix.llvm_ias }}" = "1" ]; then
             export LLVM_IAS=1
             MK_EXTRA="LLVM_IAS=1"
+          fi
+          if [ -n "${{ matrix.cross_compile }}" ]; then
+            export CROSS_COMPILE="${{ matrix.cross_compile }}"
+            MK_EXTRA="$MK_EXTRA CROSS_COMPILE=${{ matrix.cross_compile }}"
           fi
           KT="/tmp/kt_${{ matrix.kmi }}"
           rm -rf "$KT"
