@@ -187,6 +187,7 @@ jobs:
             cfi_check: "-fsanitize=cfi"
             llvm: "18"
             kernel_stub: "true"
+            llvm_ias: "1"
             module_sig: "false"
             debug_btf: "false"
             bundle: "false"
@@ -252,6 +253,11 @@ jobs:
         run: |
           export PATH="${LLVM_BIN}:$PATH"
           clang --version | head -n 2
+          MK_EXTRA=""
+          if [ "${{ matrix.llvm_ias }}" = "1" ]; then
+            export LLVM_IAS=1
+            MK_EXTRA="LLVM_IAS=1"
+          fi
           KT="/tmp/kt_${{ matrix.kmi }}"
           rm -rf "$KT"
           mkdir -p "$KT"
@@ -281,10 +287,10 @@ jobs:
             local attempt out miss d cur part
             local -a parts
             for attempt in $(seq 1 50); do
-              if make -C "$KT" ARCH=arm64 LLVM=1 "$goal"; then
+              if make -C "$KT" ARCH=arm64 LLVM=1 $MK_EXTRA "$goal"; then
                 return 0
               fi
-              out=$(make -C "$KT" ARCH=arm64 LLVM=1 "$goal" 2>&1 || true)
+              out=$(make -C "$KT" ARCH=arm64 LLVM=1 $MK_EXTRA "$goal" 2>&1 || true)
               miss=$(printf '%s\n' "$out" | grep -F "open file" | head -n 1 | awk -F'"' '{print $2}')
               if [ -z "$miss" ] || [ "$miss" = "arch/arm64/configs/gki_defconfig" ]; then
                 printf '%s\n' "$out" | tail -n 25
@@ -367,7 +373,7 @@ jobs:
           # Strip .git so scripts/setlocalversion never appends '+' to vermagic
           rm -rf "$KT/.git"
 
-          LOCALVERSION="" make -C "$KT" ARCH=arm64 LLVM=1 \
+          LOCALVERSION="" make -C "$KT" ARCH=arm64 LLVM=1 $MK_EXTRA \
             HOSTCFLAGS="-Wno-error=incompatible-pointer-types-discards-qualifiers" \
             -j"$(nproc)" modules_prepare
 
@@ -377,7 +383,7 @@ jobs:
             python3 tools/gen_symvers.py "$KT" "$KT/Module.symvers"
           fi
 
-          KO_OUT_NAME="${{ matrix.kmi }}" \
+          KO_OUT_NAME="${{ matrix.ko_file || matrix.kmi }}" \
           EXPECTED_TM_SIZE="${{ matrix.tm_size }}" \
           EXPECTED_INIT_OFF="${{ matrix.init_off }}" \
           EXPECTED_EXIT_OFF="${{ matrix.exit_off }}" \
@@ -401,7 +407,7 @@ jobs:
           echo "$VM" | grep -q "mod_unload modversions aarch64"
           if [ "${{ matrix.kmi }}" = "oki-5.15-android14" ]; then
             echo "== Cross-check OKI 5.15 key CRCs against production 5.15-android13-8-4k =="
-            for pair in "module_layout 0x222dd63" "_printk 0x92997ed8" "jiffies 0x15ba50a6" "memset 0xdcb764ad"; do
+            for pair in "module_layout 0x0222dd63" "_printk 0x92997ed8" "jiffies 0x15ba50a6" "memset 0xdcb764ad"; do
               set -- $pair
               awk -F'\t' -v n="$1" -v c="$2" '$2==n && tolower($1)==tolower(c) {ok=1} END {exit !ok}' "$KT/Module.symvers" || { echo "::error::CRC mismatch for $1"; exit 1; }
             done
