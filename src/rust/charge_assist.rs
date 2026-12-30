@@ -285,7 +285,7 @@ fn learn_fcc(env: &SysEnv, minimum: i64) {
     }
 }
 
-fn release_screen(env: &SysEnv, rt: &mut ChargeAssistRt) {
+fn restore_original_file(env: &SysEnv) {
     let file = run_dir(env).join("scr.orig");
     if let Ok(text) = fs::read_to_string(&file) {
         for line in text.lines() {
@@ -301,6 +301,10 @@ fn release_screen(env: &SysEnv, rt: &mut ChargeAssistRt) {
         }
     }
     let _ = fs::remove_file(&file);
+}
+
+fn release_screen(env: &SysEnv, rt: &mut ChargeAssistRt) {
+    restore_original_file(env);
     let _ = fs::remove_file(run_dir(env).join("scr.way"));
     let _ = fs::remove_file(run_dir(env).join("scr.bad"));
     clear_screen_state(env);
@@ -308,7 +312,65 @@ fn release_screen(env: &SysEnv, rt: &mut ChargeAssistRt) {
     rt.scr_way.clear();
 }
 
-fn apply_screen(env: &SysEnv, rt: &mut ChargeAssistRt) -> i32 {
+fn bcc_node(env: &SysEnv) -> Option<PathBuf> {
+    [
+        env.oplus_chg_batt_dir.join("bcc_current"),
+        env.ps_batt_dir.join("bcc_current"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+}
+
+fn bcc_target_ma(env: &SysEnv, cfg: &Config) -> i64 {
+    let cap = read_trimmed(&env.opluschargeboost_param_dir.join("svooc_ibus_ma"))
+        .and_then(|text| text.parse::<i64>().ok())
+        .filter(|value| *value >= 2500)
+        .unwrap_or(cfg.svooc_cap_max);
+    cap.clamp(2500, 12000)
+}
+
+fn apply_bcc_fallback(env: &SysEnv, cfg: &Config, rt: &mut ChargeAssistRt) -> i32 {
+    let Some(node) = bcc_node(env) else {
+        return 2;
+    };
+    if bad_node(env, &node) {
+        return 2;
+    }
+    let target = bcc_target_ma(env, cfg);
+    if target < 2500 {
+        return 2;
+    }
+    let Some(raw) = read_trimmed(&node).and_then(|text| text.parse::<i64>().ok()) else {
+        return 1;
+    };
+    if raw > 0 && raw >= target * 3 / 4 {
+        let _ = fs::write(run_dir(env).join("scr.way"), "bcc");
+        rt.scr_on = true;
+        rt.scr_way = "bcc".into();
+        return 0;
+    }
+    let original = run_dir(env).join("scr.orig");
+    if !original.exists() {
+        let _ = fs::write(&original, original_line(&node, &raw.to_string()));
+    }
+    if write_node(&node, &format!("{}\n", target)) {
+        if let Some(now) = read_trimmed(&node).and_then(|text| text.parse::<i64>().ok()) {
+            if now >= target * 8 / 10 && now <= target * 3 {
+                let _ = fs::write(run_dir(env).join("scr.way"), "bcc");
+                rt.scr_on = true;
+                rt.scr_way = "bcc".into();
+                return 0;
+            }
+        }
+    }
+    mark_bad(env, &node);
+    restore_original_file(env);
+    rt.scr_on = false;
+    rt.scr_way.clear();
+    1
+}
+
+fn apply_screen(env: &SysEnv, cfg: &Config, rt: &mut ChargeAssistRt) -> i32 {
     if let Some(kernel_node) = screen_node() {
         let original = run_dir(env).join("scr.orig");
         let had_original = original.exists();
@@ -331,59 +393,56 @@ fn apply_screen(env: &SysEnv, rt: &mut ChargeAssistRt) -> i32 {
         if !had_original {
             let _ = fs::remove_file(&original);
         }
-        // Kernel parameter exists but is not writable; fall back to an FCC node.
+        // Kernel parameter exists but is not writable; fall back to FCC/bcc.
     }
-    let Some(path) = learned_node(env) else {
-        return 2;
-    };
-    let target = fs::read_to_string(run_dir(env).join("fcc.norm"))
-        .ok()
-        .and_then(|text| text.trim().parse::<i64>().ok())
-        .map(|value| value.min(12000))
-        .unwrap_or(0);
-    if target < 2500 {
-        return 2;
-    }
-    let Some(current) = fcc_read_ma(&path) else {
-        return 1;
-    };
-    if current >= target * 3 / 4 && fcc_active(&path) {
-        let _ = fs::write(run_dir(env).join("scr.way"), "fcc");
-        rt.scr_on = true;
-        rt.scr_way = "fcc".into();
-        return 0;
-    }
-    let original = run_dir(env).join("scr.orig");
-    if !original.exists() {
-        let raw = read_trimmed(&path).unwrap_or_else(|| current.to_string());
-        let _ = fs::write(&original, original_line(&path, &raw));
-    }
-    let raw = read_trimmed(&path)
-        .and_then(|text| text.parse::<i64>().ok())
-        .unwrap_or(current);
-    let value = if fcc_unit_is_ua(&path, raw) {
-        target * 1000
-    } else {
-        target
-    };
-    if !fcc_write(&path, value) {
-        mark_bad(env, &path);
-        return 1;
-    }
-    match fcc_read_ma(&path) {
-        Some(now) if now >= target * 8 / 10 && now <= target * 3 => {
-            let _ = fs::write(run_dir(env).join("scr.way"), "fcc");
-            rt.scr_on = true;
-            rt.scr_way = "fcc".into();
-            0
-        }
-        _ => {
-            mark_bad(env, &path);
-            1
-        }
-    }
-}
 
+    if let Some(path) = learned_node(env) {
+        let target = fs::read_to_string(run_dir(env).join("fcc.norm"))
+            .ok()
+            .and_then(|text| text.trim().parse::<i64>().ok())
+            .map(|value| value.min(12000))
+            .unwrap_or(0);
+        if target >= 2500 {
+            if let Some(current) = fcc_read_ma(&path) {
+                if current >= target * 3 / 4 && fcc_active(&path) {
+                    let _ = fs::write(run_dir(env).join("scr.way"), "fcc");
+                    rt.scr_on = true;
+                    rt.scr_way = "fcc".into();
+                    return 0;
+                }
+                let original = run_dir(env).join("scr.orig");
+                if !original.exists() {
+                    let raw = read_trimmed(&path).unwrap_or_else(|| current.to_string());
+                    let _ = fs::write(&original, original_line(&path, &raw));
+                }
+                let raw = read_trimmed(&path)
+                    .and_then(|text| text.parse::<i64>().ok())
+                    .unwrap_or(current);
+                let value = if fcc_unit_is_ua(&path, raw) {
+                    target * 1000
+                } else {
+                    target
+                };
+                if fcc_write(&path, value) {
+                    if let Some(now) = fcc_read_ma(&path) {
+                        if now >= target * 8 / 10 && now <= target * 3 {
+                            let _ = fs::write(run_dir(env).join("scr.way"), "fcc");
+                            rt.scr_on = true;
+                            rt.scr_way = "fcc".into();
+                            return 0;
+                        }
+                    }
+                }
+                mark_bad(env, &path);
+                restore_original_file(env);
+                rt.scr_on = false;
+                rt.scr_way.clear();
+            }
+        }
+    }
+
+    apply_bcc_fallback(env, cfg, rt)
+}
 fn screen_tick(env: &SysEnv, cfg: &Config, rt: &mut ChargeAssistRt, charging: bool) {
     let master = cfg.charge_accel_enable == 1;
     let enabled = master && cfg.screen_fast_charge == 1;
@@ -410,7 +469,7 @@ fn screen_tick(env: &SysEnv, cfg: &Config, rt: &mut ChargeAssistRt, charging: bo
         return;
     }
     learn_fcc(env, 2500);
-    match apply_screen(env, rt) {
+    match apply_screen(env, cfg, rt) {
         0 => {
             if rt.scr_log != rt.scr_way {
                 rt.scr_log = rt.scr_way.clone();

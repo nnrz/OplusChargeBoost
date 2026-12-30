@@ -56,6 +56,7 @@ export default function DetailsView() {
     : fcState === 'failed' ? '写入失败'
     : fcState === 'kernel' || d.SCREEN_FC_WAY === 'kernel' ? '内核参数'
     : fcState === 'fcc' || d.SCREEN_FC_WAY === 'fcc' ? 'FCC 回写'
+    : fcState === 'bcc' || d.SCREEN_FC_WAY === 'bcc' ? 'bcc_current 回写'
     : '未接管';
   const phaseText = route === 'a17' ? a17PhaseInfo(d.CTL_PHASE || '').text
     : route === 'generic' ? genericPhaseInfo(d.CTL_PHASE || '').text

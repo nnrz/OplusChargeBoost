@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::device::{PlatformCaps, ProtoDisableMode};
 use crate::vot::{self, VoterSelection};
 
-pub const MODULE_VERSION: &str = "v1.0.1";
+pub const MODULE_VERSION: &str = "v1.0.2";
 /// Monotonic kernel module ABI version; must match `OPLUSCHARGEBOOST_KO_ABI` in `src/opluschargeboost.c`.
 /// Bumped whenever hooks/params change so soft-reboot/in-place upgrades hot-replace stale `opluschargeboost.ko`.
 pub const EXPECTED_KO_ABI: i64 = 11;

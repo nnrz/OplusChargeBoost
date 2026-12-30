@@ -14147,3 +14147,33 @@ fn test_screen_fast_charge_skips_bad_fcc_candidate() {
     assert_eq!(read_trimmed(&good.join("force_active")).as_deref(), Some("1"));
     let _ = fs::remove_dir_all(base);
 }
+
+#[test]
+fn test_screen_fast_charge_bcc_current_fallback_and_restore() {
+    use crate::charge_assist::{self, ChargeAssistRt};
+
+    let (base, env) = make_temp_env("charge_accel_bcc");
+    fs::create_dir_all(&env.backlight_dir).unwrap();
+    fs::write(env.backlight_dir.join("brightness"), "100\n").unwrap();
+    fs::create_dir_all(&env.oplus_chg_batt_dir).unwrap();
+    let bcc = env.oplus_chg_batt_dir.join("bcc_current");
+    fs::write(&bcc, "0\n").unwrap();
+    fs::create_dir_all(&env.opluschargeboost_param_dir).unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("svooc_ibus_ma"), "6000\n").unwrap();
+    let cfg = Config::default();
+    let mut rt = ChargeAssistRt::default();
+    charge_assist::tick(&env, &cfg, &mut rt, true);
+    assert_eq!(read_trimmed(&bcc).as_deref(), Some("6000"));
+    assert_eq!(
+        read_trimmed(&env.thermal_rewrite_dir.join("scr.way")).as_deref(),
+        Some("bcc")
+    );
+    assert_eq!(
+        read_trimmed(&env.thermal_rewrite_dir.join("scr.state")).as_deref(),
+        Some("bcc")
+    );
+    charge_assist::tick(&env, &cfg, &mut rt, false);
+    assert_eq!(read_trimmed(&bcc).as_deref(), Some("0"));
+    assert!(!env.thermal_rewrite_dir.join("scr.way").exists());
+    let _ = fs::remove_dir_all(base);
+}

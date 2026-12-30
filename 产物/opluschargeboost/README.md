@@ -1,4 +1,4 @@
-# OplusChargeBoost 使用说明（v1.0.1）
+# OplusChargeBoost 使用说明（v1.0.2）
 
 作者：`叶子`。本模块为多平台通用设计，按运行时硬件接口自动选择控制路线。
 
