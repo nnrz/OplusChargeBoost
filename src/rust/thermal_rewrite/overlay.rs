@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 // Vendor thermal config overlay rewriting (bind mounts, plain root only).
 // Adapted from XiaohaoQvQ/QuickCharge cfg.rs (MITNC-1.0); see THIRD_PARTY_NOTICES.md.
 // Refresh-rate rewriting (thermallevel_to_fps.xml / xf_fps / hz_*) is intentionally NOT ported.

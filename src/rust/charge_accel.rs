@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 // Screen-on fast charge (ignore_screen_state / FCC writeback) and cool_down unlock.
 // Adapted from XiaohaoQvQ/QuickCharge features.rs (MITNC-1.0); see THIRD_PARTY_NOTICES.md.
 // Refresh-rate control (hz_* / mcfr) is intentionally NOT ported.

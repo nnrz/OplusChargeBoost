@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 // Thermal rewrite subsystem: three-state mode (off / charge-only / always), thermal zone
 // spoofing, battery power_supply/uevent spoofing and vendor thermal config overlay.
 // Ported and adapted from XiaohaoQvQ/QuickCharge (MITNC-1.0); see THIRD_PARTY_NOTICES.md.

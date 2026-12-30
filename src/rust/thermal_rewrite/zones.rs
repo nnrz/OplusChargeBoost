@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: LicenseRef-MITNC-1.0
 // Thermal zone temperature spoofing + battery power_supply/uevent spoofing.
 // Adapted from XiaohaoQvQ/QuickCharge (MITNC-1.0); see THIRD_PARTY_NOTICES.md.
 

@@ -4,8 +4,9 @@
 
 全平台通用充电控制模块，不绑定任何单一机型。自动按设备底层能力选择充电控制路线，WebUI 实时展示从系统底层读取的机型标识、遥测数据与充电会话曲线。
 
-- **仓库与反馈**：[nnrz/op13-cvchg](https://github.com/nnrz/op13-cvchg) ｜ [Releases 下载](https://github.com/nnrz/op13-cvchg/releases) ｜ [Issues](https://github.com/nnrz/op13-cvchg/issues)
-- **上游项目**：[aapplle/op13-cvchg](https://github.com/aapplle/op13-cvchg)
+- **仓库与反馈**：[nnrz/OplusChargeBoost](https://github.com/nnrz/OplusChargeBoost) ｜ [Releases 下载](https://github.com/nnrz/OplusChargeBoost/releases) ｜ [Issues](https://github.com/nnrz/OplusChargeBoost/issues)
+- **上游与引用**：[枫落1911 / aapplle/op13-cvchg](https://github.com/aapplle/op13-cvchg)（原作者项目，GPL-2.0-only）· [XiaohaoQvQ/QuickCharge](https://github.com/XiaohaoQvQ/QuickCharge)（温控改写与充电加速，MITNC-1.0）· [ItosEO/COUI-Kit](https://github.com/ItosEO/COUI-Kit)（COUI 设计语言，MPL-2.0）
+- **许可**：项目整体 MPL-2.0，上游 GPL-2.0-only 文件与 MITNC-1.0 组件按文件级保留，详见 [LICENSE](./LICENSE) 与 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
 - **当前版本**：`v2.0.0`（`versionCode=2`，tag `v2`）
 - **模块简介**：全平台通用充电控制——支持 `oplus-votable` 恒压温控加速、5.15 内核 SVOOC 直连限流与标准 `power_supply` 限流/只读监控；搭载 Arc 全新界面、底层机型标识展示、充电曲线记录与多重安全保护。
 
@@ -38,11 +39,11 @@ WebUI 采用 COUI（ColorOS 17「凝光视效」）设计语言：`#0080FF` 蓝�
 
 ## 安装与更新
 
-1. 前往 [Releases](https://github.com/nnrz/op13-cvchg/releases) 下载最新的 `opluschargeboost-universal-*.zip`。
+1. 前往 [Releases](https://github.com/nnrz/OplusChargeBoost/releases) 下载最新的 `opluschargeboost-universal-*.zip`。
 2. 在 KernelSU 或 Magisk 中刷入并重启手机。
 3. 模块默认内置更新源 `updateJson`，后续正式版发布可在管理器中检查更新。
 
-> 反馈问题时，请在模块 WebUI 的“诊断”页点击 **一键导出诊断包**，将 ZIP 附到 [Issues](https://github.com/nnrz/op13-cvchg/issues) 提交。
+> 反馈问题时，请在模块 WebUI 的“诊断”页点击 **一键导出诊断包**，将 ZIP 附到 [Issues](https://github.com/nnrz/OplusChargeBoost/issues) 提交。
 
 ## 仓库结构与构建
 

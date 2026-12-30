@@ -48,4 +48,4 @@
 - 不刷 boot、不改 `dtbo`、不改原厂充电模块文件；停用/高温/异常退出时自动写回限流原值并释放控制。
 - 在 KernelSU / Magisk 中禁用或卸载模块并重启即可完全恢复原厂状态。
 
-反馈请附带 WebUI 导出的诊断包提交到 [GitHub Issues](https://github.com/nnrz/op13-cvchg/issues)。
+反馈请附带 WebUI 导出的诊断包提交到 [GitHub Issues](https://github.com/nnrz/OplusChargeBoost/issues)。
