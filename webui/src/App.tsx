@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './components/arc/foundation.css';
 import '@/styles.css';
 import '@/coui.css';
-import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/arc/tabs/tabs';
 import { modelDisplayText } from '@/components/DeviceIdentityCard';
 import { Badge } from '@/components/arc/badge/badge';
 import { Button } from '@/components/arc/button/button';
 import { Alert } from '@/components/arc/alert/alert';
 import Toast from '@/components/arc/toast/toast';
 import { SunMoonIcon } from '@/components/arc/icon-morph/icon-morph';
+import { Icon } from '@/components/arc/lib/icons';
+import { Home01Icon, InformationCircleIcon, Settings02Icon, Analytics01Icon, Activity01Icon, BatteryCharging01Icon } from '@hugeicons/core-free-icons';
 import { AppContext, type RouteKind, type TabKey, type CsvDetail } from './app-context';
 import {
   execAsync, buildWebuiCommand, buildBinCommand, setConfCommand, shellQuote,
@@ -22,11 +23,20 @@ import { configFromStatus, computeDirtyPairs } from './lib/config';
 import { MockBackend } from './lib/mock';
 import { NoticeProvider, DismissibleNotice, RestoreNoticesButton } from './components/notices';
 import OverviewView from './views/OverviewView';
+import DetailsView from '@/views/DetailsView';
 import TuningView from './views/TuningView';
 import RecordsView from './views/RecordsView';
 import DiagnosticsView from './views/DiagnosticsView';
 
 const MUTATION_SUBS = new Set(['set_conf', 'reset_conf', 'set_hook', 'stop_and_clear', 'restart_service', 'clear_forces', 'csv_delete', 'csv_prune_empty', 'export']);
+
+const NAV_ITEMS = [
+  { key: 'overview' as TabKey, label: '主页', icon: Home01Icon },
+  { key: 'details' as TabKey, label: '详细信息', icon: InformationCircleIcon },
+  { key: 'tuning' as TabKey, label: '调参', icon: Settings02Icon },
+  { key: 'records' as TabKey, label: '记录', icon: Analytics01Icon },
+  { key: 'diag' as TabKey, label: '诊断', icon: Activity01Icon },
+];
 
 export interface AppProps {
   initialStatus?: KvMap;
@@ -388,70 +398,105 @@ function AppInner(props: AppProps) {
     await refreshStatus();
   }, [moduleDir, preview, executor, refreshStatus, showToast]);
 
+  const navigate = useCallback((next: TabKey) => setTab(next), []);
   const ctxValue = useMemo(() => ({
     status, route, preview, moduleDir, diag, nodesRaw, nodesLoading, loadNodes, advRaw, advLoading, loadAdv,
     draft, baseline, setField, dirtyCount, discardDraft, saveDraft, saving, resetConfig,
     filterEmpty, setFilterEmpty, selectedCsv, selectCsv, csvDetail, csvLoading, loadCsv,
     pruneCsv, deleteCsv, exportCsv, exportBundle, exportLog, runRecon, runWebui,
-    showToast, refreshStatus, refreshDiag,
+    showToast, refreshStatus, refreshDiag, navigate,
   }), [
     status, route, preview, moduleDir, diag, nodesRaw, nodesLoading, loadNodes, advRaw, advLoading, loadAdv,
     draft, baseline, setField, dirtyCount, discardDraft, saveDraft, saving, resetConfig,
     filterEmpty, setFilterEmpty, selectedCsv, selectCsv, csvDetail, csvLoading, loadCsv,
     pruneCsv, deleteCsv, exportCsv, exportBundle, exportLog, runRecon, runWebui,
-    showToast, refreshStatus, refreshDiag,
+    showToast, refreshStatus, refreshDiag, navigate,
   ]);
 
   const routeLabel = route === 'voter' ? '闭环调压' : route === 'a17' ? 'A17 直连限流' : '通用 Sysfs';
   const phaseStopped = status.CTL_PHASE === 'stopped' || (route !== 'voter' ? status.SVC_PID === '0' : false);
   const uvConflict = status.UV_CONFLICT && status.UV_CONFLICT !== 'none';
 
+  const tabLabel = NAV_ITEMS.find((item) => item.key === tab)?.label || '主页';
+  const view = tab === 'overview' ? <OverviewView />
+    : tab === 'details' ? <DetailsView />
+    : tab === 'tuning' ? <TuningView />
+    : tab === 'records' ? <RecordsView />
+    : <DiagnosticsView />;
+
   return (
     <AppContext.Provider value={ctxValue}>
-      <Tabs value={tab} onValueChange={(v) => setTab(v as TabKey)}>
-        <header className="topBar">
-          <div className="topBarInner">
-            <div className="brandRow">
-              <div className="brandTitleWrap">
-                <h1 className="brandTitle">OplusChargeBoost</h1>
-                <span data-testid="topbar-device-model"><Badge tone="success" size="sm" pill>{modelDisplayText(status.DEVICE_MODEL)}</Badge></span>
-                <Badge tone="info" size="sm" pill>{status.MOD_VERSION || 'WebUI'}</Badge>
-                <Badge tone="neutral" size="sm" variant="outline" pill>{routeLabel}</Badge>
-              </div>
-              <Button
-                type="button" variant="secondary" size="sm" iconOnly
-                aria-label="切换深浅色主题"
-                onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-              >
-                <SunMoonIcon state={theme === 'dark'} width={18} height={18} />
-              </Button>
-            </div>
-            <div className="tabsSticky">
-              <TabsList aria-label="主导航" className="mainTabsList">
-                <TabsTrigger value="overview">概览</TabsTrigger>
-                <TabsTrigger value="tuning">调参</TabsTrigger>
-                <TabsTrigger value="records">记录</TabsTrigger>
-                <TabsTrigger value="diag">诊断</TabsTrigger>
-              </TabsList>
+      <div className="couiShell">
+        <aside className="couiSidebar">
+          <div className="couiBrand">
+            <div className="couiBrandMark"><Icon icon={BatteryCharging01Icon} size={20} /></div>
+            <div className="couiBrandText">
+              <strong>OplusChargeBoost</strong>
+              <span>COUI · {status.MOD_VERSION || 'WebUI'}</span>
             </div>
           </div>
-        </header>
+          <div className="couiNav" role="tablist" aria-label="主导航" aria-orientation="vertical">
+            {NAV_ITEMS.map((item) => (
+              <button
+                key={item.key}
+                type="button"
+                role="tab"
+                id={'tab-' + item.key}
+                aria-selected={tab === item.key}
+                aria-controls={'panel-' + item.key}
+                aria-label={item.label}
+                title={item.label}
+                className="couiNavItem"
+                onClick={() => setTab(item.key)}
+              >
+                <span className="couiNavIcon"><Icon icon={item.icon} size={20} /></span>
+                <span className="couiNavLabel">{item.label}</span>
+              </button>
+            ))}
+          </div>
+          <div className="couiSidebarFooter">
+            <div className="couiSidebarMeta">
+              <Badge tone="info" size="sm" pill>{routeLabel}</Badge>
+              <span className="couiAuthor">叶子</span>
+            </div>
+            <Button
+              type="button" variant="secondary" size="sm" iconOnly
+              aria-label="切换深浅色主题"
+              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            >
+              <SunMoonIcon state={theme === 'dark'} width={18} height={18} />
+            </Button>
+          </div>
+        </aside>
 
-        <main className="appMain">
-          {preview && <Alert tone="warning" title="当前处于浏览器预览模式">未检测到 KernelSU 接口，页面展示模拟数据，所有修改仅作交互演示，不会写入设备。</Alert>}
-          {phaseStopped && <Alert tone="danger" title="充电服务已停用">当前未检测到控制守护进程，请检查模块状态或在诊断页重启服务。</Alert>}
-          {status.HT_HOLD === '1' && <Alert tone="warning" title="高温保持中">电池温度偏高，已交还原厂策略降温，温度回落后将自动恢复。</Alert>}
-          {route === 'voter' && status.HOOK_LOADED === '0' && <Alert tone="warning" title="内核钩子未就绪">opluschargeboost 内核模块未加载，闭环调压与钩子状态不可用。</Alert>}
-          {route === 'a17' && status.A17_DIRECT_READY !== '1' && status.CTL_PHASE !== 'stopped' && <Alert tone="warning" title="直连钩子未就绪">A17 直连限流钩子尚未就绪，正在等待或已交还原厂策略。</Alert>}
-          {route === 'voter' && uvConflict && <Alert tone="warning" title="欠压解容冲突">检测到独立解容模块 {uvConflict}，Mode A1 关机电压功能已停用。</Alert>}
+        <div className="couiWorkspace">
+          <header className="couiTopbar">
+            <div>
+              <h2 className="couiPageTitle">{tabLabel}</h2>
+              <p className="couiPageSub">OplusChargeBoost · 全平台充电控制</p>
+            </div>
+            <div className="couiTopMeta">
+              <span data-testid="topbar-device-model"><Badge tone="success" size="sm" pill>{modelDisplayText(status.DEVICE_MODEL)}</Badge></span>
+              <Badge tone="info" size="sm" pill>{status.MOD_VERSION || 'WebUI'}</Badge>
+              <Badge tone="neutral" size="sm" variant="outline" pill>{routeLabel}</Badge>
+            </div>
+          </header>
 
-          <NoticeArea route={route} status={status} />
+          <main className="appMain couiMain">
+            {preview && <Alert tone="warning" title="当前处于浏览器预览模式">未检测到 KernelSU 接口，页面展示模拟数据，所有修改仅作交互演示，不会写入设备。</Alert>}
+            {phaseStopped && <Alert tone="danger" title="充电服务已停用">当前未检测到控制守护进程，请检查模块状态或在诊断页重启服务。</Alert>}
+            {status.HT_HOLD === '1' && <Alert tone="warning" title="高温保持中">电池温度偏高，已交还原厂策略降温，温度回落后将自动恢复。</Alert>}
+            {route === 'voter' && status.HOOK_LOADED === '0' && <Alert tone="warning" title="内核钩子未就绪">opluschargeboost 内核模块未加载，闭环调压与钩子状态不可用。</Alert>}
+            {route === 'a17' && status.A17_DIRECT_READY !== '1' && status.CTL_PHASE !== 'stopped' && <Alert tone="warning" title="直连钩子未就绪">A17 直连限流钩子尚未就绪，正在等待或已交还原厂策略。</Alert>}
+            {route === 'voter' && uvConflict && <Alert tone="warning" title="欠压解容冲突">检测到独立解容模块 {uvConflict}，Mode A1 关机电压功能已停用。</Alert>}
 
-          <TabsContent value="overview"><OverviewView /></TabsContent>
-          <TabsContent value="tuning"><TuningView /></TabsContent>
-          <TabsContent value="records"><RecordsView /></TabsContent>
-          <TabsContent value="diag"><DiagnosticsView /></TabsContent>
-        </main>
+            <NoticeArea route={route} status={status} />
+
+            <div role="tabpanel" id={'panel-' + tab} aria-labelledby={'tab-' + tab} className="couiPanel">
+              {view}
+            </div>
+          </main>
+        </div>
 
         {dirtyCount > 0 && (
           <div className="dirtyBarWrap" role="region" aria-label="未保存更改">
@@ -470,7 +515,7 @@ function AppInner(props: AppProps) {
             <Toast key={toast.key} title={toast.title} description={toast.description} open duration={4800} onOpenChange={(o) => { if (!o) setToast(null); }} />
           </div>
         )}
-      </Tabs>
+      </div>
     </AppContext.Provider>
   );
 }

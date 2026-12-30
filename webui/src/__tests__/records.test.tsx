@@ -8,6 +8,14 @@ import { makeExecutor, defaultCsvRead } from './mock-helper';
 describe('CSV session records view', () => {
   beforeEach(() => { localStorage.clear(); });
 
+
+  it('shows configurable per-charge CSV retention count', async () => {
+    const st = createMockStatus('voter');
+    render(<App initialStatus={st} initialTab="records" executor={makeExecutor({}, undefined, defaultCsvRead())} pollIntervalMs={0} />);
+    expect(await screen.findByText('记录保留策略')).toBeTruthy();
+    expect(screen.getByRole('spinbutton', { name: /保留记录数量/ })).toBeTruthy();
+  });
+
   it('renders csv_read points, stats, friendly notes and legend toggles', async () => {
     const st = createMockStatus('voter');
     render(<App initialStatus={st} initialTab="records" executor={makeExecutor({}, undefined, defaultCsvRead())} pollIntervalMs={0} />);

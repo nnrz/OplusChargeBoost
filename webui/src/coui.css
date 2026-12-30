@@ -136,3 +136,221 @@ html, body {
 
 /* Thermal rewrite mode selector spacing */
 .modeField { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+
+
+/* ============================================================
+   COUI application shell: side navigation, workspace and pages
+   ============================================================ */
+body {
+  background:
+    radial-gradient(1200px 600px at 100% -10%, color-mix(in oklab, var(--coui-blue) 10%, transparent), transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, color-mix(in oklab, var(--coui-blue) 8%, transparent), transparent 60%),
+    var(--background);
+}
+
+.couiShell {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+.couiSidebar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  height: 100vh;
+  height: 100dvh;
+  padding: 18px 14px calc(18px + env(safe-area-inset-bottom, 0px));
+  overflow-y: auto;
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+  border-right: 1px solid var(--border-subtle);
+  -webkit-backdrop-filter: blur(var(--coui-blur)) saturate(160%);
+  backdrop-filter: blur(var(--coui-blur)) saturate(160%);
+  scrollbar-width: none;
+}
+.couiSidebar::-webkit-scrollbar { display: none; }
+.couiBrand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 8px 14px;
+}
+.couiBrandMark {
+  display: grid;
+  flex: none;
+  width: 46px;
+  height: 46px;
+  place-items: center;
+  color: #fff;
+  border-radius: 17px;
+  background: linear-gradient(135deg, var(--coui-blue), color-mix(in oklab, var(--coui-blue) 60%, #9ed0ff));
+  box-shadow: 0 10px 26px color-mix(in oklab, var(--coui-blue) 30%, transparent);
+}
+.couiBrandText { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
+.couiBrandText strong { font-size: 16px; font-weight: 750; letter-spacing: -0.02em; white-space: nowrap; }
+.couiBrandText span { color: var(--text-muted); font-size: 11px; white-space: nowrap; }
+.couiNav { display: flex; flex: 1; flex-direction: column; gap: 6px; }
+.couiNavItem {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  border: 0;
+  border-radius: 18px;
+  background: transparent;
+  cursor: pointer;
+  transition: color 0.18s ease, background 0.18s ease, transform 0.18s ease;
+}
+.couiNavItem:hover { color: var(--foreground); background: color-mix(in oklab, var(--surface-muted) 78%, transparent); }
+.couiNavItem:active { transform: scale(0.98); }
+.couiNavItem[aria-selected="true"] {
+  color: var(--link-accent);
+  background: var(--accent-subtle);
+}
+.couiNavItem[aria-selected="true"]::before {
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  left: 0;
+  width: 3px;
+  content: "";
+  border-radius: 999px;
+  background: var(--accent);
+}
+.couiNavItem:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+.couiNavIcon { display: grid; flex: none; width: 22px; height: 22px; place-items: center; }
+.couiNavLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.couiSidebarFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 6px 2px;
+  border-top: 1px solid var(--border-subtle);
+}
+.couiSidebarMeta { display: flex; min-width: 0; flex-direction: column; align-items: flex-start; gap: 5px; }
+.couiAuthor { color: var(--text-muted); font-size: 11px; }
+
+.couiWorkspace { display: flex; min-width: 0; flex-direction: column; }
+.couiTopbar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 30px 12px;
+  background: color-mix(in srgb, var(--background) 78%, transparent);
+  -webkit-backdrop-filter: blur(var(--coui-blur)) saturate(160%);
+  backdrop-filter: blur(var(--coui-blur)) saturate(160%);
+}
+.couiPageTitle { margin: 0; font-size: 28px; font-weight: 760; letter-spacing: -0.035em; }
+.couiPageSub { margin: 4px 0 0; color: var(--text-muted); font-size: 12px; }
+.couiTopMeta { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; padding-top: 4px; }
+
+.appMain.couiMain {
+  width: 100%;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 8px 30px calc(112px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.couiPanel { display: flex; min-width: 0; flex-direction: column; gap: 14px; }
+
+/* COUI surfaces */
+[class*="_card_"] {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--coui-radius-card);
+  background: var(--surface);
+  box-shadow: var(--shadow-resting);
+}
+[class*="_card_"] [class*="_content_"] { padding: 20px; }
+[class*="_card_"] [class*="_title_"] { font-weight: 700; letter-spacing: -0.01em; }
+button[class*="_button_"] { border-radius: 999px; }
+[class*="_segmented-control_"] { border-radius: 18px; }
+input, select, textarea { font-family: inherit; }
+
+/* Home and detail pages */
+.homePage, .detailPage { gap: 14px; }
+.homeThermalCompare {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  margin: 14px 0 4px;
+  padding: 14px;
+  border-radius: 22px;
+  background: var(--surface-muted);
+}
+.homeTempBlock { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
+.homeTempValue { font-size: 22px; font-weight: 750; letter-spacing: -0.02em; }
+.homeTempArrow { color: var(--text-muted); font-size: 20px; }
+.detailMetricGrid { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.tempCompare {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: stretch;
+  gap: 12px;
+}
+.tempPanel {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 6px;
+  padding: 18px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 24px;
+  background: var(--surface-muted);
+}
+.tempBefore { background: color-mix(in oklab, var(--coui-blue) 8%, var(--surface)); }
+.tempAfter { background: color-mix(in oklab, var(--coui-green) 8%, var(--surface)); }
+.tempLabel { color: var(--text-secondary); font-size: 12px; font-weight: 600; }
+.tempValue { font-size: clamp(28px, 4vw, 40px); font-weight: 780; letter-spacing: -0.04em; line-height: 1.05; }
+.tempHint { color: var(--text-muted); font-size: 11.5px; }
+.tempArrow { display: grid; place-items: center; color: var(--text-muted); font-size: 26px; }
+.tempDeltaRow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin-top: 14px; color: var(--text-secondary); font-size: 13px; }
+.tempDeltaRow strong { color: var(--foreground); font-size: 20px; }
+.tempDeltaRow strong.tempDown { color: var(--coui-green); }
+.tempDeltaNote { color: var(--text-muted); font-size: 11.5px; }
+
+@media (max-width: 900px) {
+  .couiShell { grid-template-columns: 84px minmax(0, 1fr); }
+  .couiSidebar { padding-inline: 10px; }
+  .couiBrand { justify-content: center; padding-inline: 0; }
+  .couiBrandText, .couiNavLabel, .couiSidebarMeta { display: none; }
+  .couiNavItem { justify-content: center; padding: 0; }
+  .couiNavItem[aria-selected="true"]::before { top: 14px; bottom: 14px; }
+  .couiSidebarFooter { flex-direction: column; justify-content: center; padding-inline: 0; }
+  .couiTopbar { padding: 18px 20px 10px; }
+  .appMain.couiMain { padding-inline: 20px; }
+}
+@media (max-width: 560px) {
+  .couiShell { grid-template-columns: 72px minmax(0, 1fr); }
+  .couiSidebar { padding-inline: 8px; }
+  .couiBrandMark { width: 40px; height: 40px; border-radius: 14px; }
+  .couiTopbar { padding: 14px 14px 10px; }
+  .couiPageTitle { font-size: 22px; }
+  .couiPageSub { display: none; }
+  .couiTopMeta > :nth-child(2), .couiTopMeta > :nth-child(3) { display: none; }
+  .appMain.couiMain { padding-inline: 14px; }
+  .tempCompare, .homeThermalCompare { grid-template-columns: 1fr; }
+  .tempArrow, .homeTempArrow { transform: rotate(90deg); justify-self: center; }
+  [class*="_card_"] [class*="_content_"] { padding: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .couiNavItem { transition: none; }
+}

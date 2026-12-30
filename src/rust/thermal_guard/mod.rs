@@ -29,13 +29,14 @@ pub struct ThermalGuardCfg {
 
 impl ThermalGuardCfg {
     pub fn from_config(c: &Config) -> Self {
+        let master = c.charge_accel_enable == 1;
         Self {
-            mode: c.thermal_rewrite_mode,
+            mode: if master { c.thermal_rewrite_mode } else { 0 },
             batt_spoof_c: c.thermal_batt_spoof,
             core_spoof_c: c.thermal_core_spoof,
             noncore_spoof_c: c.thermal_noncore_spoof,
             real_stop_c: c.thermal_real_stop,
-            overlay_enable: c.thermal_overlay_enable == 1,
+            overlay_enable: master && c.thermal_overlay_enable == 1,
             curve_offset: c.thermal_curve_offset,
         }
     }

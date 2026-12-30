@@ -3,7 +3,7 @@ import type { ExecResult } from './lib/bridge';
 import type { KvMap, ParsedDiag, CsvPoint } from './lib/parsers';
 
 export type RouteKind = 'voter' | 'a17' | 'generic';
-export type TabKey = 'overview' | 'tuning' | 'records' | 'diag';
+export type TabKey = 'overview' | 'details' | 'tuning' | 'records' | 'diag';
 
 export interface CsvDetail { file: string; kv: KvMap; points: CsvPoint[]; }
 
@@ -44,6 +44,7 @@ export interface AppContextValue {
   showToast: (title: string, description?: string) => void;
   refreshStatus: () => Promise<void>;
   refreshDiag: () => Promise<void>;
+  navigate: (tab: TabKey) => void;
 }
 
 export const AppContext = createContext<AppContextValue | null>(null);

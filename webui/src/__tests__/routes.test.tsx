@@ -37,7 +37,7 @@ describe('platform route rendering', () => {
     expect(screen.getAllByText('默认关闭（原厂生效）').length).toBeGreaterThan(0);
     expect(screen.getByText('seen 1420')).toBeTruthy();
     expect(screen.getByText('capped 1388')).toBeTruthy();
-    expect(screen.getByText('SVOOC (直连上限)')).toBeTruthy();
+    expect(screen.getAllByText('SVOOC (直连上限)').length).toBeGreaterThan(0);
     expect(screen.getByText(/直连守护运行中 · 每 2s 校准上限/)).toBeTruthy();
     expect(screen.queryByText('启动缓冲')).toBeNull();
     expect(screen.queryByText(/只读监控模式/)).toBeNull();
@@ -127,6 +127,25 @@ describe('thermal rewrite UI', () => {
     expect(screen.getAllByText('始终开启').length).toBeGreaterThan(0);
     expect(screen.getByText('亮屏快充 (SCREEN_FAST_CHARGE)')).toBeTruthy();
     expect(screen.getByText('降流解锁 (COOL_DOWN_UNLOCK)')).toBeTruthy();
+    expect(screen.getByText('充电加速总开关 (CHARGE_ACCEL_ENABLE)')).toBeTruthy();
+  });
+
+
+  it('sidebar opens the detailed page with before/after temperatures', async () => {
+    const st = createMockStatus('a17');
+    render(<App initialStatus={st} initialTab="overview" executor={makeExecutor(st)} pollIntervalMs={0} />);
+    expect(await screen.findByRole('tab', { name: '主页' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('tab', { name: '概览' })).toBeNull();
+    await openTab('详细信息');
+    expect(await screen.findByText('温控伪装前后对比')).toBeTruthy();
+    expect(screen.getByText('伪装前 · 真实电池温度')).toBeTruthy();
+    expect(screen.getByText('伪装后 · 目标温度')).toBeTruthy();
+    expect(screen.getAllByText('34.0 °C').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('30 °C').length).toBeGreaterThan(0);
+    expect(screen.getByText('温差')).toBeTruthy();
+    expect(screen.getByText('-4.0 °C')).toBeTruthy();
+    expect(screen.getByText('充电加速详情')).toBeTruthy();
+    expect(screen.getByText('系统与运行信息')).toBeTruthy();
   });
 
   it('parses thermal rewrite config keys from status', () => {
@@ -136,11 +155,15 @@ describe('thermal rewrite UI', () => {
       CFG_THERMAL_REAL_STOP: '46',
       CFG_SCREEN_FAST_CHARGE: '0',
       CFG_COOL_DOWN_UNLOCK: '1',
+      CFG_CSV_RETENTION_COUNT: '12',
+      CFG_CHARGE_ACCEL_ENABLE: '0',
     });
     expect(cfg.THERMAL_REWRITE_MODE).toBe(2);
     expect(cfg.THERMAL_BATT_SPOOF).toBe(32);
     expect(cfg.THERMAL_REAL_STOP).toBe(46);
     expect(cfg.SCREEN_FAST_CHARGE).toBe(0);
     expect(cfg.COOL_DOWN_UNLOCK).toBe(1);
+    expect(cfg.CSV_RETENTION_COUNT).toBe(12);
+    expect(cfg.CHARGE_ACCEL_ENABLE).toBe(0);
   });
 });

@@ -17,7 +17,6 @@ pub mod thresholds;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -26,7 +25,7 @@ use crate::config::load_config_and_policy;
 use crate::device::{check_platform_support, PlatformCaps, ProtoDisableMode};
 use crate::sys::{
     classify_module_argv, clear_all_forces, clear_control_forces, clear_kernel_hooks_opts, cv_set,
-    opluschargeboost_loaded, epoch_secs, epoch_secs_f64, find_cmd, format_hms, ht_hold_clear, ht_hold_exists,
+    opluschargeboost_loaded, epoch_secs_f64, format_hms, ht_hold_clear, ht_hold_exists,
     ht_hold_set, is_valid_cell_vbat_mv, mmi_restore, now_ms, parse_kernel_bool, pid_alive,
     plc_bypass_status, read_battery_log, read_num_val, read_proc_argv, read_trimmed,
     set_disable_node, shell_temp_inject_active, shell_temp_inject_clear, shell_temp_inject_set,
@@ -918,7 +917,7 @@ impl Controller {
     pub(crate) fn new(env: SysEnv) -> Self {
         let _ = fs::create_dir_all(&env.log_dir);
         let _ = fs::create_dir_all(env.mod_dir.join("logs"));
-        let log_csv = env.log_dir.join(format!("opluschargeboost-run-{}.csv", epoch_secs()));
+        let log_csv = crate::session_log::next_session_csv_path(&env.log_dir);
         let conf_meta = file_meta_sig(&env.conf_path);
         let (cfg, policy) = load_config_and_policy(&env);
         let caps = PlatformCaps::probe(&env);
@@ -949,20 +948,7 @@ impl Controller {
     }
 
     pub(crate) fn compress_old_csvs(&self) {
-        let gzip_cmd = find_cmd("gzip");
-        let Ok(entries) = fs::read_dir(&self.env.log_dir) else { return };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if p != self.log_csv && p.is_file() && name.starts_with("opluschargeboost-run-") && name.ends_with(".csv") {
-                let n = fs::read_to_string(&p).map_or(0, |s| s.lines().count());
-                if n <= 2 {
-                    let _ = fs::remove_file(&p);
-                } else {
-                    let _ = Command::new(&gzip_cmd).arg("-9").arg(&p).status();
-                }
-            }
-        }
+        crate::session_log::compress_old_csvs(&self.env.log_dir, &self.log_csv, &crate::webui::state_file_csv_name(&self.env));
     }
 
     fn write_csv_row(&mut self, r: &CsvRowData) {
@@ -1679,6 +1665,11 @@ impl Controller {
                 "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n{},init,,,,,,,start series={}\n",
                 epoch_secs_f64(), self.engine.policy.cell_series.as_str()
             ),
+        );
+        crate::session_log::enforce_csv_retention(
+            &self.env.log_dir,
+            &self.log_csv,
+            self.engine.cfg.csv_retention_count,
         );
 
         let (plc_on, plc_status) = plc_bypass_status(&self.env);

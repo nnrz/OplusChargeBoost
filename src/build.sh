@@ -459,6 +459,8 @@ verify_webui_invariants() {
         [ -f "$webroot/$css_asset" ] || { echo "WebUI 门禁失败: 引用的样式不存在 $webroot/$css_asset" >&2; exit 1; }
     done <<< "$css_refs"
 
+    mkdir -p "$webroot"
+    cp -f "$REPO_ROOT/webui/THIRD_PARTY_LICENSES.txt" "$webroot/THIRD_PARTY_LICENSES.txt"
     echo "-- WebUI 构建产物离线门禁 OK ($webroot) --"
 }
 

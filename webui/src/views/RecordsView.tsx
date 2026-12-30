@@ -8,6 +8,7 @@ import { LineChart, type LineChartDatum, type LineChartSeries } from '@/componen
 import { BottomSheet } from '@/components/arc/bottom-sheet/bottom-sheet';
 import { Dialog, DialogContent } from '@/components/arc/dialog/dialog';
 import { useApp } from '@/app-context';
+import { DraftNumber } from '@/components/ui/controls';
 import { parseCsvListEntries, computeSessionStats, fmtClock, friendlyNote } from '@/lib/parsers';
 
 const SERIES_DEFS: Array<{ key: string; label: string; color: string; dashed?: boolean; unit: string; dec: number }> = [
@@ -87,9 +88,14 @@ export default function RecordsView() {
 
   return (
     <div className="stack">
+      <Card title="记录保留策略" description="每次充电会话生成一个独立 CSV 文件；超过保留数量后自动清理最旧记录">
+        <div className="numGrid">
+          <DraftNumber field="CSV_RETENTION_COUNT" label="保留记录数量 (CSV_RETENTION_COUNT)" min={0} max={500} step={1} unit=" 份" description="0 = 不自动清理；默认 30。当前充电会话始终保留，不会被自动删除。" />
+        </div>
+      </Card>
       <Card
         title="充电会话记录"
-        description="来自 diag CSV 列表，默认过滤仅 1 行的空会话"
+        description="每次充电一个独立文件；来自 diag CSV 列表，默认过滤仅 1 行的空会话"
         action={<Button type="button" variant="ghost" size="sm" onClick={() => void app.refreshDiag()}>刷新列表</Button>}
       >
         <div className="switchRow compactSwitchRow">

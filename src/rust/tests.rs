@@ -2202,6 +2202,8 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_THERMAL_CURVE_OFFSET=120\n",
             "CFG_SCREEN_FAST_CHARGE=1\n",
             "CFG_COOL_DOWN_UNLOCK=1\n",
+            "CFG_CSV_RETENTION_COUNT=30\n",
+            "CFG_CHARGE_ACCEL_ENABLE=1\n",
         )
     );
 
@@ -13991,4 +13993,116 @@ fn test_charge_accel_cool_down_unlock_review_and_restore() {
     assert!(!env.thermal_rewrite_dir.join("cool.orig").exists());
     assert!(env.thermal_rewrite_dir.join("cool.bad").exists());
     let _ = fs::remove_dir_all(&base);
+}
+
+
+#[test]
+fn test_csv_retention_and_per_charge_rotation() {
+    use crate::session_log::{
+        enforce_csv_retention, next_session_csv_path, SessionCsvLogger, SessionSample,
+        SESSION_CSV_HEADER,
+    };
+    use crate::units::CellSeries;
+
+    let (base, env) = make_temp_env("csv_retention");
+    for epoch in [1000i64, 2000, 3000, 4000] {
+        let body = format!(
+            "{}1,init,,,,,,,start series=1S
+1,50,4000,-1000,300,9000,14,1000,a17_direct
+",
+            SESSION_CSV_HEADER
+        );
+        fs::write(
+            env.log_dir.join(format!("opluschargeboost-run-{}.csv", epoch)),
+            body,
+        )
+        .unwrap();
+    }
+    let current = env.log_dir.join("opluschargeboost-run-4000.csv");
+    enforce_csv_retention(&env.log_dir, &current, 2);
+    assert!(current.is_file());
+    assert!(env.log_dir.join("opluschargeboost-run-3000.csv").is_file());
+    assert!(!env.log_dir.join("opluschargeboost-run-2000.csv").exists());
+    assert!(!env.log_dir.join("opluschargeboost-run-1000.csv").exists());
+
+    let next = next_session_csv_path(&env.log_dir);
+    assert!(!next.exists(), "new session path must not collide: {}", next.display());
+
+    let sample = SessionSample {
+        soc: 50,
+        vbat_mv: 4000,
+        ibat_ma: -1500,
+        temp01: 330,
+        vbus_mv: 9000,
+        chgtype: 14,
+        target_ma: 3000,
+        note: "a17_direct",
+        phase: "engaged",
+        engaged: true,
+        cv_only: false,
+        ceiling_ma: 3000,
+        thermal_pred: 0,
+        timer_count: 0,
+        drop_count: 0,
+        proto_replug_mask: 0,
+    };
+    let mut logger = SessionCsvLogger::new(&env, CellSeries::S1);
+    logger.record_for(&sample, true);
+    let first = logger.csv_path().to_path_buf();
+    assert!(first.is_file());
+    logger.record_for(&sample, false);
+    assert!(!env.state_file().exists(), "unplug closes the session state");
+    logger.record_for(&sample, true);
+    let second = logger.csv_path().to_path_buf();
+    assert!(second.is_file());
+    assert_ne!(first, second, "a new plug creates a new session file");
+    assert!(env.state_file().is_file());
+    logger.finish(None);
+    assert!(!env.state_file().exists());
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn test_charge_accel_master_switch_gates_thermal_and_assist() {
+    use crate::charge_assist::{self, ChargeAssistRt};
+    use crate::thermal_guard::ThermalGuardCfg;
+
+    let cfg = Config {
+        thermal_rewrite_mode: 2,
+        thermal_overlay_enable: 1,
+        charge_accel_enable: 0,
+        ..Config::default()
+    };
+    let thermal = ThermalGuardCfg::from_config(&cfg);
+    assert_eq!(thermal.mode, 0);
+    assert!(!thermal.overlay_enable);
+    assert!(!thermal.enabled());
+
+    let (base, env) = make_temp_env("master_switch");
+    fs::create_dir_all(&env.backlight_dir).unwrap();
+    fs::write(env.backlight_dir.join("brightness"), "100
+").unwrap();
+    let fcc_dir = env.vot_dir.join("WIRED_FCC");
+    fs::create_dir_all(&fcc_dir).unwrap();
+    fs::write(fcc_dir.join("force_val"), "5000
+").unwrap();
+    fs::write(fcc_dir.join("force_active"), "0
+").unwrap();
+    fs::create_dir_all(&env.oplus_chg_batt_dir).unwrap();
+    let cool = env.oplus_chg_batt_dir.join("cool_down");
+    fs::write(&cool, "3
+").unwrap();
+    fs::write(
+        &env.content_file,
+        ",350,340,4000,3990,-2000,50,50,1,14,0,2000,9000,50,1,4450,4000,2000,1,98,3800,4000
+",
+    )
+    .unwrap();
+    let mut rt = ChargeAssistRt::default();
+    let t0 = 1_000_000i64;
+    charge_assist::tick_at(&env, &cfg, &mut rt, true, t0);
+    charge_assist::tick_at(&env, &cfg, &mut rt, true, t0 + 40);
+    assert_eq!(read_trimmed(&fcc_dir.join("force_active")).as_deref(), Some("0"));
+    assert_eq!(read_trimmed(&cool).as_deref(), Some("3"));
+    let _ = fs::remove_dir_all(base);
 }

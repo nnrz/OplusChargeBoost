@@ -368,7 +368,7 @@ fn apply_screen(env: &SysEnv, rt: &mut ChargeAssistRt) -> i32 {
 }
 
 fn screen_tick(env: &SysEnv, cfg: &Config, rt: &mut ChargeAssistRt, charging: bool) {
-    let enabled = cfg.screen_fast_charge == 1;
+    let enabled = cfg.charge_accel_enable == 1 && cfg.screen_fast_charge == 1;
     if !enabled || !charging {
         if rt.scr_on || run_dir(env).join("scr.orig").exists() {
             release_screen(env, rt);
@@ -449,7 +449,7 @@ fn cool_tick(env: &SysEnv, cfg: &Config, rt: &mut ChargeAssistRt, charging: bool
     let Some(current) = read_trimmed(&node).and_then(|text| text.parse::<i64>().ok()) else {
         return;
     };
-    if cfg.cool_down_unlock != 1 || !charging {
+    if cfg.charge_accel_enable != 1 || cfg.cool_down_unlock != 1 || !charging {
         if run_dir(env).join("cool.orig").exists() {
             restore_cool(env);
         }

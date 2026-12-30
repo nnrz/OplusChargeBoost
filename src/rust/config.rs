@@ -110,6 +110,10 @@ pub struct Config {
     pub screen_fast_charge: u8,
     /// `cool_down=0` unlock while charging, A17 route only (0/1).
     pub cool_down_unlock: u8,
+    /// Number of per-charge CSV session files to keep (0 = unlimited).
+    pub csv_retention_count: i64,
+    /// Master switch for all charging acceleration features (0/1).
+    pub charge_accel_enable: u8,
 }
 
 #[cfg(test)]
@@ -222,6 +226,8 @@ impl Config {
             thermal_curve_offset: 120,
             screen_fast_charge: 1,
             cool_down_unlock: 1,
+            csv_retention_count: 30,
+            charge_accel_enable: 1,
         }
     }
 
@@ -356,6 +362,8 @@ impl Config {
             "THERMAL_CURVE_OFFSET" => self.thermal_curve_offset = parse_num(val)?,
             "SCREEN_FAST_CHARGE" => self.screen_fast_charge = parse_bool(val)?,
             "COOL_DOWN_UNLOCK" => self.cool_down_unlock = parse_bool(val)?,
+            "CSV_RETENTION_COUNT" => self.csv_retention_count = parse_num(val)?,
+            "CHARGE_ACCEL_ENABLE" => self.charge_accel_enable = parse_bool(val)?,
             _ => {
                 return Err(ConfError {
                     code: "unknown_key",
@@ -621,6 +629,12 @@ impl Config {
         if self.cool_down_unlock > 1 {
             self.cool_down_unlock = 1;
         }
+        if !(0..=500).contains(&self.csv_retention_count) {
+            self.csv_retention_count = 30;
+        }
+        if self.charge_accel_enable > 1 {
+            self.charge_accel_enable = 1;
+        }
     }
 
     #[cfg(test)]
@@ -704,6 +718,12 @@ impl Config {
         }
         if self.cool_down_unlock > 1 {
             return err("invalid_value", "COOL_DOWN_UNLOCK");
+        }
+        if !(0..=500).contains(&self.csv_retention_count) {
+            return err("invalid_value", "CSV_RETENTION_COUNT");
+        }
+        if self.charge_accel_enable > 1 {
+            return err("invalid_value", "CHARGE_ACCEL_ENABLE");
         }
         if self.ufcs_enable == 0 && self.vooc_enable == 0 && self.pps_enable == 0 {
             return err(
@@ -889,7 +909,7 @@ impl Config {
 
     pub fn emit_cfg_kv(&self) -> String {
         let mut s = String::with_capacity(1280);
-        let pairs: [(&str, i64); 66] = [
+        let pairs = [
             ("CFG_THERMAL_TARGET", self.thermal_target),
             ("CFG_DERATE_FLOOR_MA", self.derate_floor_ma),
             ("CFG_NIGHT_THERMAL_ENABLE", self.night_thermal_enable as i64),
@@ -956,6 +976,8 @@ impl Config {
             ("CFG_THERMAL_CURVE_OFFSET", self.thermal_curve_offset),
             ("CFG_SCREEN_FAST_CHARGE", self.screen_fast_charge as i64),
             ("CFG_COOL_DOWN_UNLOCK", self.cool_down_unlock as i64),
+            ("CFG_CSV_RETENTION_COUNT", self.csv_retention_count),
+            ("CFG_CHARGE_ACCEL_ENABLE", self.charge_accel_enable as i64),
         ];
         for (k, v) in pairs {
             s.push_str(k);
@@ -1367,6 +1389,8 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          # THERMAL_CURVE_OFFSET={thermal_curve_offset}   # charging_*.txt 曲线偏移（0..300）\n\
          # SCREEN_FAST_CHARGE={screen_fast_charge}   # 亮屏快充：ignore_screen_state 或 FCC 回写（仅 A17 直连路线生效）\n\
          # COOL_DOWN_UNLOCK={cool_down_unlock}   # 降流解锁：充电中把 cool_down 写 0 并复查功率（仅 A17 直连路线生效）\n\
+         # CSV_RETENTION_COUNT={csv_retention_count}   # 每次充电独立 CSV 的保留数量（0=不限制，默认 30）\n\
+         # CHARGE_ACCEL_ENABLE={charge_accel_enable}   # 充电加速总开关：0=关闭全部温控改写/覆盖/亮屏快充/降流解锁，1=按分项开关生效\n\
          \n\
          # ---- 通用 power_supply 直连限流（非 oplus-votable 平台；仅低于原厂值才生效，绝不升流）----\n\
          # 0=只读监测记录曲线（默认）；300..20000=目标限流 mA（高温/拔线/高SOC/退出自动恢复原厂值）\n\
@@ -1440,6 +1464,8 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         uv_no_super_ps = cfg.uv_no_super_ps,
         generic_cap_ma = cfg.generic_cap_ma,
         thermal_rewrite_mode = cfg.thermal_rewrite_mode,
+        csv_retention_count = cfg.csv_retention_count,
+        charge_accel_enable = cfg.charge_accel_enable,
         thermal_batt_spoof = cfg.thermal_batt_spoof,
         thermal_core_spoof = cfg.thermal_core_spoof,
         thermal_noncore_spoof = cfg.thermal_noncore_spoof,

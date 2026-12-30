@@ -1112,7 +1112,7 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
     let mut session_log = SessionCsvLogger::new(env, dev.cell_series);
     append_log(
         log_path,
-        &format!("a17 session csv recording: {}", session_log.csv_path().display()),
+        &format!("a17 session csv recording: one file per charging session (retention={})", session_log.retention_count()),
     );
     let mut last_a17_sample: Option<SessionSample> = None;
     let mut applied: Option<i64> = None;
@@ -1288,7 +1288,7 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
                 drop_count: 0,
                 proto_replug_mask: 0,
             };
-            session_log.record(&sample);
+            session_log.record_for(&sample, charging);
             last_a17_sample = Some(sample);
         }
         sleep_stop_aware(2000);
@@ -1340,7 +1340,7 @@ fn run_generic_sysfs(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -> i32 {
     let mut session_log = SessionCsvLogger::new(env, dev.cell_series);
     append_log(
         log_path,
-        &format!("generic session csv recording: {}", session_log.csv_path().display()),
+        &format!("generic session csv recording: one file per charging session (retention={})", session_log.retention_count()),
     );
     let mut last_online = 0i64;
     let mut last_sample: Option<SessionSample> = None;
@@ -1437,7 +1437,7 @@ fn run_generic_sysfs(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -> i32 {
                 drop_count: 0,
                 proto_replug_mask: 0,
             };
-            session_log.record(&sample);
+            session_log.record_for(&sample, t.wired_online == 1);
             last_sample = Some(sample);
         }
         last_online = t.wired_online;
