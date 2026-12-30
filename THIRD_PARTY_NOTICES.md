@@ -1,11 +1,11 @@
 # Third-Party Notices / 第三方组件与授权说明
 
-**OplusChargeBoost** 是一个独立发布的全新项目（作者：枫落1911，二改：By 叶子），代码与设计基于以下上游项目。
+**OplusChargeBoost** 是一个独立发布的全新项目（作者：**叶子**），代码与设计基于以下上游项目。
 各上游许可彼此独立、互不替代；本仓库按文件级保留各自许可，详见 [LICENSE](./LICENSE) 与 [LICENSES/](./LICENSES)。
 
 ## 1. op13-cvchg（原作者项目，GPL-2.0-only）
 
-- 原始作者：**枫落1911**（二改：By 叶子）
+- 上游原始作者：**枫落1911**（本项目在其基础上独立重构并更名发布）
 - 上游仓库：https://github.com/aapplle/op13-cvchg
 - 许可：GNU General Public License v2.0 only（GPL-2.0-only）
 - 使用范围：本项目内核模块 `src/opluschargeboost.c` 与 `src/rust/` 中保留

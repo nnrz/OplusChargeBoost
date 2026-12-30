@@ -89,7 +89,7 @@ jobs:
         if: steps.merge.outputs.already_synced == 'false'
         run: |
           PROP='产物/opluschargeboost/module.prop'
-          sed -i 's/^author=.*/author=枫落1911（二改By叶子）/' "$PROP"
+          sed -i 's/^author=.*/author=叶子/' "$PROP"
           sed -i 's|^description=.*|description=全平台通用充电控制：支持 oplus-votable 恒压温控加速、5.15 内核 SVOOC 直连限流与标准 power_supply 限流/只读监控；搭载 Arc 全新界面、底层机型标识展示、充电曲线记录与多重安全保护|' "$PROP"
           sed -i 's|^updateJson=.*|updateJson=${{ github.server_url }}/${{ github.repository }}/releases/latest/download/update.json|' "$PROP"
           ./src/build.sh --webui-check
@@ -114,7 +114,7 @@ jobs:
           ## 自动同步上游
           - 上游：\`aapplle/op13-cvchg\` \`$UP_SHA\`
           - 合并到目标分支：\`$TARGET\`（同步分支 \`auto/upstream-sync\`）
-          - 已保留二改署名 \`枫落1911（二改By叶子）\` 与本仓库 \`updateJson\` 更新源，并通过 WebUI 构建/Vitest、Rust 测试与 clippy。
+          - 已保留仓库署名 \`叶子\` 与本仓库 \`updateJson\` 更新源，并通过 WebUI 构建/Vitest、Rust 测试与 clippy。
           - 请确认版本号一致性门禁（\`Cargo.toml\` / \`sys.rs\` / \`module.prop\`）与本仓库发版计划一致后合并。
           EOF
           )"

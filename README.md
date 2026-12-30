@@ -1,9 +1,8 @@
 # OplusChargeBoost
 
-> **原作者**：枫落1911 ｜ **二改**：By 叶子（模块署名 `枫落1911（二改By叶子）`）
-
 全平台通用充电控制模块，不绑定任何单一机型。自动按设备底层能力选择充电控制路线，WebUI 实时展示从系统底层读取的机型标识、遥测数据与充电会话曲线。
 
+- **作者**：叶子
 - **仓库与反馈**：[nnrz/OplusChargeBoost](https://github.com/nnrz/OplusChargeBoost) ｜ [Releases 下载](https://github.com/nnrz/OplusChargeBoost/releases) ｜ [Issues](https://github.com/nnrz/OplusChargeBoost/issues)
 - **上游与引用**：[枫落1911 / aapplle/op13-cvchg](https://github.com/aapplle/op13-cvchg)（原作者项目，GPL-2.0-only）· [XiaohaoQvQ/QuickCharge](https://github.com/XiaohaoQvQ/QuickCharge)（温控改写与充电加速，MITNC-1.0）· [ItosEO/COUI-Kit](https://github.com/ItosEO/COUI-Kit)（COUI 设计语言，MPL-2.0）
 - **许可**：项目整体 MPL-2.0，上游 GPL-2.0-only 文件与 MITNC-1.0 组件按文件级保留，详见 [LICENSE](./LICENSE) 与 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
