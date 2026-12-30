@@ -35,6 +35,14 @@ fn now_secs() -> i64 {
     epoch_secs() as i64
 }
 
+fn write_screen_state(env: &SysEnv, state: &str) {
+    let _ = fs::write(run_dir(env).join("scr.state"), state);
+}
+
+fn clear_screen_state(env: &SysEnv) {
+    let _ = fs::remove_file(run_dir(env).join("scr.state"));
+}
+
 fn write_node(path: &Path, value: &str) -> bool {
     fs::write(path, value).is_ok()
 }
@@ -241,6 +249,9 @@ fn pick_fcc(env: &SysEnv, minimum: i64) -> Option<(PathBuf, i64)> {
         candidates.insert(0, learned);
     }
     for path in candidates {
+        if bad_node(env, &path) {
+            continue;
+        }
         if let Some(value) = fcc_read_ma(&path) {
             if value >= minimum {
                 return Some((path, value));
@@ -292,29 +303,35 @@ fn release_screen(env: &SysEnv, rt: &mut ChargeAssistRt) {
     let _ = fs::remove_file(&file);
     let _ = fs::remove_file(run_dir(env).join("scr.way"));
     let _ = fs::remove_file(run_dir(env).join("scr.bad"));
+    clear_screen_state(env);
     rt.scr_on = false;
     rt.scr_way.clear();
 }
 
 fn apply_screen(env: &SysEnv, rt: &mut ChargeAssistRt) -> i32 {
     if let Some(kernel_node) = screen_node() {
-        if !fs::read_to_string(run_dir(env).join("scr.orig")).is_ok() {
+        let original = run_dir(env).join("scr.orig");
+        let had_original = original.exists();
+        if !had_original {
             if let Some(value) = read_trimmed(&kernel_node) {
                 let _ = fs::write(
-                    run_dir(env).join("scr.orig"),
+                    &original,
                     format!("{}|{}\n", kernel_node.display(), value),
                 );
             }
         }
-        if !write_node(&kernel_node, "1")
-            || read_trimmed(&kernel_node).as_deref() != Some("1")
-        {
-            return 1;
+        let written = write_node(&kernel_node, "1")
+            && read_trimmed(&kernel_node).as_deref() == Some("1");
+        if written {
+            let _ = fs::write(run_dir(env).join("scr.way"), "kernel");
+            rt.scr_on = true;
+            rt.scr_way = "kernel".into();
+            return 0;
         }
-        let _ = fs::write(run_dir(env).join("scr.way"), "kernel");
-        rt.scr_on = true;
-        rt.scr_way = "kernel".into();
-        return 0;
+        if !had_original {
+            let _ = fs::remove_file(&original);
+        }
+        // Kernel parameter exists but is not writable; fall back to an FCC node.
     }
     let Some(path) = learned_node(env) else {
         return 2;
@@ -368,11 +385,20 @@ fn apply_screen(env: &SysEnv, rt: &mut ChargeAssistRt) -> i32 {
 }
 
 fn screen_tick(env: &SysEnv, cfg: &Config, rt: &mut ChargeAssistRt, charging: bool) {
-    let enabled = cfg.charge_accel_enable == 1 && cfg.screen_fast_charge == 1;
+    let master = cfg.charge_accel_enable == 1;
+    let enabled = master && cfg.screen_fast_charge == 1;
     if !enabled || !charging {
         if rt.scr_on || run_dir(env).join("scr.orig").exists() {
             release_screen(env, rt);
         }
+        let state = if !master {
+            "master_off"
+        } else if cfg.screen_fast_charge != 1 {
+            "disabled"
+        } else {
+            "not_charging"
+        };
+        write_screen_state(env, state);
         return;
     }
     if !rt.screen_on {
@@ -380,6 +406,7 @@ fn screen_tick(env: &SysEnv, cfg: &Config, rt: &mut ChargeAssistRt, charging: bo
         if screen_node().is_some() && rt.scr_on {
             release_screen(env, rt);
         }
+        write_screen_state(env, "screen_off");
         return;
     }
     learn_fcc(env, 2500);
@@ -388,11 +415,13 @@ fn screen_tick(env: &SysEnv, cfg: &Config, rt: &mut ChargeAssistRt, charging: bo
             if rt.scr_log != rt.scr_way {
                 rt.scr_log = rt.scr_way.clone();
             }
+            write_screen_state(env, &rt.scr_way.clone());
         }
         2 => {
             if rt.screen_on && rt.scr_log != "wait" {
                 rt.scr_log = "wait".into();
             }
+            write_screen_state(env, "waiting");
         }
         _ => {
             if rt.scr_on {
@@ -405,6 +434,7 @@ fn screen_tick(env: &SysEnv, cfg: &Config, rt: &mut ChargeAssistRt, charging: bo
                     rt.scr_fail_at = now;
                 }
             }
+            write_screen_state(env, "failed");
         }
     }
 }
@@ -601,6 +631,7 @@ pub fn tick_at(
 
 pub fn cleanup(env: &SysEnv, rt: &mut ChargeAssistRt) {
     release_screen(env, rt);
+    clear_screen_state(env);
     restore_cool(env);
 }
 
@@ -608,6 +639,7 @@ pub fn cleanup(env: &SysEnv, rt: &mut ChargeAssistRt) {
 pub struct ChargeAssistStatus {
     pub screen_on: bool,
     pub scr_way: String,
+    pub screen_state: String,
     pub fcc_target_ma: Option<i64>,
     pub cool_down: Option<i64>,
     pub cool_unlocked: bool,
@@ -615,6 +647,7 @@ pub struct ChargeAssistStatus {
 
 pub fn status(env: &SysEnv) -> ChargeAssistStatus {
     let scr_way = read_trimmed(&run_dir(env).join("scr.way")).unwrap_or_default();
+    let screen_state = read_trimmed(&run_dir(env).join("scr.state")).unwrap_or_default();
     let fcc_target_ma = read_trimmed(&run_dir(env).join("fcc.norm"))
         .and_then(|text| text.parse::<i64>().ok());
     let cool_down = cool_node(env)
@@ -623,6 +656,7 @@ pub fn status(env: &SysEnv) -> ChargeAssistStatus {
     ChargeAssistStatus {
         screen_on: screen_on(env),
         scr_way,
+        screen_state,
         fcc_target_ma,
         cool_down,
         cool_unlocked: run_dir(env).join("cool.orig").exists(),

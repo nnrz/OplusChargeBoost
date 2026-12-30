@@ -46,8 +46,17 @@ export default function DetailsView() {
   const deltaText = delta === null ? '—' : (delta > 0 ? '+' : '') + delta.toFixed(1) + ' °C';
   const overlayState = d.THERMAL_OVERLAY_STATE === 'active' ? '已生效'
     : d.THERMAL_OVERLAY_STATE === 'partial' ? '部分生效' : '未生效';
-  const screenWay = d.SCREEN_FC_WAY === 'fcc' ? 'FCC 回写'
-    : d.SCREEN_FC_WAY === 'kernel' ? '内核参数' : '未接管';
+  const fcState = d.SCREEN_FC_STATE || '';
+  const screenWay = route !== 'a17' ? '不适用（仅 A17 直连）'
+    : fcState === 'master_off' ? '总开关关闭'
+    : fcState === 'disabled' ? '亮屏快充已关闭'
+    : fcState === 'not_charging' ? '未充电'
+    : fcState === 'screen_off' ? '屏幕未亮'
+    : fcState === 'waiting' ? '等待 FCC 节点'
+    : fcState === 'failed' ? '写入失败'
+    : fcState === 'kernel' || d.SCREEN_FC_WAY === 'kernel' ? '内核参数'
+    : fcState === 'fcc' || d.SCREEN_FC_WAY === 'fcc' ? 'FCC 回写'
+    : '未接管';
   const phaseText = route === 'a17' ? a17PhaseInfo(d.CTL_PHASE || '').text
     : route === 'generic' ? genericPhaseInfo(d.CTL_PHASE || '').text
     : (VOTER_PHASE_MAP[d.CTL_PHASE || '']?.text || d.CTL_PHASE || '—');
@@ -107,7 +116,7 @@ export default function DetailsView() {
         ])}
       </Card>
 
-      <Card title="充电加速详情" action={<Badge tone={d.SCREEN_FC_WAY ? 'success' : 'neutral'} pill>{d.SCREEN_FC_WAY || '未接管'}</Badge>}>
+      <Card title="充电加速详情" action={<Badge tone={d.SCREEN_FC_WAY ? 'success' : 'neutral'} pill>{screenWay}</Badge>}>
         {metricItems([
           { label: '屏幕状态', value: d.SCREEN_ON === '1' ? '亮屏' : '息屏', sub: 'SCREEN_ON=' + (d.SCREEN_ON || '—') },
           { label: '亮屏快充', value: d.CFG_SCREEN_FAST_CHARGE === '0' ? '关闭' : '开启', sub: 'SCREEN_FAST_CHARGE' },

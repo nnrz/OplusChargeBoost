@@ -28,7 +28,7 @@ function grid(items: Array<{ label: string; value: string; sub?: string }>) {
 }
 
 function ThermalSummary() {
-  const { status: d, navigate, draft } = useApp();
+  const { status: d, route, navigate, draft } = useApp();
   const mode = d.THERMAL_REWRITE_MODE ?? '1';
   const masterOn = draft.CHARGE_ACCEL_ENABLE !== 0;
   const modeText = !masterOn ? '总开关关闭' : mode === '2' ? '始终开启' : mode === '0' ? '关闭' : '仅充电';
@@ -37,6 +37,17 @@ function ThermalSummary() {
     : (d.BATT_TEMP ? num(d.BATT_TEMP, 0) / 10 : null);
   const realText = realC === null ? '—' : realC.toFixed(1) + ' °C';
   const targetText = num(d.THERMAL_SPOOF_TARGET_BATT, 0) > 0 ? num(d.THERMAL_SPOOF_TARGET_BATT, 0).toFixed(0) + ' °C' : '—';
+  const fcState = d.SCREEN_FC_STATE || '';
+  const fcLabel = route !== 'a17' ? '不适用'
+    : fcState === 'master_off' ? '总开关关闭'
+    : fcState === 'disabled' ? '已关闭'
+    : fcState === 'not_charging' ? '未充电'
+    : fcState === 'screen_off' ? '屏幕未亮'
+    : fcState === 'waiting' ? '等待 FCC 节点'
+    : fcState === 'failed' ? '写入失败'
+    : fcState === 'kernel' || d.SCREEN_FC_WAY === 'kernel' ? '内核参数'
+    : fcState === 'fcc' || d.SCREEN_FC_WAY === 'fcc' ? 'FCC 回写'
+    : '未接管';
   return (
     <Card
       title="温控改写与充电加速"
@@ -67,7 +78,7 @@ function ThermalSummary() {
         <span className="monoChip">覆盖层 {d.THERMAL_OVERLAY_MOUNTED || '0'}/{d.THERMAL_OVERLAY_COUNT || '0'}</span>
       </div>
       <div className="statPills">
-        <span>亮屏快充：<Badge size="sm" tone={d.SCREEN_FC_WAY ? 'success' : 'neutral'}>{d.SCREEN_FC_WAY || '未接管'}</Badge></span>
+        <span>亮屏快充：<Badge size="sm" tone={d.SCREEN_FC_WAY ? 'success' : 'neutral'}>{fcLabel}</Badge></span>
         <span>降流解锁：<Badge size="sm" tone={d.COOL_DOWN_APPLIED === '1' ? 'success' : 'neutral'}>{d.COOL_DOWN_APPLIED === '1' ? '已写入 cool_down=0' : '未触发'}</Badge></span>
       </div>
       <div className="btnWrap">

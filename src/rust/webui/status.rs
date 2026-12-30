@@ -760,6 +760,7 @@ pub(crate) fn status_snapshot(env: &SysEnv, pids: ModulePids) -> String {
     out.push_str(&format!("SCREEN_ON={}\n", u8::from(ca_st.screen_on)));
     out.push_str(&format!("SCREEN_FAST_CHARGE={}\n", cfg.screen_fast_charge));
     out.push_str(&format!("SCREEN_FC_WAY={}\n", ca_st.scr_way));
+    out.push_str(&format!("SCREEN_FC_STATE={}\n", ca_st.screen_state));
     out.push_str(&format!(
         "SCREEN_FC_TARGET_MA={}\n",
         ca_st.fcc_target_ma.map_or_else(String::new, |v| v.to_string())

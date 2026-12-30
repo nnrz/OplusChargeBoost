@@ -2323,6 +2323,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "SCREEN_ON=1\n",
         "SCREEN_FAST_CHARGE=1\n",
         "SCREEN_FC_WAY=\n",
+        "SCREEN_FC_STATE=\n",
         "SCREEN_FC_TARGET_MA=\n",
         "COOL_DOWN_UNLOCK=1\n",
         "COOL_DOWN=\n",
@@ -13955,10 +13956,18 @@ fn test_charge_accel_screen_fast_charge_fcc_learn_apply_restore() {
         read_trimmed(&env.thermal_rewrite_dir.join("scr.way")).as_deref(),
         Some("fcc")
     );
+    assert_eq!(
+        read_trimmed(&env.thermal_rewrite_dir.join("scr.state")).as_deref(),
+        Some("fcc")
+    );
     // Unplugged/not charging: restore original value and force_active.
     charge_assist::tick(&env, &cfg, &mut rt, false);
     assert_eq!(read_trimmed(&fcc_dir.join("force_active")).as_deref(), Some("0"));
     assert!(!env.thermal_rewrite_dir.join("scr.way").exists());
+    assert_eq!(
+        read_trimmed(&env.thermal_rewrite_dir.join("scr.state")).as_deref(),
+        Some("not_charging")
+    );
     let _ = fs::remove_dir_all(&base);
 }
 
@@ -14104,5 +14113,37 @@ fn test_charge_accel_master_switch_gates_thermal_and_assist() {
     charge_assist::tick_at(&env, &cfg, &mut rt, true, t0 + 40);
     assert_eq!(read_trimmed(&fcc_dir.join("force_active")).as_deref(), Some("0"));
     assert_eq!(read_trimmed(&cool).as_deref(), Some("3"));
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn test_screen_fast_charge_skips_bad_fcc_candidate() {
+    use crate::charge_assist::{self, ChargeAssistRt};
+
+    let (base, env) = make_temp_env("charge_accel_bad");
+    fs::create_dir_all(&env.backlight_dir).unwrap();
+    fs::write(env.backlight_dir.join("brightness"), "100\n").unwrap();
+    let bad = env.vot_dir.join("WIRED_FCC");
+    let good = env.vot_dir.join("FCC");
+    fs::create_dir_all(&bad).unwrap();
+    fs::create_dir_all(&good).unwrap();
+    fs::write(bad.join("force_val"), "5000\n").unwrap();
+    fs::write(bad.join("force_active"), "0\n").unwrap();
+    fs::write(good.join("force_val"), "5000\n").unwrap();
+    fs::write(good.join("force_active"), "0\n").unwrap();
+    fs::create_dir_all(&env.thermal_rewrite_dir).unwrap();
+    fs::write(
+        env.thermal_rewrite_dir.join("scr.bad"),
+        format!("{}\n", bad.join("force_val").display()),
+    )
+    .unwrap();
+    let cfg = Config::default();
+    let mut rt = ChargeAssistRt::default();
+    charge_assist::tick(&env, &cfg, &mut rt, true);
+    assert_eq!(
+        read_trimmed(&env.thermal_rewrite_dir.join("fcc.node")).unwrap(),
+        good.join("force_val").to_string_lossy()
+    );
+    assert_eq!(read_trimmed(&good.join("force_active")).as_deref(), Some("1"));
     let _ = fs::remove_dir_all(base);
 }
