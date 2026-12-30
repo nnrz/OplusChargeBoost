@@ -1581,7 +1581,7 @@ impl Controller {
     }
 
     fn cleanup(&mut self) {
-        crate::thermal_rewrite::cleanup(&self.env);
+        crate::thermal_guard::cleanup(&self.env);
         self.rec.clear_hooks(&self.env, false);
         if self.cleanup_done {
             return;
@@ -1696,7 +1696,7 @@ impl Controller {
         self.rec.reconcile(&self.env, &mut self.engine, init_hw, now_ms());
         self.handle_events(init_ev);
         self.write_state_file();
-        let mut thermal_rt = crate::thermal_rewrite::ThermalRewriteRt::default();
+        let mut thermal_rt = crate::thermal_guard::ThermalGuardRt::default();
         let mut tick_n: u64 = 0;
 
         while !STOP_REQUESTED.load(Ordering::Relaxed) {
@@ -1706,8 +1706,8 @@ impl Controller {
                 let (cfg, _) = crate::config::load_config_and_policy(&self.env);
                 let charging = crate::sys::read_battery_log(&self.env)
                     .is_some_and(|b| b.wired_online == 1 || b.ibat_raw < -50);
-                let thermal_cfg = crate::thermal_rewrite::ThermalRewriteCfg::from_config(&cfg);
-                crate::thermal_rewrite::tick(&self.env, &thermal_cfg, &mut thermal_rt, charging);
+                let thermal_cfg = crate::thermal_guard::ThermalGuardCfg::from_config(&cfg);
+                crate::thermal_guard::tick(&self.env, &thermal_cfg, &mut thermal_rt, charging);
             }
             let obs = self.sample_tick_obs();
             let out = self.engine.step_tick(&obs);

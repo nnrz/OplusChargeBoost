@@ -121,7 +121,7 @@ describe('thermal rewrite UI', () => {
   it('tuning offers thermal rewrite mode selector and acceleration switches', async () => {
     const st = createMockStatus('a17');
     render(<App initialStatus={st} initialTab="tuning" executor={makeExecutor(st)} pollIntervalMs={0} />);
-    expect(await screen.findByText('温控改写加速（QuickCharge 风格）')).toBeTruthy();
+    expect(await screen.findByText('温控改写加速')).toBeTruthy();
     expect(screen.getAllByText('关闭').length).toBeGreaterThan(0);
     expect(screen.getAllByText('仅充电').length).toBeGreaterThan(0);
     expect(screen.getAllByText('始终开启').length).toBeGreaterThan(0);

@@ -4,7 +4,7 @@
 
 mod adv_info;
 mod bundle;
-mod charge_accel;
+mod charge_assist;
 mod config;
 mod control;
 mod device;
@@ -14,7 +14,7 @@ mod power;
 mod session_log;
 mod service;
 mod sys;
-mod thermal_rewrite;
+mod thermal_guard;
 mod units;
 mod uv_unlock;
 mod vot;

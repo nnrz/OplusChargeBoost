@@ -255,6 +255,32 @@ PY
     fi
 }
 
+
+verify_license_files() {
+    local required=(
+        "$REPO_ROOT/LICENSE"
+        "$REPO_ROOT/LICENSES/GPL-2.0-only.txt"
+        "$REPO_ROOT/LICENSES/MPL-2.0.txt"
+        "$REPO_ROOT/LICENSES/Arc-UI-MIT.txt"
+        "$REPO_ROOT/THIRD_PARTY_NOTICES.md"
+        "$REPO_ROOT/webui/THIRD_PARTY_LICENSES.txt"
+    )
+    local f
+    for f in "${required[@]}"; do
+        [ -s "$f" ] || { echo "许可门禁失败: 缺少 $f" >&2; exit 1; }
+    done
+    if [ -e "$REPO_ROOT/LICENSES/MITNC-1.0.txt" ]; then
+        echo "许可门禁失败: 仍存在 MITNC-1.0 许可文件" >&2; exit 1
+    fi
+    if grep -RInE 'SPDX-License-Identifier: LicenseRef-MITNC-1\.0|ported from XiaohaoQvQ/QuickCharge|Adapted from XiaohaoQvQ/QuickCharge' "$REPO_ROOT/src/rust" "$REPO_ROOT/src/opluschargeboost.c" >/dev/null 2>&1; then
+        echo "许可门禁失败: 源码仍含 QuickCharge/MITNC 派生声明" >&2; exit 1
+    fi
+    if [ -e "$REPO_ROOT/src/rust/thermal_rewrite" ] || [ -e "$REPO_ROOT/src/rust/charge_accel.rs" ]; then
+        echo "许可门禁失败: 仍存在旧 QuickCharge 派生模块" >&2; exit 1
+    fi
+    echo "-- 许可门禁 OK (GPL-2.0-only + 第三方声明齐备) --"
+}
+
 verify_version_consistency() {
     local cargo_ver sys_ver prop_ver c_abi rust_abi
     cargo_ver="$(awk -F'"' '/^version[[:space:]]*=/{print "v"$2; exit}' "$REPO_ROOT/Cargo.toml" 2>/dev/null | tr -d '\r[:space:]')"
@@ -557,6 +583,7 @@ fi
 if [ "$DO_PACK" = "1" ]; then
     [ -d "$MODPKG" ] || { echo "找不到模块目录: $MODPKG" >&2; exit 2; }
     [ -x /usr/bin/zip ] || { echo "找不到 /usr/bin/zip" >&2; exit 2; }
+    verify_license_files
     verify_version_consistency
     verify_rust_bin "$MODPKG/bin/opluschargeboost"
 
@@ -605,6 +632,11 @@ if [ "$DO_PACK" = "1" ]; then
         exit 1
     }
     verify_webui_invariants
+    mkdir -p "$MODPKG/LICENSES" "$MODPKG/webroot"
+    cp -f "$REPO_ROOT/LICENSE" "$MODPKG/LICENSE"
+    cp -f "$REPO_ROOT/LICENSES/GPL-2.0-only.txt" "$REPO_ROOT/LICENSES/MPL-2.0.txt" "$REPO_ROOT/LICENSES/Arc-UI-MIT.txt" "$MODPKG/LICENSES/"
+    cp -f "$REPO_ROOT/THIRD_PARTY_NOTICES.md" "$MODPKG/THIRD_PARTY_NOTICES.md"
+    cp -f "$REPO_ROOT/webui/THIRD_PARTY_LICENSES.txt" "$MODPKG/webroot/THIRD_PARTY_LICENSES.txt"
     VER="$(awk -F= '$1=="version"{print $2; exit}' "$MODPKG/module.prop" 2>/dev/null | tr -d '\r[:space:]')"
     [ -n "$VER" ] || { echo "错误: 无法从 module.prop 解析 version" >&2; exit 1; }
     [ -n "${ZIP_NAME:-}" ] || ZIP_NAME="opluschargeboost-${VER}.zip"

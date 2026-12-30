@@ -56,7 +56,7 @@ function ThermalRewriteCard({ showAccel }: { showAccel: boolean }) {
   const modeText = status.THERMAL_REWRITE_MODE === '2' ? '始终开启' : status.THERMAL_REWRITE_MODE === '0' ? '关闭' : '仅充电';
   const realT = status.THERMAL_SPOOF_REAL_BATT ? (Number(status.THERMAL_SPOOF_REAL_BATT) / 10).toFixed(1) + ' °C' : '—';
   return (
-    <Card title="温控改写加速（QuickCharge 风格）" description="通过温区温度伪装与厂商温控配置覆盖提高充电电流；不包含刷新率改写" action={<Badge tone={status.THERMAL_REWRITE_MODE === '0' ? 'neutral' : status.THERMAL_WALL_LATCHED === '1' ? 'warning' : 'info'} pill>{modeText}</Badge>}>
+    <Card title="温控改写加速" description="通过温区温度伪装与厂商温控配置覆盖提高充电电流；不包含刷新率改写" action={<Badge tone={status.THERMAL_REWRITE_MODE === '0' ? 'neutral' : status.THERMAL_WALL_LATCHED === '1' ? 'warning' : 'info'} pill>{modeText}</Badge>}>
       <Alert tone="warning" title="注意">温度伪装会让系统显示温度低于实际温度，存在过热风险；真实电池温度达到安全墙时会自动撤销电池伪装。异常发热请把模式切到“关闭”。</Alert>
       <ModeField field="THERMAL_REWRITE_MODE" />
       <div className="statPills">

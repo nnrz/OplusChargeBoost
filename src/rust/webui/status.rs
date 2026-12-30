@@ -740,9 +740,9 @@ pub(crate) fn status_snapshot(env: &SysEnv, pids: ModulePids) -> String {
     out.push_str(&format!("SHELL_INJECT_GATE_TEMP={}\n", sh_gate_temp));
     out.push_str(&format!("PLC_FORCE_BUCK_NODE_OK={}\n", plc_buck_ok));
     out.push_str(&format!("PLC_FORCE_BUCK_ACTIVE={}\n", plc_buck_act));
-    let thermal_cfg = crate::thermal_rewrite::ThermalRewriteCfg::from_config(&cfg);
-    let tr_st = crate::thermal_rewrite::status(env, &thermal_cfg);
-    let ca_st = crate::charge_accel::status(env);
+    let thermal_cfg = crate::thermal_guard::ThermalGuardCfg::from_config(&cfg);
+    let tr_st = crate::thermal_guard::status(env, &thermal_cfg);
+    let ca_st = crate::charge_assist::status(env);
     out.push_str(&format!("THERMAL_REWRITE_MODE={}\n", tr_st.mode));
     out.push_str(&format!("THERMAL_SPOOF_ACTIVE={}\n", u8::from(tr_st.spoof_active)));
     out.push_str(&format!("THERMAL_SPOOF_SCOPES={}\n", tr_st.scopes));

@@ -625,6 +625,8 @@ jobs:
           echo "DEPLOY_UPDATE_FEED=$DEPLOY_UPDATE_FEED" >> "$GITHUB_ENV"
 
           RELEASE_ASSETS=("${{ env.ZIP_PATH }}" 产物/SHA256SUMS.txt)
+          # GPL/MIT/MPL compliance: license texts and notices travel with every release.
+          RELEASE_ASSETS+=(LICENSE THIRD_PARTY_NOTICES.md LICENSES/GPL-2.0-only.txt LICENSES/MPL-2.0.txt LICENSES/Arc-UI-MIT.txt webui/THIRD_PARTY_LICENSES.txt)
           # Experimental OKI modules are attached separately and NEVER enter the flashable zip or update.json.
           mkdir -p 产物/exp_assets
           if [ -f _ci_artifacts_exp/5.10-android12-9-4k.ko ]; then

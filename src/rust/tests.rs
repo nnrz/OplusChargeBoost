@@ -13814,7 +13814,7 @@ fn test_thermal_rewrite_config_keys_validation_and_emit() {
 
 #[test]
 fn test_thermal_zone_classification_scope_and_temp_norm() {
-    use crate::thermal_rewrite::zones::{class, hot_load, in_scope, temp_norm, Class};
+    use crate::thermal_guard::zones::{class, hot_load, in_scope, temp_norm, Class};
 
     assert_eq!(class("battery"), Class::Battery);
     assert_eq!(class("batt_therm"), Class::Battery);
@@ -13845,7 +13845,7 @@ fn test_thermal_zone_classification_scope_and_temp_norm() {
 
 #[test]
 fn test_thermal_overlay_transforms_and_excludes_refresh_rate() {
-    use crate::thermal_rewrite::overlay;
+    use crate::thermal_guard::overlay;
 
     let ht = "<root><HighTemperatureProtectSwitch>true</HighTemperatureProtectSwitch><isOpen>1</isOpen><foo bar=\"true\"/></root>";
     let out = overlay::transform_text("sys_high_temp_protect_1.xml", ht, 120, true).unwrap();
@@ -13919,7 +13919,7 @@ fn test_thermal_overlay_transforms_and_excludes_refresh_rate() {
 
 #[test]
 fn test_charge_accel_screen_fast_charge_fcc_learn_apply_restore() {
-    use crate::charge_accel::{self, ChargeAccelRt};
+    use crate::charge_assist::{self, ChargeAssistRt};
 
     let (base, env) = make_temp_env("charge_accel_scr");
     fs::create_dir_all(&env.backlight_dir).unwrap();
@@ -13933,9 +13933,9 @@ fn test_charge_accel_screen_fast_charge_fcc_learn_apply_restore() {
         screen_fast_charge: 1,
         ..Config::default()
     };
-    let mut rt = ChargeAccelRt::default();
+    let mut rt = ChargeAssistRt::default();
     // Screen off: learn baseline FCC (5000mA).
-    charge_accel::tick(&env, &cfg, &mut rt, true);
+    charge_assist::tick(&env, &cfg, &mut rt, true);
     assert_eq!(
         read_trimmed(&env.thermal_rewrite_dir.join("fcc.norm")).as_deref(),
         Some("5000")
@@ -13946,7 +13946,7 @@ fn test_charge_accel_screen_fast_charge_fcc_learn_apply_restore() {
     );
     // Screen on: write FCC vote (force_active=1, force_val=target).
     fs::write(env.backlight_dir.join("brightness"), "100\n").unwrap();
-    charge_accel::tick(&env, &cfg, &mut rt, true);
+    charge_assist::tick(&env, &cfg, &mut rt, true);
     assert_eq!(read_trimmed(&fcc_dir.join("force_active")).as_deref(), Some("1"));
     assert_eq!(read_trimmed(&fcc_dir.join("force_val")).as_deref(), Some("5000"));
     assert_eq!(
@@ -13954,7 +13954,7 @@ fn test_charge_accel_screen_fast_charge_fcc_learn_apply_restore() {
         Some("fcc")
     );
     // Unplugged/not charging: restore original value and force_active.
-    charge_accel::tick(&env, &cfg, &mut rt, false);
+    charge_assist::tick(&env, &cfg, &mut rt, false);
     assert_eq!(read_trimmed(&fcc_dir.join("force_active")).as_deref(), Some("0"));
     assert!(!env.thermal_rewrite_dir.join("scr.way").exists());
     let _ = fs::remove_dir_all(&base);
@@ -13962,7 +13962,7 @@ fn test_charge_accel_screen_fast_charge_fcc_learn_apply_restore() {
 
 #[test]
 fn test_charge_accel_cool_down_unlock_review_and_restore() {
-    use crate::charge_accel::{self, ChargeAccelRt};
+    use crate::charge_assist::{self, ChargeAssistRt};
 
     let (base, env) = make_temp_env("charge_accel_cool");
     fs::create_dir_all(&env.oplus_chg_batt_dir).unwrap();
@@ -13978,15 +13978,15 @@ fn test_charge_accel_cool_down_unlock_review_and_restore() {
         cool_down_unlock: 1,
         ..Config::default()
     };
-    let mut rt = ChargeAccelRt::default();
+    let mut rt = ChargeAssistRt::default();
     let t0 = 1_000_000i64;
-    charge_accel::tick_at(&env, &cfg, &mut rt, true, t0);
-    charge_accel::tick_at(&env, &cfg, &mut rt, true, t0 + 31);
-    charge_accel::tick_at(&env, &cfg, &mut rt, true, t0 + 40);
+    charge_assist::tick_at(&env, &cfg, &mut rt, true, t0);
+    charge_assist::tick_at(&env, &cfg, &mut rt, true, t0 + 31);
+    charge_assist::tick_at(&env, &cfg, &mut rt, true, t0 + 40);
     assert_eq!(read_trimmed(&node).as_deref(), Some("0"));
     assert!(env.thermal_rewrite_dir.join("cool.orig").exists());
     // 25s later power did not improve -> restore cool_down and record backoff.
-    charge_accel::tick_at(&env, &cfg, &mut rt, true, t0 + 65);
+    charge_assist::tick_at(&env, &cfg, &mut rt, true, t0 + 65);
     assert_eq!(read_trimmed(&node).as_deref(), Some("3"));
     assert!(!env.thermal_rewrite_dir.join("cool.orig").exists());
     assert!(env.thermal_rewrite_dir.join("cool.bad").exists());

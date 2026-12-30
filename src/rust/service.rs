@@ -1077,8 +1077,8 @@ impl A17FullGuardLease {
 
 /// Android17 direct route: cap-only SVOOC control, never the full voter feedback loop.
 fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -> i32 {
-    let mut thermal_rt = crate::thermal_rewrite::ThermalRewriteRt::default();
-    let mut accel_rt = crate::charge_accel::ChargeAccelRt::default();
+    let mut thermal_rt = crate::thermal_guard::ThermalGuardRt::default();
+    let mut accel_rt = crate::charge_assist::ChargeAssistRt::default();
     if !env.conf_path.is_file() {
         let ok = conf_write_default_for_policy(env, dev, false);
         append_log(
@@ -1100,8 +1100,8 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
             log_path,
             "A17_DIRECT_HOOK_UNAVAILABLE; exiting without control (a17_stat missing/ok=0 or exact-KMI module missing)",
         );
-        crate::thermal_rewrite::cleanup(env);
-        crate::charge_accel::cleanup(env, &mut accel_rt);
+        crate::thermal_guard::cleanup(env);
+        crate::charge_assist::cleanup(env, &mut accel_rt);
         return 0;
     }
     append_log(
@@ -1133,8 +1133,8 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
                 log_path,
                 "A17_DIRECT_HOOK_LOST (a17_stat missing/ok=0); clearing cap and exiting",
             );
-            crate::thermal_rewrite::cleanup(env);
-            crate::charge_accel::cleanup(env, &mut accel_rt);
+            crate::thermal_guard::cleanup(env);
+            crate::charge_assist::cleanup(env, &mut accel_rt);
             session_log.finish(None);
             return 0;
         }
@@ -1143,9 +1143,9 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
         let charging = batt
             .as_ref()
             .is_some_and(|b| b.wired_online == 1 || b.ibat_raw < -50);
-        let thermal_cfg = crate::thermal_rewrite::ThermalRewriteCfg::from_config(&cfg);
-        crate::thermal_rewrite::tick(env, &thermal_cfg, &mut thermal_rt, charging);
-        crate::charge_accel::tick(env, &cfg, &mut accel_rt, charging);
+        let thermal_cfg = crate::thermal_guard::ThermalGuardCfg::from_config(&cfg);
+        crate::thermal_guard::tick(env, &thermal_cfg, &mut thermal_rt, charging);
+        crate::charge_assist::tick(env, &cfg, &mut accel_rt, charging);
         let bt = batt.as_ref().map(|b| b.batt_temp);
         let active_ct = batt.as_ref().map(|b| b.charge_type).filter(|&ct| ct > 0);
         let tb = read_effective_temp_bounds(env, &cfg, &policy, active_ct);
@@ -1302,8 +1302,8 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
     });
     session_log.finish(final_sample.as_ref());
     full_lease.clear();
-    crate::thermal_rewrite::cleanup(env);
-    crate::charge_accel::cleanup(env, &mut accel_rt);
+    crate::thermal_guard::cleanup(env);
+    crate::charge_assist::cleanup(env, &mut accel_rt);
     append_log(
         log_path,
         "a17 direct service stopping; svooc_ibus_ma and a17_full_guard restored to 0",
@@ -1344,7 +1344,7 @@ fn run_generic_sysfs(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -> i32 {
     );
     let mut last_online = 0i64;
     let mut last_sample: Option<SessionSample> = None;
-    let mut thermal_rt = crate::thermal_rewrite::ThermalRewriteRt::default();
+    let mut thermal_rt = crate::thermal_guard::ThermalGuardRt::default();
 
     loop {
         if SVC_STOP.load(Ordering::Relaxed) {
@@ -1353,8 +1353,8 @@ fn run_generic_sysfs(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -> i32 {
         let (cfg, policy) = load_config_and_policy(env);
         let charging = crate::sys::read_battery_log(env)
             .is_some_and(|b| b.wired_online == 1 || b.ibat_raw < -50);
-        let thermal_cfg = crate::thermal_rewrite::ThermalRewriteCfg::from_config(&cfg);
-        crate::thermal_rewrite::tick(env, &thermal_cfg, &mut thermal_rt, charging);
+        let thermal_cfg = crate::thermal_guard::ThermalGuardCfg::from_config(&cfg);
+        crate::thermal_guard::tick(env, &thermal_cfg, &mut thermal_rt, charging);
         let caps_opt = discover_generic(env);
         let t = read_generic_telemetry(env);
         let active_ct = (t.charge_type > 0).then_some(t.charge_type);
@@ -1454,7 +1454,7 @@ fn run_generic_sysfs(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -> i32 {
     });
     session_log.finish(final_sample.as_ref());
     let _ = fs::remove_file(env.thermal_file());
-    crate::thermal_rewrite::cleanup(env);
+    crate::thermal_guard::cleanup(env);
     append_log(
         log_path,
         "generic sysfs service stopping; stock current restored and state cleaned",
@@ -1499,7 +1499,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
     migrate_legacy_module(&env, &log_path);
 
     // Clear any leftover thermal-rewrite mounts/lists from a previous run before re-applying.
-    crate::thermal_rewrite::cleanup(&env);
+    crate::thermal_guard::cleanup(&env);
 
     // Wait for Android boot completion
     let getprop_cmd = find_cmd("getprop");
@@ -1855,7 +1855,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             Err(_) => 1,
         };
         if SVC_STOP.load(Ordering::Relaxed) {
-            crate::thermal_rewrite::cleanup(&env);
+            crate::thermal_guard::cleanup(&env);
             service_clear_hooks(&env);
             let _ = fs::remove_file(env.thermal_file());
             let _ = fs::remove_file(env.state_file());
@@ -1918,7 +1918,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             sleep_stop_aware(60_000);
         }
     }
-    crate::thermal_rewrite::cleanup(&env);
+    crate::thermal_guard::cleanup(&env);
     let _ = fs::remove_file(env.wait_pid_file());
     append_log(&log_path, "service stopped");
     0
@@ -1976,7 +1976,7 @@ pub fn run_post_fs_data(env: SysEnv) -> i32 {
     let _ = sync_plc_force_buck(&env, false);
     clear_kernel_hooks(&env);
     shell_temp_inject_clear(&env);
-    crate::thermal_rewrite::cleanup(&env);
+    crate::thermal_guard::cleanup(&env);
     ht_hold_clear(&env);
     // NOTE: do NOT delete .ko_insmod_pending here; service.rs checks it after reboot!
     cleanup_transient_files(&env, false);
@@ -1987,7 +1987,7 @@ pub fn run_uninstall(env: SysEnv) -> i32 {
     kill_module_procs(&env, true);
     clear_kernel_hooks(&env);
     shell_temp_inject_clear(&env);
-    crate::thermal_rewrite::cleanup(&env);
+    crate::thermal_guard::cleanup(&env);
     if opluschargeboost_loaded(&env) {
         let rmmod_cmd = find_cmd("rmmod");
         let ok = Command::new(&rmmod_cmd)

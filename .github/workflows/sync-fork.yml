@@ -1,4 +1,4 @@
-name: Sync Upstream Fork
+name: Sync Upstream
 
 on:
   workflow_dispatch:
@@ -85,9 +85,20 @@ jobs:
             exit 1
           fi
 
-      - name: Preserve fork branding/update feed & run tests
+      - name: Preserve OplusChargeBoost branding/update feed, guard licenses & run tests
         if: steps.merge.outputs.already_synced == 'false'
         run: |
+          # License guard: upstream may not silently replace our GPL-2.0-only project license
+          # or remove the independent implementation's notices.
+          if git diff --name-only origin/"$TARGET" -- LICENSE LICENSES THIRD_PARTY_NOTICES.md | grep -q .; then
+            echo "::error::Upstream changed license/notice files; manual compliance review required."
+            git diff --name-only origin/"$TARGET" -- LICENSE LICENSES THIRD_PARTY_NOTICES.md >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if [ -e LICENSES/MITNC-1.0.txt ] || [ -e src/rust/thermal_rewrite ] || [ -e src/rust/charge_accel.rs ]; then
+            echo "::error::QuickCharge/MITNC derived files reappeared; refusing auto-merge."
+            exit 1
+          fi
           PROP='产物/opluschargeboost/module.prop'
           sed -i 's/^author=.*/author=叶子/' "$PROP"
           sed -i 's|^description=.*|description=全平台通用充电控制：支持 oplus-votable 恒压温控加速、5.15 内核 SVOOC 直连限流与标准 power_supply 限流/只读监控；搭载 Arc 全新界面、底层机型标识展示、充电曲线记录与多重安全保护|' "$PROP"
@@ -107,14 +118,14 @@ jobs:
         run: |
           git add -A
           if ! git diff --cached --quiet; then
-            git commit -m "sync: merge upstream main ${UP_SHA} (preserve fork branding)"
+            git commit -m "sync: merge upstream main ${UP_SHA} (preserve OplusChargeBoost branding)"
           fi
           git push -f origin HEAD:refs/heads/auto/upstream-sync
           BODY="$(cat <<EOF
           ## 自动同步上游
           - 上游：\`aapplle/op13-cvchg\` \`$UP_SHA\`
           - 合并到目标分支：\`$TARGET\`（同步分支 \`auto/upstream-sync\`）
-          - 已保留仓库署名 \`叶子\` 与本仓库 \`updateJson\` 更新源，并通过 WebUI 构建/Vitest、Rust 测试与 clippy。
+          - 已保留仓库署名 \`叶子\`、本仓库 \`updateJson\` 更新源与 GPL-2.0-only 许可门禁，并通过 WebUI 构建/Vitest、Rust 测试与 clippy。
           - 请确认版本号一致性门禁（\`Cargo.toml\` / \`sys.rs\` / \`module.prop\`）与本仓库发版计划一致后合并。
           EOF
           )"

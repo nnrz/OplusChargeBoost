@@ -92,7 +92,7 @@ pub struct Config {
     pub uv_no_super_ps: u8,
     /// Generic sysfs route current cap in mA (`0` = read-only / disabled, else `300..=20000`).
     pub generic_cap_ma: i64,
-    /// QuickCharge-style thermal rewrite mode: 0 = off, 1 = charge-only, 2 = always.
+    /// Thermal guard mode: 0 = off, 1 = charge-only, 2 = always.
     pub thermal_rewrite_mode: u8,
     /// Battery thermal-zone spoof target in °C (`0` = disabled, else `20..=40`).
     pub thermal_batt_spoof: i64,
@@ -1353,7 +1353,7 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          # UV_TARGET_MV={uv_target_mv}      # 0=自动取本机标称下限，或填写安全范围内的目标单芯 mV\n\
          # UV_NO_SUPER_PS={uv_no_super_ps}    # 1=启用解容时禁止 1% 自动进入超级省电\n\
          \n\
-         # ---- 温控改写加速（移植自 XiaohaoQvQ/QuickCharge 的温控改写思路；不含刷新率改写）----\n\
+         # ---- 温控改写加速（独立实现；不含刷新率改写）----\n\
          # 警告：温度伪装会让系统看到的温度低于实际温度，存在过热风险；异常发热请把模式改为 0 并停用。\n\
          # THERMAL_REWRITE_MODE: 0=关闭 1=仅充电时开启 2=始终开启（默认 1）\n\
          # 作用：bind 挂载伪装 thermal_zone 温度、power_supply/uevent 温度并覆盖厂商温控配置，\n\

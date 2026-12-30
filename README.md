@@ -4,9 +4,9 @@
 
 - **作者**：叶子
 - **仓库与反馈**：[nnrz/OplusChargeBoost](https://github.com/nnrz/OplusChargeBoost) ｜ [Releases 下载](https://github.com/nnrz/OplusChargeBoost/releases) ｜ [Issues](https://github.com/nnrz/OplusChargeBoost/issues)
-- **上游与引用**：[枫落1911 / aapplle/op13-cvchg](https://github.com/aapplle/op13-cvchg)（原作者项目，GPL-2.0-only）· [XiaohaoQvQ/QuickCharge](https://github.com/XiaohaoQvQ/QuickCharge)（温控改写与充电加速，MITNC-1.0）· [ItosEO/COUI-Kit](https://github.com/ItosEO/COUI-Kit)（COUI 设计语言，MPL-2.0）
-- **许可**：项目整体 MPL-2.0，上游 GPL-2.0-only 文件与 MITNC-1.0 组件按文件级保留，详见 [LICENSE](./LICENSE) 与 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
-- **当前版本**：`v1.0.0`（`versionCode=1000`，tag `v1.0.0`）
+- **上游与引用**：[枫落1911 / aapplle/op13-cvchg](https://github.com/aapplle/op13-cvchg)（原作者项目，GPL-2.0-only）· [ItosEO/COUI-Kit](https://github.com/ItosEO/COUI-Kit)（COUI 设计语言，MPL-2.0）· [uiarc.dev](https://uiarc.dev/license)（Arc UI 免费组件，MIT）
+- **许可**：项目整体 **GPL-2.0-only**（详见 [LICENSE](./LICENSE)）；第三方依赖与上游引用见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
+- **当前版本**：`v1.0.1`（`versionCode=1001`，tag `v1.0.1`）
 - **模块简介**：全平台通用充电控制——支持 `oplus-votable` 恒压温控加速、5.15 内核 SVOOC 直连限流与标准 `power_supply` 限流/只读监控；搭载 Arc 全新界面、底层机型标识展示、充电曲线记录与多重安全保护。
 
 ## 平台自动路由
@@ -25,9 +25,9 @@
 - **充电会话曲线**：所有路线均持续生成会话 CSV，支持实时刷新、多指标曲线切换、空会话过滤与清理、导出到 Download 与删除。
 - **安全边界**：不刷分区、不改 `dtbo`、不修改原厂驱动镜像；高温达到上限、拔线、停服或卸载自动交还原厂充电策略。
 
-## 温控改写加速（QuickCharge 风格，可选）
+## 温控改写加速（独立实现，可选）
 
-- 移植自 [XiaohaoQvQ/QuickCharge](https://github.com/XiaohaoQvQ/QuickCharge) 的温控改写思路（**不含刷新率改写**）：通过 bind 挂载伪装 thermal_zone 温度、power_supply/battery 温度与 uevent TEMP，并覆盖改写厂商温控配置（`sys_high_temp_protect_*.xml`、`sys_thermal_control_config*.xml`、`sys_thermal_config.xml`、`devices_config.json`、`QEGA_Config.txt`、`charging_*.txt`）。
+- 独立实现的温控改写与功率释放策略（**不含刷新率改写，不依赖任何第三方温控代码**）：通过 bind 挂载伪装 thermal_zone 温度、power_supply/battery 温度与 uevent TEMP，并覆盖改写厂商温控配置（`sys_high_temp_protect_*.xml`、`sys_thermal_control_config*.xml`、`sys_thermal_config.xml`、`devices_config.json`、`QEGA_Config.txt`、`charging_*.txt`）。
 - 三态模式 `THERMAL_REWRITE_MODE`：`0` 关闭 / `1` 仅充电时开启（默认） / `2` 始终开启；真实电池温度达到 `THERMAL_REAL_STOP`（默认 44°C）时自动撤销电池伪装，回落 1°C 恢复。
 - A17 直连路线额外支持 **亮屏快充**（`SCREEN_FAST_CHARGE`：`ignore_screen_state` 或 FCC 回写）与 **降流解锁**（`COOL_DOWN_UNLOCK`：`cool_down=0` + 20s 复查 + 失败退避）。
 - 警告：温度伪装会让系统显示温度低于实际温度，存在过热风险；异常发热请将模式设为 `0`。详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
@@ -76,4 +76,5 @@ webui/                 React 19 + TypeScript + Vite + Arc 前端源码与 Vitest
 
 ## 许可证
 
-GPL-2.0-only（沿用原项目许可证，详见 [LICENSE](LICENSE)）。
+本项目整体以 **GPL-2.0-only** 发布，完整许可文本见 [LICENSE](LICENSE) 与 [LICENSES/GPL-2.0-only.txt](LICENSES/GPL-2.0-only.txt)。
+第三方组件（Arc UI 免费组件 MIT、COUI-Kit 设计语言 MPL-2.0、WebUI 生产依赖许可）见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) 与 [webui/THIRD_PARTY_LICENSES.txt](webui/THIRD_PARTY_LICENSES.txt)；许可文件随模块 zip 与 Release 一并分发。
