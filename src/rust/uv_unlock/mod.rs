@@ -63,7 +63,7 @@ fn module_dir_is_active(modules_root: &Path, self_mod_dir: &Path, name: &str) ->
 
 /// Detect whether standalone `uvctl` or legacy `uv2800` is loaded or active, reusing an optional
 /// pre-read `/proc/modules` snapshot (avoids duplicate procfs reads). Fail-closed: when active,
-/// `cvchg` refuses to overwrite or clear shutdown votables.
+/// `opluschargeboost` refuses to overwrite or clear shutdown votables.
 pub fn detect_conflict(env: &SysEnv, proc_modules_text: Option<&str>) -> UvConflict {
     let owned;
     let mods_opt = match proc_modules_text {
@@ -635,7 +635,7 @@ pub struct UvReconcileReq<'a> {
 }
 
 /// Reconcile Mode A1 hardware state assuming caller ALREADY holds `logs/.uv.lock`
-/// (eliminates TOCTOU between validation, hardware reconciliation, and `cvchg.conf` writes).
+/// (eliminates TOCTOU between validation, hardware reconciliation, and `opluschargeboost.conf` writes).
 pub fn reconcile_from_conf_unlocked(
     env: &SysEnv,
     req: UvReconcileReq<'_>,
@@ -664,7 +664,7 @@ pub fn reconcile_from_conf(
     reconcile_from_conf_unlocked(env, req)
 }
 
-/// Boot-time Mode A1 sync called by `service.rs` once drivers stabilize (before `cvchg wait`).
+/// Boot-time Mode A1 sync called by `service.rs` once drivers stabilize (before `opluschargeboost wait`).
 /// Never fails boot; returns a concise human-readable log summary.
 pub fn sync_on_boot(
     env: &SysEnv,
@@ -713,8 +713,8 @@ pub fn sync_on_boot(
     }
 }
 
-/// Zero-residue cleanup invoked during `cvchg uninstall`.
-/// Respects conflict guard so uninstalling `cvchg` never clears an active standalone `uvctl`.
+/// Zero-residue cleanup invoked during `opluschargeboost uninstall`.
+/// Respects conflict guard so uninstalling `opluschargeboost` never clears an active standalone `uvctl`.
 pub fn cleanup_on_uninstall(env: &SysEnv) -> String {
     let _lock = DirLock::acquire(env.uv_lock_dir(), 20);
     let conflict = detect_conflict(env, None);
@@ -839,7 +839,7 @@ pub fn emit_status_kv(env: &SysEnv, ctx: UvStatusCtx<'_>) -> String {
     out
 }
 
-/// Emit sanitized read-only `[UV_SHUTDOWN]` diagnostic section for `cvchg recon` and `bundle`.
+/// Emit sanitized read-only `[UV_SHUTDOWN]` diagnostic section for `opluschargeboost recon` and `bundle`.
 pub fn emit_recon_section(env: &SysEnv, cell_series: CellSeries) -> String {
     let cap = resolve_uv_cap(env, None, None);
     let state = load_policy_state(env);

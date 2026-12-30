@@ -32,7 +32,7 @@ pub const PPS_VBUS_FLOOR_HOLD_MS: u64 = 2000;
 pub enum CurrentActuator {
     /// `/proc/oplus-votable/<node>/force_{val,active}` (`UFCS_CURR` / `PPS_CURR`).
     Votable(&'static str),
-    /// `/sys/module/cvchg/parameters/<param>` (`svooc_ibus_ma`, 0=passthrough, 300..=12700 mA).
+    /// `/sys/module/opluschargeboost/parameters/<param>` (`svooc_ibus_ma`, 0=passthrough, 300..=12700 mA).
     KernelParam(&'static str),
 }
 
@@ -55,7 +55,7 @@ pub enum TimerResetStrategy {
     VoocDisableCycle,
 }
 
-/// Supported direct high-voltage fast-charging protocols managed by `cvchg`.
+/// Supported direct high-voltage fast-charging protocols managed by `opluschargeboost`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FastProto {
     Pps,

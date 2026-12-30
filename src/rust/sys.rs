@@ -16,8 +16,8 @@ use crate::device::{PlatformCaps, ProtoDisableMode};
 use crate::vot::{self, VoterSelection};
 
 pub const MODULE_VERSION: &str = "v2.0.0";
-/// Monotonic kernel module ABI version; must match `CVCHG_KO_ABI` in `src/cvchg.c`.
-/// Bumped whenever hooks/params change so soft-reboot/in-place upgrades hot-replace stale `cvchg.ko`.
+/// Monotonic kernel module ABI version; must match `OPLUSCHARGEBOOST_KO_ABI` in `src/opluschargeboost.c`.
+/// Bumped whenever hooks/params change so soft-reboot/in-place upgrades hot-replace stale `opluschargeboost.ko`.
 pub const EXPECTED_KO_ABI: i64 = 11;
 /// Hard 11V-bus current upper bound for UFCS(15) (`13700 mA`).
 pub const UFCS_CAP_MAX_LIMIT: i64 = 13700;
@@ -139,7 +139,7 @@ pub struct SysEnv {
     pub mmi_file: PathBuf,
     pub head_file: PathBuf,
     pub content_file: PathBuf,
-    pub cvchg_param_dir: PathBuf,
+    pub opluschargeboost_param_dir: PathBuf,
     pub usb_online_file: PathBuf,
     pub plc_file: PathBuf,
     pub thermal_root: PathBuf,
@@ -148,6 +148,18 @@ pub struct SysEnv {
     pub ps_batt_dir: PathBuf,
     pub oplus_mms_gauge_dir: PathBuf,
     pub oplus_chg_dev: PathBuf,
+    /// Runtime state/mount-list directory for the thermal rewrite subsystem.
+    pub thermal_rewrite_dir: PathBuf,
+    /// Vendor config directories scanned for the thermal overlay rewrite.
+    pub thermal_cfg_dirs: Vec<PathBuf>,
+    /// `/sys/class/power_supply` root (battery/uevent, bms/temp, usb/online...).
+    pub ps_root: PathBuf,
+    /// `/sys/class/oplus_chg/battery` directory.
+    pub oplus_chg_batt_dir: PathBuf,
+    /// `/sys/class/backlight` directory (screen-on detection).
+    pub backlight_dir: PathBuf,
+    /// `fb0/blank` fallback node for screen-on detection.
+    pub fb_blank_file: PathBuf,
     pub dt_root: PathBuf,
     pub osrelease_file: PathBuf,
     pub policy_xml: PathBuf,
@@ -199,14 +211,14 @@ impl SysEnv {
                 .filter(|s| !s.trim().is_empty())
                 .map(PathBuf::from)
                 .or_else(Self::detect_mod_dir)
-                .unwrap_or_else(|| PathBuf::from("/data/adb/modules/cvchg")),
+                .unwrap_or_else(|| PathBuf::from("/data/adb/modules/opluschargeboost")),
         );
 
         let conf_path = std::env::var("CONF")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| mod_dir.join("cvchg.conf"));
+            .unwrap_or_else(|| mod_dir.join("opluschargeboost.conf"));
 
         let log_dir = std::env::var("LOG_DIR")
             .ok()
@@ -235,19 +247,52 @@ impl SysEnv {
             env_path_or_default_tracked("HEADFILE", || batt_dir.join("battery_log_head"));
         let (content_file, content_file_ov) =
             env_path_or_default_tracked("CONTENTFILE", || batt_dir.join("battery_log_content"));
-        let cvchg_param_dir = env_path("CVCHG_PARAM_DIR", "/sys/module/cvchg/parameters");
+        let opluschargeboost_param_dir = env_path("OPLUSCHARGEBOOST_PARAM_DIR", "/sys/module/opluschargeboost/parameters");
         let (usb_online_file, usb_online_ov) =
             env_path_candidates_tracked("USB_ONLINE_FILE", USB_ONLINE_CANDIDATES);
         let (plc_file, plc_file_ov) = env_path_candidates_tracked("PLC_FILE", PLC_FILE_CANDIDATES);
         let thermal_root = env_path("THERMAL_ROOT", "/sys/class/thermal");
         let proc_modules = env_path("PROC_MODULES", "/proc/modules");
-        let export_dir = env_path("EXPORT_DIR", "/sdcard/Download/cvchg");
+        let export_dir = env_path("EXPORT_DIR", "/sdcard/Download/opluschargeboost");
         let ps_batt_dir = env_path("PS_BATT_DIR", "/sys/class/power_supply/battery");
         let oplus_mms_gauge_dir = env_path(
             "OPLUS_MMS_GAUGE_DIR",
             "/sys/devices/virtual/oplus_mms/gauge",
         );
         let oplus_chg_dev = env_path("OPLUS_CHG_DEV", "/dev/oplus_chg");
+        let thermal_rewrite_dir = std::env::var("OPLUSCHARGEBOOST_THERMAL_RUN")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| log_dir.join("thermal_rewrite"));
+        let thermal_cfg_dirs: Vec<PathBuf> = std::env::var("OPLUSCHARGEBOOST_THERMAL_CFG_DIRS")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| {
+                s.split(':')
+                    .filter(|x| !x.is_empty())
+                    .map(PathBuf::from)
+                    .collect()
+            })
+            .unwrap_or_else(|| {
+                [
+                    "/vendor/etc",
+                    "/odm/etc",
+                    "/my_stock/etc",
+                    "/my_product/etc",
+                    "/system/vendor/etc",
+                    "/system/system_ext/etc",
+                    "/vendor/qti/etc",
+                ]
+                .iter()
+                .map(PathBuf::from)
+                .collect()
+            });
+        let ps_root = env_path("PS_ROOT", "/sys/class/power_supply");
+        let oplus_chg_batt_dir =
+            env_path("OPLUS_CHG_BATT_DIR", "/sys/class/oplus_chg/battery");
+        let backlight_dir = env_path("BACKLIGHT_DIR", "/sys/class/backlight");
+        let fb_blank_file = env_path("FB_BLANK_FILE", "/sys/class/graphics/fb0/blank");
         let (dt_root, dt_root_ov) = env_path_candidates_tracked("DT_ROOT", DT_ROOT_CANDIDATES);
         let osrelease_file = env_path("OSRELEASE_FILE", "/proc/sys/kernel/osrelease");
         let policy_xml = env_path(
@@ -281,7 +326,7 @@ impl SysEnv {
             mmi_file,
             head_file,
             content_file,
-            cvchg_param_dir,
+            opluschargeboost_param_dir,
             usb_online_file,
             plc_file,
             thermal_root,
@@ -290,6 +335,12 @@ impl SysEnv {
             ps_batt_dir,
             oplus_mms_gauge_dir,
             oplus_chg_dev,
+            thermal_rewrite_dir,
+            thermal_cfg_dirs,
+            ps_root,
+            oplus_chg_batt_dir,
+            backlight_dir,
+            fb_blank_file,
             dt_root,
             osrelease_file,
             policy_xml,
@@ -393,7 +444,7 @@ impl SysEnv {
         let parent = exe.parent()?;
         if parent.file_name().and_then(|n| n.to_str()) == Some("bin") {
             let grand = parent.parent()?;
-            if grand.join("module.prop").is_file() || grand.join("cvchg.conf").is_file() {
+            if grand.join("module.prop").is_file() || grand.join("opluschargeboost.conf").is_file() {
                 return Some(grand.to_path_buf());
             }
         }
@@ -436,7 +487,7 @@ impl SysEnv {
     }
 
     pub fn log_file(&self) -> PathBuf {
-        self.log_dir.join("cvchg.log")
+        self.log_dir.join("opluschargeboost.log")
     }
 
     pub fn csv_cache_file(&self) -> PathBuf {
@@ -447,8 +498,8 @@ impl SysEnv {
         self.mod_dir.join("module.prop")
     }
 
-    pub fn cvchg_lock_dir(&self) -> PathBuf {
-        self.mod_dir.join("logs/.cvchg.lock")
+    pub fn opluschargeboost_lock_dir(&self) -> PathBuf {
+        self.mod_dir.join("logs/.opluschargeboost.lock")
     }
 
     pub fn service_lock_dir(&self) -> PathBuf {
@@ -827,7 +878,7 @@ pub fn refresh_local_tz_offset() -> i64 {
 /// allows re-probing after `boot_completed` or every 10 minutes (monotonic `now_ms()`)
 /// instead of locking UTC forever or breaking on cold-boot RTC=1970 / wall-clock jumps.
 pub fn local_tz_offset_secs() -> i64 {
-    if let Ok(v) = std::env::var("CVCHG_TZ_OFFSET_SECS") {
+    if let Ok(v) = std::env::var("OPLUSCHARGEBOOST_TZ_OFFSET_SECS") {
         if let Some(n) = parse_i64_strict(&v) {
             if (-50400..=50400).contains(&n) {
                 return n;
@@ -922,10 +973,10 @@ pub fn uptime_secs() -> Option<f64> {
 }
 
 /// Return local wall-clock `HHMM` (e.g. `2315` for `23:15`) only when timezone offset is locked
-/// (or explicitly overridden via `CVCHG_TZ_OFFSET_SECS`). Returns `None` during early boot before
+/// (or explicitly overridden via `OPLUSCHARGEBOOST_TZ_OFFSET_SECS`). Returns `None` during early boot before
 /// timezone is confirmed so schedule-based features fail safe to daytime defaults.
 pub fn local_hhmm_if_locked() -> Option<u16> {
-    let override_ok = std::env::var("CVCHG_TZ_OFFSET_SECS")
+    let override_ok = std::env::var("OPLUSCHARGEBOOST_TZ_OFFSET_SECS")
         .ok()
         .and_then(|s| parse_i64_strict(&s))
         .is_some_and(|n| (-50400..=50400).contains(&n));
@@ -1038,12 +1089,12 @@ pub fn classify_module_argv(mod_dir: &str, argv: &[String]) -> Option<&'static s
     }
     let md = mod_dir.trim_end_matches('/');
     let bin_exact = if md.is_empty() {
-        "/bin/cvchg".to_string()
+        "/bin/opluschargeboost".to_string()
     } else {
-        format!("{}/bin/cvchg", md)
+        format!("{}/bin/opluschargeboost", md)
     };
     let arg0 = argv[0].trim();
-    if arg0 == bin_exact || arg0.ends_with("/cvchg/bin/cvchg") {
+    if arg0 == bin_exact || arg0.ends_with("/opluschargeboost/bin/opluschargeboost") {
         return match argv.get(1).map(|s| s.trim()) {
             Some("service") => Some("service"),
             Some("run") => Some("run"),
@@ -1062,9 +1113,9 @@ pub fn classify_module_argv(mod_dir: &str, argv: &[String]) -> Option<&'static s
         format!("{}/service.sh", md)
     };
     let legacy_ctl = if md.is_empty() {
-        "/bin/cvchg.sh".to_string()
+        "/bin/opluschargeboost.sh".to_string()
     } else {
-        format!("{}/bin/cvchg.sh", md)
+        format!("{}/bin/opluschargeboost.sh", md)
     };
     let legacy_cw = if md.is_empty() {
         "/bin/charger_wait".to_string()
@@ -1072,18 +1123,18 @@ pub fn classify_module_argv(mod_dir: &str, argv: &[String]) -> Option<&'static s
         format!("{}/bin/charger_wait", md)
     };
 
-    if arg0 == legacy_cw || arg0 == "charger_wait" || arg0.ends_with("/cvchg/bin/charger_wait") {
+    if arg0 == legacy_cw || arg0 == "charger_wait" || arg0.ends_with("/opluschargeboost/bin/charger_wait") {
         return Some("wait");
     }
     for a in argv {
         let s = a.trim();
-        if s == svc_exact || s.ends_with("/cvchg/service.sh") {
+        if s == svc_exact || s.ends_with("/opluschargeboost/service.sh") {
             return Some("service");
         }
-        if s == legacy_ctl || s.ends_with("/cvchg/bin/cvchg.sh") {
+        if s == legacy_ctl || s.ends_with("/opluschargeboost/bin/opluschargeboost.sh") {
             return Some("run");
         }
-        if s == legacy_cw || s.ends_with("/cvchg/bin/charger_wait") {
+        if s == legacy_cw || s.ends_with("/opluschargeboost/bin/charger_wait") {
             return Some("wait");
         }
     }
@@ -1449,21 +1500,21 @@ pub fn sync_protocol_disables(env: &SysEnv, ufcs: u8, vooc: u8, pps: u8) -> bool
     sync_protocol_disables_unlocked(env, ufcs, vooc, pps)
 }
 
-pub fn cvchg_loaded(env: &SysEnv) -> bool {
+pub fn opluschargeboost_loaded(env: &SysEnv) -> bool {
     read_full(&env.proc_modules)
-        .map(|s| s.lines().any(|l| l.starts_with("cvchg ")))
+        .map(|s| s.lines().any(|l| l.starts_with("opluschargeboost ")))
         .unwrap_or(false)
 }
 
 pub fn loaded_ko_abi(env: &SysEnv) -> Option<i64> {
-    read_trimmed(&env.cvchg_param_dir.join("ko_abi")).and_then(|s| parse_i64_strict(&s))
+    read_trimmed(&env.opluschargeboost_param_dir.join("ko_abi")).and_then(|s| parse_i64_strict(&s))
 }
 
 pub fn cv_set(env: &SysEnv, param: &str, want: &str) -> bool {
     if env.dry_run {
         return true;
     }
-    let p = env.cvchg_param_dir.join(param);
+    let p = env.opluschargeboost_param_dir.join(param);
     if !p.exists() {
         return false;
     }
@@ -1501,7 +1552,7 @@ pub fn clear_kernel_hooks_opts(env: &SysEnv, keep_svooc_init: bool) {
         if keep_svooc_init && *param == "svooc_init_cap_ma" {
             continue;
         }
-        let p = env.cvchg_param_dir.join(param);
+        let p = env.opluschargeboost_param_dir.join(param);
         if p.exists() {
             let _ = write_raw_line(&p, "0");
         }
@@ -1912,7 +1963,7 @@ pub fn ht_hold_is_active(env: &SysEnv, temp: Option<i64>, max_t: i64, res_t: i64
 /// Cached device model lookup (avoids forking `getprop` on every 2.5s WebUI poll).
 /// Returns `"UNKNOWN"` on lookup failure and NEVER writes a dirty fallback into `.device_model`.
 pub fn get_device_model(env: &SysEnv) -> String {
-    if let Ok(m) = std::env::var("CVCHG_DEVICE_MODEL") {
+    if let Ok(m) = std::env::var("OPLUSCHARGEBOOST_DEVICE_MODEL") {
         let t = m.trim();
         if !t.is_empty() {
             return t.to_string();
@@ -2074,7 +2125,7 @@ pub fn find_module_pids_fast(env: &SysEnv) -> ModulePids {
     let md = env.mod_dir.to_string_lossy();
     let my_pid = std::process::id();
     let svc_pid = check_pid_file_role(&env.service_lock_dir().join("pid"), &md, "service", my_pid);
-    let ctl_pid = check_pid_file_role(&env.cvchg_lock_dir().join("pid"), &md, "run", my_pid);
+    let ctl_pid = check_pid_file_role(&env.opluschargeboost_lock_dir().join("pid"), &md, "run", my_pid);
     let wait_pid = check_pid_file_role(&env.wait_pid_file(), &md, "wait", my_pid);
 
     if svc_pid != 0 && (ctl_pid != 0 || wait_pid != 0) {

@@ -100,7 +100,7 @@ pub fn wait_for_charger(online_path: &Path, target_online: bool) -> i32 {
     }
     if fd < 0 {
         let err = last_errno();
-        eprintln!("cvchg wait: socket(AF_NETLINK) failed (errno={})", err);
+        eprintln!("opluschargeboost wait: socket(AF_NETLINK) failed (errno={})", err);
         return 2;
     }
 
@@ -142,7 +142,7 @@ pub fn wait_for_charger(online_path: &Path, target_online: bool) -> i32 {
     };
     if unsafe { bind(fd, &sa, core::mem::size_of::<SockAddrNl>() as u32) } < 0 {
         let err = last_errno();
-        eprintln!("cvchg wait: bind(netlink, group=1) failed (errno={})", err);
+        eprintln!("opluschargeboost wait: bind(netlink, group=1) failed (errno={})", err);
         return 3;
     }
 
@@ -151,7 +151,7 @@ pub fn wait_for_charger(online_path: &Path, target_online: bool) -> i32 {
         Some(v) if v == target_online => return 0,
         Some(_) => {}
         None => {
-            eprintln!("cvchg wait: cannot read {}", online_path.display());
+            eprintln!("opluschargeboost wait: cannot read {}", online_path.display());
             return 4;
         }
     }
@@ -188,14 +188,14 @@ pub fn wait_for_charger(online_path: &Path, target_online: bool) -> i32 {
                     Some(v) if v == target_online => return 0,
                     Some(_) => continue,
                     None => {
-                        eprintln!("cvchg wait: online unreadable after ENOBUFS");
+                        eprintln!("opluschargeboost wait: online unreadable after ENOBUFS");
                         return 4;
                     }
                 }
             }
             errs += 1;
             if errs >= CW_MAX_ERRS {
-                eprintln!("cvchg wait: recvfrom() fatal error (errno={})", err);
+                eprintln!("opluschargeboost wait: recvfrom() fatal error (errno={})", err);
                 return 5;
             }
             continue;
@@ -217,7 +217,7 @@ pub fn wait_for_charger(online_path: &Path, target_online: bool) -> i32 {
             Some(v) if v == target_online => return 0,
             Some(_) => {}
             None => {
-                eprintln!("cvchg wait: online unreadable after uevent");
+                eprintln!("opluschargeboost wait: online unreadable after uevent");
                 return 4;
             }
         }

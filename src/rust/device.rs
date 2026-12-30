@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // Multi-device hardware abstraction: SoC vendor, 1S/2S topology, factory FV guardrail,
-// GKI KMI routing, calibrated device profile registry & read-only `cvchg recon` diagnostic tool.
+// GKI KMI routing, calibrated device profile registry & read-only `opluschargeboost recon` diagnostic tool.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -10,7 +10,7 @@ use std::process::Command;
 
 use crate::power::cap_from_power;
 use crate::sys::{
-    cvchg_loaded, find_cmd, find_shell_back_tz, get_device_model, parse_i64_strict,
+    opluschargeboost_loaded, find_cmd, find_shell_back_tz, get_device_model, parse_i64_strict,
     read_battery_log, read_device_power_w, read_full, read_pps_hw_max_ma, read_trimmed,
     read_ufcs_hw_max_ma, write_atomic, SysEnv, PPS_CAP_MAX_LIMIT, SVOOC_CAP_MAX_LIMIT,
     UFCS_CAP_MAX_LIMIT, VOT_NODES,
@@ -1442,7 +1442,7 @@ fn read_prop(key: &str) -> String {
 
 /// Detect SoC vendor (cached in logs/.soc_vendor so hot WebUI polls do 0 forks).
 pub fn detect_soc_vendor(env: &SysEnv) -> SocVendor {
-    if let Ok(v) = std::env::var("CVCHG_SOC_VENDOR") {
+    if let Ok(v) = std::env::var("OPLUSCHARGEBOOST_SOC_VENDOR") {
         let parsed = SocVendor::from_str_loose(&v);
         if parsed != SocVendor::Unknown {
             return parsed;
@@ -1570,7 +1570,7 @@ pub enum KoSelection {
 
 /// Select the safest `.ko` to load for `osrelease`:
 /// 1. Prefer `bin/ko/<kmi>.ko` when the kernel's GKI KMI matches exactly;
-/// 2. Fall back to legacy `bin/cvchg.ko` ONLY if its major.minor matches the running kernel
+/// 2. Fall back to legacy `bin/opluschargeboost.ko` ONLY if its major.minor matches the running kernel
 ///    (prevents cross-major insmod such as 6.6 `.ko` on a 6.12 phone).
 pub fn select_ko_for_kernel(mod_dir: &Path, osrelease: &str) -> KoSelection {
     let kmi = parse_kmi_key(osrelease);
@@ -1584,7 +1584,7 @@ pub fn select_ko_for_kernel(mod_dir: &Path, osrelease: &str) -> KoSelection {
         }
     }
 
-    // 5.15 只接受按 KMI 精确匹配的专用模块；绝不回退到通用 bin/cvchg.ko 或
+    // 5.15 只接受按 KMI 精确匹配的专用模块；绝不回退到通用 bin/opluschargeboost.ko 或
     // 其它 major.minor 的残留候选（5.15 实机 ABI 与 6.x 完全不同）。
     if matches!(
         parse_kernel_major_minor(osrelease),
@@ -1593,7 +1593,7 @@ pub fn select_ko_for_kernel(mod_dir: &Path, osrelease: &str) -> KoSelection {
         return KoSelection::NoneAvailable { kmi };
     }
 
-    let legacy = mod_dir.join("bin/cvchg.ko");
+    let legacy = mod_dir.join("bin/opluschargeboost.ko");
     if legacy.is_file() {
         if let (Some(ko_vm), Some(kern_mm)) = (
             read_ko_vermagic(&legacy),
@@ -1683,7 +1683,7 @@ pub fn a17_direct_candidate(env: &SysEnv) -> Option<PathBuf> {
 
 /// Read the direct hook's `a17_stat`: `a17_curr_ok seen capped`.
 pub fn a17_direct_stat(env: &SysEnv) -> Option<(bool, i64, i64)> {
-    let raw = read_trimmed(&env.cvchg_param_dir.join("a17_stat"))?;
+    let raw = read_trimmed(&env.opluschargeboost_param_dir.join("a17_stat"))?;
     let mut parts = raw.split_whitespace();
     let ok = parse_i64_strict(parts.next()?)?;
     let seen = parse_i64_strict(parts.next()?)?;
@@ -1702,7 +1702,7 @@ pub fn a17_direct_hook_ready(env: &SysEnv) -> bool {
 
 /// Read the A17 low-current FULL guard stat: `ok seen suppressed passed armed`.
 pub fn a17_full_stat(env: &SysEnv) -> Option<(bool, i64, i64, i64, bool)> {
-    let raw = read_trimmed(&env.cvchg_param_dir.join("a17_full_stat"))?;
+    let raw = read_trimmed(&env.opluschargeboost_param_dir.join("a17_full_stat"))?;
     let mut parts = raw.split_whitespace();
     let ok = parse_i64_strict(parts.next()?)?;
     let seen = parse_i64_strict(parts.next()?)?;
@@ -1723,7 +1723,7 @@ pub fn a17_full_stat(env: &SysEnv) -> Option<(bool, i64, i64, i64, bool)> {
 
 /// User/root opt-in request for the A17 low-current FULL guard (0=off, 1=renew lease).
 pub fn a17_full_guard_requested(env: &SysEnv) -> i64 {
-    read_trimmed(&env.cvchg_param_dir.join("a17_full_guard"))
+    read_trimmed(&env.opluschargeboost_param_dir.join("a17_full_guard"))
         .and_then(|s| parse_i64_strict(&s))
         .filter(|&v| v == 0 || v == 1)
         .unwrap_or(0)
@@ -1748,7 +1748,7 @@ pub fn platform_preflight(env: &SysEnv) -> Result<PlatformRoute, String> {
 }
 
 // ============================================================================
-// Pure-Rust ELF64 Inspector (zero unsafe, zero external crates) for `cvchg recon`
+// Pure-Rust ELF64 Inspector (zero unsafe, zero external crates) for `opluschargeboost recon`
 // ============================================================================
 
 fn read_u16_le(data: &[u8], off: usize) -> Option<u16> {
@@ -1847,7 +1847,7 @@ pub fn parse_ko_modversions(data: &[u8]) -> Vec<(String, u32)> {
     out
 }
 
-/// Required GKI symbols imported by `src/cvchg.c`.
+/// Required GKI symbols imported by `src/opluschargeboost.c`.
 pub const REQUIRED_GKI_SYMS: &[&str] = &[
     "module_layout",
     "_printk",
@@ -1988,7 +1988,7 @@ fn inspect_oplus_chg_v2(dirs: &[&Path]) -> Option<OplusChgV2Inspect> {
     None
 }
 
-/// Run read-only hardware & kernel reconnaissance (`cvchg recon`), returning a sanitized report.
+/// Run read-only hardware & kernel reconnaissance (`opluschargeboost recon`), returning a sanitized report.
 pub fn run_recon(env: &SysEnv) -> String {
     let dev = DevicePolicy::resolve(env, 0);
     let osrel = read_trimmed(&env.osrelease_file).unwrap_or_else(|| "unknown".into());
@@ -2000,7 +2000,7 @@ pub fn run_recon(env: &SysEnv) -> String {
     let display_id = read_prop("ro.build.display.id");
 
     let mut out = String::with_capacity(4096);
-    out.push_str("# cvchg recon (read-only, sanitized — safe to attach to GitHub issue)\n\n");
+    out.push_str("# opluschargeboost recon (read-only, sanitized — safe to attach to GitHub issue)\n\n");
 
     out.push_str("[IDENTITY]\n");
     out.push_str(&format!("model={}\n", dev.model));
@@ -2182,7 +2182,7 @@ pub fn run_recon(env: &SysEnv) -> String {
     out.push_str(&crate::uv_unlock::emit_recon_section(env, dev.cell_series));
 
     out.push_str("[KERNEL_HOOKS]\n");
-    out.push_str(&format!("cvchg_loaded={}\n", u8::from(cvchg_loaded(env))));
+    out.push_str(&format!("opluschargeboost_loaded={}\n", u8::from(opluschargeboost_loaded(env))));
     out.push_str(&format!(
         "selected_ko={:?}\n",
         select_ko_for_kernel(&env.mod_dir, &osrel)
@@ -2199,10 +2199,10 @@ pub fn run_recon(env: &SysEnv) -> String {
         "tfg_stat",
         "pps_unlock_stat",
     ] {
-        let v = read_trimmed(&env.cvchg_param_dir.join(p)).unwrap_or_else(|| "NA".into());
+        let v = read_trimmed(&env.opluschargeboost_param_dir.join(p)).unwrap_or_else(|| "NA".into());
         out.push_str(&format!("{}={}\n", p, v));
     }
-    if let Some(canary) = read_trimmed(&env.cvchg_param_dir.join("svooc_canary")) {
+    if let Some(canary) = read_trimmed(&env.opluschargeboost_param_dir.join("svooc_canary")) {
         out.push_str(&format!("svooc_canary={}\n", canary));
     }
     out.push('\n');

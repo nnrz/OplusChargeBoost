@@ -15,7 +15,7 @@ describe('KernelSU bridge exec and mutex queue', () => {
     let seenCmd = '';
     let seenCb = '';
     (window as unknown as Record<string, unknown>).ksu = {
-      moduleInfo: () => ({ moduleDir: '/data/adb/modules/cvchg' }),
+      moduleInfo: () => ({ moduleDir: '/data/adb/modules/opluschargeboost' }),
       exec: (cmd: string, opts: string, cbName: string) => {
         seenCmd = cmd; seenCb = cbName;
         expect(opts).toBe('{}');
@@ -72,7 +72,7 @@ describe('KernelSU bridge exec and mutex queue', () => {
     };
     const res = await execAsync('spawn-cmd', 2000);
     expect(res).toEqual({ code: 0, out: 'SPAWN_OUT', err: '' });
-    expect(Object.keys(window).some((k) => k.startsWith('__cvchg_sp_'))).toBe(false);
+    expect(Object.keys(window).some((k) => k.startsWith('__opluschargeboost_sp_'))).toBe(false);
   });
 
   it('times out exec cleanly and removes global callback key', async () => {
@@ -80,7 +80,7 @@ describe('KernelSU bridge exec and mutex queue', () => {
     const res = await execAsync('hang', 25);
     expect(res.code).toBe(-2);
     expect(res.err).toBe('timeout');
-    expect(Object.keys(window).some((k) => k.startsWith('__cvchg_cb_'))).toBe(false);
+    expect(Object.keys(window).some((k) => k.startsWith('__opluschargeboost_cb_'))).toBe(false);
   });
 
   it('preserves dirty switch edits across 2.5s status refresh and saves via serialized set_conf', async () => {
@@ -137,7 +137,7 @@ describe('spawn priority', () => {
         return 12345;
       },
     };
-    const res = await execAsync('MODDIR=/data/adb/modules/cvchg /data/adb/modules/cvchg/bin/cvchg webui status', 2000);
+    const res = await execAsync('MODDIR=/data/adb/modules/opluschargeboost /data/adb/modules/opluschargeboost/bin/opluschargeboost webui status', 2000);
     expect(execCalled).toBe(false);
     expect(spawnArgs[0]).toContain('webui status');
     expect(spawnArgs[1]).toBe('[]');

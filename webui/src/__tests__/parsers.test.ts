@@ -15,7 +15,7 @@ describe('parseKV and shell quoting', () => {
   });
 
   it('parseDiag keeps repeated CSV/FAV/EFF lines', () => {
-    const d = parseDiag('RESULT=ok\nFAV=PPS_CURR|1|8000\nFAV=USB_CURR|0|0\nCSV=cvchg-run-1000000010.csv|3\nCSV=cvchg-run-1000000002.csv|1\nEFF=PPS_CURR|7900\n---BEGIN---\nlog tail');
+    const d = parseDiag('RESULT=ok\nFAV=PPS_CURR|1|8000\nFAV=USB_CURR|0|0\nCSV=opluschargeboost-run-1000000010.csv|3\nCSV=opluschargeboost-run-1000000002.csv|1\nEFF=PPS_CURR|7900\n---BEGIN---\nlog tail');
     expect(d.csvLines).toHaveLength(2);
     expect(d.favLines).toHaveLength(2);
     expect(d.effLines).toHaveLength(1);
@@ -24,16 +24,16 @@ describe('parseKV and shell quoting', () => {
 
   it('quotes shell arguments safely and validates module dir', () => {
     expect(shellQuote("a'b")).toBe("'a'\\''b'");
-    expect(isSafeDir('/data/adb/modules/cvchg')).toBe(true);
+    expect(isSafeDir('/data/adb/modules/opluschargeboost')).toBe(true);
     expect(isSafeDir('/data/../etc')).toBe(false);
     expect(isSafeDir('relative/path')).toBe(false);
     expect(isSafeDir('/bad space')).toBe(false);
     const dir = resolveModuleDir({ moduleInfo: () => ({ moduleDir: '/data/adb/modules/custom_cv' }) });
     expect(dir).toBe('/data/adb/modules/custom_cv');
     const evil = resolveModuleDir({ moduleInfo: () => ({ path: '/data/../../system' }) });
-    expect(evil).toBe('/data/adb/modules/cvchg');
-    expect(buildWebuiCommand(['status'], dir)).toBe('MODDIR=' + dir + ' ' + dir + '/bin/cvchg webui status');
-    expect(setConfCommand([['SVOOC_CAP_MAX', 9000]], dir)).toBe('MODDIR=' + dir + ' ' + dir + '/bin/cvchg webui set_conf \'SVOOC_CAP_MAX=9000\'');
+    expect(evil).toBe('/data/adb/modules/opluschargeboost');
+    expect(buildWebuiCommand(['status'], dir)).toBe('MODDIR=' + dir + ' ' + dir + '/bin/opluschargeboost webui status');
+    expect(setConfCommand([['SVOOC_CAP_MAX', 9000]], dir)).toBe('MODDIR=' + dir + ' ' + dir + '/bin/opluschargeboost webui set_conf \'SVOOC_CAP_MAX=9000\'');
     expect(() => setConfCommand([['BAD;RM', 1]], dir)).toThrow();
   });
 });
@@ -65,7 +65,7 @@ describe('csv parser and formatters', () => {
       '1767000010,50,4000,-2000,300,5000,15,5000,',
       '1767000200,50,4000,-2000,300,5000,15,5000,',
     ], 2);
-    const st = computeSessionStats(pts, { DURATION_S: '200', ROWS: '3' }, 'cvchg-run-1767000000.csv');
+    const st = computeSessionStats(pts, { DURATION_S: '200', ROWS: '3' }, 'opluschargeboost-run-1767000000.csv');
     expect(st.durationSec).toBe(200);
     expect(st.energyWh).toBeCloseTo((16 * 10) / 3600, 6); // only first 10s interval integrated
     expect(st.notes).toContain('开始接管');
@@ -74,9 +74,9 @@ describe('csv parser and formatters', () => {
   });
 
   it('parses and filters CSV list entries and auto-orders newest', () => {
-    const lines = ['CSV=cvchg-run-100.csv|1', 'CSV=cvchg-run-300.csv|20', 'CSV=cvchg-run-200.csv|15', 'CSV=evil.csv|9'];
+    const lines = ['CSV=opluschargeboost-run-100.csv|1', 'CSV=opluschargeboost-run-300.csv|20', 'CSV=opluschargeboost-run-200.csv|15', 'CSV=evil.csv|9'];
     const filtered = parseCsvListEntries(lines, true);
-    expect(filtered.visible.map((x) => x.name)).toEqual(['cvchg-run-300.csv', 'cvchg-run-200.csv']);
+    expect(filtered.visible.map((x) => x.name)).toEqual(['opluschargeboost-run-300.csv', 'opluschargeboost-run-200.csv']);
     expect(filtered.empty).toHaveLength(1);
     expect(parseCsvListEntries(lines, false).visible).toHaveLength(3);
   });
@@ -118,16 +118,16 @@ describe('config cross-key validation', () => {
 
 describe('active session protection in list parser', () => {
   it('pins ACTIVE_CSV first and never hides it as empty', () => {
-    const lines = ['CSV=cvchg-run-200.csv|2', 'CSV=cvchg-run-201.csv|1'];
-    const res = parseCsvListEntries(lines, true, 'cvchg-run-201.csv');
-    expect(res.visible[0].name).toBe('cvchg-run-201.csv');
+    const lines = ['CSV=opluschargeboost-run-200.csv|2', 'CSV=opluschargeboost-run-201.csv|1'];
+    const res = parseCsvListEntries(lines, true, 'opluschargeboost-run-201.csv');
+    expect(res.visible[0].name).toBe('opluschargeboost-run-201.csv');
     expect(res.visible.length).toBe(2);
     expect(res.empty.map((e) => e.name)).toEqual([]);
   });
   it('excludes inactive 1-row sessions when filter is on', () => {
-    const lines = ['CSV=cvchg-run-201.csv|1', 'CSV=cvchg-run-202.csv|0'];
-    const res = parseCsvListEntries(lines, true, 'cvchg-run-201.csv');
-    expect(res.visible.map((x) => x.name)).toEqual(['cvchg-run-201.csv']);
+    const lines = ['CSV=opluschargeboost-run-201.csv|1', 'CSV=opluschargeboost-run-202.csv|0'];
+    const res = parseCsvListEntries(lines, true, 'opluschargeboost-run-201.csv');
+    expect(res.visible.map((x) => x.name)).toEqual(['opluschargeboost-run-201.csv']);
     expect(res.empty.length).toBe(1);
   });
 });

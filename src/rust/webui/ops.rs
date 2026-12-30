@@ -132,7 +132,7 @@ pub fn cmd_restart_service(env: &SysEnv) -> (i32, String) {
     }
     let _ = fs::remove_dir_all(env.service_lock_dir());
 
-    let self_exe = std::env::current_exe().unwrap_or_else(|_| env.mod_dir.join("bin/cvchg"));
+    let self_exe = std::env::current_exe().unwrap_or_else(|_| env.mod_dir.join("bin/opluschargeboost"));
     let spawn_ok = Command::new(&self_exe)
         .arg("service-daemon")
         .env("MODDIR", &env.mod_dir)
@@ -185,7 +185,7 @@ pub fn cmd_export(env: &SysEnv, kind: &str, args: &[String]) -> (i32, String) {
             }
             let out = env
                 .export_dir
-                .join(format!("cvchg-{}.log", format_compact_ts()));
+                .join(format!("opluschargeboost-{}.log", format_compact_ts()));
             if fs::copy(&src, &out).is_err() {
                 return (1, err_out("copy_failed", None));
             }

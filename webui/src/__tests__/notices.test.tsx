@@ -32,7 +32,7 @@ describe('dismissible info notices', () => {
     expect(screen.queryByText('调参提示')).toBeNull();
     // fingerprint key persisted in localStorage
     const fp = noticeFingerprint('tip-power', '调参提示', '固定提示内容');
-    expect(localStorage.getItem('cvchg_notice_tip-power_' + fp)).toBe('1');
+    expect(localStorage.getItem('opluschargeboost_notice_tip-power_' + fp)).toBe('1');
   });
 
   it('warnings and danger alerts never render a dismiss button', () => {

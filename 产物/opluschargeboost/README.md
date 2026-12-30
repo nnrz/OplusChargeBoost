@@ -1,4 +1,4 @@
-# cvchg 恒压充电控制 · 使用说明（v2.0.0）
+# opluschargeboost 恒压充电控制 · 使用说明（v2.0.0）
 
 作者：`枫落1911（二改By叶子）`（原作：枫落1911，二改：By 叶子）。本模块为多平台通用设计，按运行时硬件接口自动选择控制路线。
 
@@ -23,7 +23,7 @@
 - 内容显著变化时会重新显示；可在提示区点击“恢复已隐藏提示”还原全部已关闭提示。
 - 高温、服务未运行、钩子异常或功能冲突等警告/危险提示不提供关闭按钮，确保安全提醒可见。
 
-## 3. 常用配置项（`cvchg.conf`）
+## 3. 常用配置项（`opluschargeboost.conf`）
 
 | 配置键 | 默认值/说明 | 有效范围 |
 | --- | --- | --- |
@@ -35,13 +35,13 @@
 | `THERMAL_TARGET` | 闭环温控目标温度（仅 voter 路线） | `300..495`（0.1°C） |
 | `UFCS_ENABLE` / `PPS_ENABLE` | UFCS / PPS 协议开关（voter 路线） | `0` / `1` |
 
-> 完整参数以 WebUI 表单提示与 `cvchg.conf` 注释为准；所有配置项保存时都会做后端安全校验，不满足跨键约束会被拒绝写入。
+> 完整参数以 WebUI 表单提示与 `opluschargeboost.conf` 注释为准；所有配置项保存时都会做后端安全校验，不满足跨键约束会被拒绝写入。
 
 ## 4. A17 低电流满充保护（高级）
 
 - 内核参数 `a17_full_guard` 默认 `0`（关闭），`a17_full_stat` 只读输出 `ok seen suppressed passed armed`。
 - 仅在满足安全窗口（温度 < 43°C、VBAT ≤ 4350mV、SOC ≤ 90% 等）时由服务每 2s 续租（租期 6s），且只拦截精确匹配的两个低电流满充调用点。
-- 手动控制（root）：`echo 1 > /sys/module/cvchg/parameters/a17_full_guard` 开启续租请求；`echo 0 > /sys/module/cvchg/parameters/a17_full_guard` 立即关闭。
+- 手动控制（root）：`echo 1 > /sys/module/opluschargeboost/parameters/a17_full_guard` 开启续租请求；`echo 0 > /sys/module/opluschargeboost/parameters/a17_full_guard` 立即关闭。
 
 ## 5. 安全与卸载
 

@@ -148,7 +148,7 @@ impl ZipWriter {
 }
 
 /// Strict charging-driver whitelist filter for kernel `dmesg` output.
-/// Only keeps lines belonging to Oplus/cvchg charging subsystems and excludes boot command-line lines.
+/// Only keeps lines belonging to Oplus/opluschargeboost charging subsystems and excludes boot command-line lines.
 pub fn filter_dmesg_charging_lines(raw: &str, max_lines: usize) -> (String, usize) {
     const KEYWORDS: &[&str] = &[
         "oplus_chg",
@@ -158,7 +158,7 @@ pub fn filter_dmesg_charging_lines(raw: &str, max_lines: usize) -> (String, usiz
         "oplus_cpa",
         "oplus_gauge",
         "cpa_power",
-        "cvchg",
+        "opluschargeboost",
         "battery_charger",
         "wired_online",
         "chg_type",
@@ -295,7 +295,7 @@ pub fn export_diag_bundle(
     payload.push(("nodes.txt".to_string(), nodes_txt.into_bytes()));
 
     if let Ok(conf) = fs::read(&env.conf_path) {
-        payload.push(("cvchg.conf".to_string(), conf));
+        payload.push(("opluschargeboost.conf".to_string(), conf));
     }
     if let Ok(st) = fs::read(env.state_file()) {
         payload.push(("state.txt".to_string(), st));
@@ -304,11 +304,11 @@ pub fn export_diag_bundle(
         payload.push(("thermal.txt".to_string(), th));
     }
     if let Some(log0) = read_tail_capped(&env.log_file(), MAX_LOG_BYTES) {
-        payload.push(("logs/cvchg.log".to_string(), log0));
+        payload.push(("logs/opluschargeboost.log".to_string(), log0));
     }
-    let log1_path = env.log_dir.join("cvchg.log.1");
+    let log1_path = env.log_dir.join("opluschargeboost.log.1");
     if let Some(log1) = read_tail_capped(&log1_path, MAX_LOG_BYTES) {
-        payload.push(("logs/cvchg.log.1".to_string(), log1));
+        payload.push(("logs/opluschargeboost.log.1".to_string(), log1));
     }
 
     let csvs = pick_non_empty_csvs(env, selected_csv);
@@ -332,7 +332,7 @@ pub fn export_diag_bundle(
     let ts_tag = format_compact_ts();
     let model_tag = sanitize_model_tag(&policy.model);
     let mut manifest = String::with_capacity(4096);
-    manifest.push_str("# cvchg diagnostic bundle (sanitized — safe to attach to GitHub issue)\n\n");
+    manifest.push_str("# opluschargeboost diagnostic bundle (sanitized — safe to attach to GitHub issue)\n\n");
     manifest.push_str("[BUNDLE]\n");
     manifest.push_str(&format!("module_version={}\n", MODULE_VERSION));
     manifest.push_str(&format!("exported_at={}\n", ts_tag));
@@ -358,7 +358,7 @@ pub fn export_diag_bundle(
     let files = 1 + payload.len();
     let archive = zip.finish()?;
 
-    let out_name = format!("cvchg-diag-{}-{}.zip", model_tag, ts_tag);
+    let out_name = format!("opluschargeboost-diag-{}-{}.zip", model_tag, ts_tag);
     let out_path = env.export_dir.join(&out_name);
     let tmp_path = env.export_dir.join(format!(".{}.tmp.{}", out_name, std::process::id()));
     let write_res = (|| -> std::io::Result<()> {

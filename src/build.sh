@@ -1,31 +1,31 @@
 #!/usr/bin/env bash
 # ============================================================================
-# build.sh —— 编译 cvchg.ko（单机或多 KMI）与 Rust 静态主控 bin/cvchg、校验门禁并可选打包
+# build.sh —— 编译 opluschargeboost.ko（单机或多 KMI）与 Rust 静态主控 bin/opluschargeboost、校验门禁并可选打包
 #
 #   用法：
-#     ./src/build.sh                   # 编译 cvchg.ko 并同步到 产物/cvchg/bin/cvchg.ko (0644)
-#     ./src/build.sh --rust            # 跑 cargo test/clippy + 交叉编译静态 bin/cvchg
-#     ./src/build.sh --all             # 同时编译 cvchg.ko 与静态 Rust bin/cvchg
-#     ./src/build.sh --pack            # 编译 cvchg.ko（并校验 bin/cvchg）后打包 zip
+#     ./src/build.sh                   # 编译 opluschargeboost.ko 并同步到 产物/opluschargeboost/bin/opluschargeboost.ko (0644)
+#     ./src/build.sh --rust            # 跑 cargo test/clippy + 交叉编译静态 bin/opluschargeboost
+#     ./src/build.sh --all             # 同时编译 opluschargeboost.ko 与静态 Rust bin/opluschargeboost
+#     ./src/build.sh --pack            # 编译 opluschargeboost.ko（并校验 bin/opluschargeboost）后打包 zip
 #     ./src/build.sh --all --pack      # 全量编译（Rust + ko）+ 全部门禁 + 打包 zip
-#     ./src/build.sh --pack-only       # 仅校验产物门禁（bin/cvchg + ko + 脚本/JS）后打包
-#     ./src/build.sh --webui-build     # 使用 pnpm/Vite 构建 React+Arc WebUI 到 产物/cvchg/webroot
+#     ./src/build.sh --pack-only       # 仅校验产物门禁（bin/opluschargeboost + ko + 脚本/JS）后打包
+#     ./src/build.sh --webui-build     # 使用 pnpm/Vite 构建 React+Arc WebUI 到 产物/opluschargeboost/webroot
 #     ./src/build.sh --webui-check     # 校验 WebUI 构建产物、JS 语法与 Vitest 单测
 #     ./src/build.sh --release-check   # 仅校验发版前门禁（版本/ABI/versionCode/release-notes）
 #     ./src/build.sh mymod.c [--pack]  # 编译同目录其它内核模块 .c（输出 产物/<mod>.ko）
 #
 #   环境变量：
-#     KT=/path/to/kernel_tree          # 编译 cvchg.ko 时必填（或通过 KB 指定上级内核树目录）
+#     KT=/path/to/kernel_tree          # 编译 opluschargeboost.ko 时必填（或通过 KB 指定上级内核树目录）
 #     KB=/path/to/kernel_build_root    # 可选：未设 KT 时默认拼出 $KB/android_kernel_common_...
-#     KO_OUT_NAME=6.12-android16-6-4k  # 可选：多 KMI 模式下输出至 产物/cvchg/bin/ko/<name>.ko
+#     KO_OUT_NAME=6.12-android16-6-4k  # 可选：多 KMI 模式下输出至 产物/opluschargeboost/bin/ko/<name>.ko
 #     EXPECTED_TM_SIZE=0x600           # 可选：期望 this_module 节大小（6.6=0x600, 6.12=0x640, 0=仅非零）
 #     EXPECTED_INIT_OFF=0x188          # 可选：期望 init_module 在 this_module 中重定位偏移
 #     EXPECTED_EXIT_OFF=0x5f8          # 可选：期望 cleanup_module 在 this_module 中重定位偏移
-#     EXTRA_SYMVERS=./cvchg.symvers    # 默认自动匹配 <脚本目录>/<模块名>.symvers（若存在）
+#     EXTRA_SYMVERS=./opluschargeboost.symvers    # 默认自动匹配 <脚本目录>/<模块名>.symvers（若存在）
 #     LLVM_BIN=/usr/lib/llvm-18/bin    # 可选覆盖 LLVM 工具链目录
 #     PYTHON_ELF=python3               # 可选覆盖含 pyelftools 的 python3 路径
 #     RUST_TARGET=aarch64-unknown-linux-musl
-#     ZIP_NAME=cvchg-v2.4.0.zip        # 可选覆盖导出 zip 文件名
+#     ZIP_NAME=opluschargeboost-v2.4.0.zip        # 可选覆盖导出 zip 文件名
 # ============================================================================
 set -eo pipefail
 
@@ -42,7 +42,7 @@ if [ -z "${KT:-}" ] && [ -n "$KB" ]; then
 fi
 : "${KT:=}"
 : "${OUT:=$REPO_ROOT/产物}"
-: "${MODPKG:=$OUT/cvchg}"
+: "${MODPKG:=$OUT/opluschargeboost}"
 : "${RUST_TARGET:=aarch64-unknown-linux-musl}"
 : "${KO_OUT_NAME:=}"
 : "${EXPECTED_TM_SIZE:=0x600}"
@@ -116,7 +116,7 @@ if [ -n "$SRC_FILE" ]; then
         exit 2
     fi
 else
-    SRC_PATH="$HERE/cvchg.c"
+    SRC_PATH="$HERE/opluschargeboost.c"
 fi
 SRC_BASE="$(basename "$SRC_PATH")"
 MODNAME="$(basename "$SRC_PATH" .c)"
@@ -268,10 +268,10 @@ verify_version_consistency() {
         echo "错误: 版本号不一致! Cargo.toml=$cargo_ver  src/rust/sys.rs=$sys_ver  module.prop=$prop_ver" >&2
         exit 1
     fi
-    c_abi="$(awk '/^#define[[:space:]]+CVCHG_KO_ABI[[:space:]]+/{print $3; exit}' "$REPO_ROOT/src/cvchg.c" 2>/dev/null | tr -d '\r[:space:]')"
+    c_abi="$(awk '/^#define[[:space:]]+OPLUSCHARGEBOOST_KO_ABI[[:space:]]+/{print $3; exit}' "$REPO_ROOT/src/opluschargeboost.c" 2>/dev/null | tr -d '\r[:space:]')"
     rust_abi="$(awk '/pub const EXPECTED_KO_ABI/{gsub(/;/, "", $NF); print $NF; exit}' "$REPO_ROOT/src/rust/sys.rs" 2>/dev/null | tr -d '\r[:space:]')"
     if [ -z "$c_abi" ] || [ -z "$rust_abi" ] || [ "$c_abi" != "$rust_abi" ]; then
-        echo "错误: 内核 ABI 版本不一致! src/cvchg.c CVCHG_KO_ABI=$c_abi  src/rust/sys.rs EXPECTED_KO_ABI=$rust_abi" >&2
+        echo "错误: 内核 ABI 版本不一致! src/opluschargeboost.c OPLUSCHARGEBOOST_KO_ABI=$c_abi  src/rust/sys.rs EXPECTED_KO_ABI=$rust_abi" >&2
         exit 1
     fi
     echo "-- 版本一致性校验 OK: $prop_ver (Cargo.toml == sys.rs == module.prop, KO_ABI=$c_abi) --"
@@ -457,20 +457,20 @@ build_rust_bin() {
     verify_version_consistency
     verify_rust_arch_invariants
     verify_webui_invariants
-    echo "== 构建与测试 Rust 统一主控 (cvchg) =="
+    echo "== 构建与测试 Rust 统一主控 (opluschargeboost) =="
     cd "$REPO_ROOT"
     cargo test --locked
     if cargo clippy --version >/dev/null 2>&1; then
         cargo clippy --all-targets -- -D warnings
     fi
     cargo build --release --locked --target "$RUST_TARGET"
-    local built="$REPO_ROOT/target/$RUST_TARGET/release/cvchg"
+    local built="$REPO_ROOT/target/$RUST_TARGET/release/opluschargeboost"
     verify_rust_bin "$built"
     mkdir -p "$MODPKG/bin"
-    cp -f "$built" "$MODPKG/bin/cvchg"
-    chmod 0755 "$MODPKG/bin/cvchg"
-    echo "   产物   : $MODPKG/bin/cvchg ($(stat -c%s "$MODPKG/bin/cvchg") B)"
-    md5sum "$MODPKG/bin/cvchg"
+    cp -f "$built" "$MODPKG/bin/opluschargeboost"
+    chmod 0755 "$MODPKG/bin/opluschargeboost"
+    echo "   产物   : $MODPKG/bin/opluschargeboost ($(stat -c%s "$MODPKG/bin/opluschargeboost") B)"
+    md5sum "$MODPKG/bin/opluschargeboost"
 }
 
 if [ "$DO_BUILD_RUST" = "1" ]; then
@@ -545,11 +545,11 @@ if [ "$DO_BUILD_KO" = "1" ]; then
         echo "   $OUT/$MODNAME.ko  ($(stat -c%s "$OUT/$MODNAME.ko") B)"
         md5sum "$OUT/$MODNAME.ko"
 
-        if [ "$MODNAME" = "cvchg" ] && [ -d "$MODPKG/bin" ]; then
-            cp -f "$OUT/$MODNAME.ko" "$MODPKG/bin/cvchg.ko"
-            chmod 0644 "$MODPKG/bin/cvchg.ko"
-            echo "   已同步 -> $MODPKG/bin/cvchg.ko (0644)"
-            cmp -s "$OUT/$MODNAME.ko" "$MODPKG/bin/cvchg.ko" || { echo "同步校验失败" >&2; exit 1; }
+        if [ "$MODNAME" = "opluschargeboost" ] && [ -d "$MODPKG/bin" ]; then
+            cp -f "$OUT/$MODNAME.ko" "$MODPKG/bin/opluschargeboost.ko"
+            chmod 0644 "$MODPKG/bin/opluschargeboost.ko"
+            echo "   已同步 -> $MODPKG/bin/opluschargeboost.ko (0644)"
+            cmp -s "$OUT/$MODNAME.ko" "$MODPKG/bin/opluschargeboost.ko" || { echo "同步校验失败" >&2; exit 1; }
         fi
     fi
 fi
@@ -558,7 +558,7 @@ if [ "$DO_PACK" = "1" ]; then
     [ -d "$MODPKG" ] || { echo "找不到模块目录: $MODPKG" >&2; exit 2; }
     [ -x /usr/bin/zip ] || { echo "找不到 /usr/bin/zip" >&2; exit 2; }
     verify_version_consistency
-    verify_rust_bin "$MODPKG/bin/cvchg"
+    verify_rust_bin "$MODPKG/bin/opluschargeboost"
 
     KO_VERIFIED=0
     if [ -d "$MODPKG/bin/ko" ]; then
@@ -570,16 +570,16 @@ if [ "$DO_PACK" = "1" ]; then
             KO_VERIFIED=$((KO_VERIFIED + 1))
         done
     fi
-    if [ -f "$MODPKG/bin/cvchg.ko" ]; then
-        exp_tm="$(infer_tm_size_from_ko "$MODPKG/bin/cvchg.ko")"
-        verify_ko_elf "$MODPKG/bin/cvchg.ko" "$exp_tm" "" ""
-        if [ -f "$OUT/cvchg.ko" ]; then
-            cmp -s "$OUT/cvchg.ko" "$MODPKG/bin/cvchg.ko" || { echo "错误: 产物/cvchg.ko 与 产物/cvchg/bin/cvchg.ko 不一致，拒绝打包" >&2; exit 1; }
+    if [ -f "$MODPKG/bin/opluschargeboost.ko" ]; then
+        exp_tm="$(infer_tm_size_from_ko "$MODPKG/bin/opluschargeboost.ko")"
+        verify_ko_elf "$MODPKG/bin/opluschargeboost.ko" "$exp_tm" "" ""
+        if [ -f "$OUT/opluschargeboost.ko" ]; then
+            cmp -s "$OUT/opluschargeboost.ko" "$MODPKG/bin/opluschargeboost.ko" || { echo "错误: 产物/opluschargeboost.ko 与 产物/opluschargeboost/bin/opluschargeboost.ko 不一致，拒绝打包" >&2; exit 1; }
         fi
         KO_VERIFIED=$((KO_VERIFIED + 1))
     fi
     if [ "$KO_VERIFIED" -eq 0 ]; then
-        echo "门禁缺失: 既无 产物/cvchg/bin/ko/*.ko 也无 产物/cvchg/bin/cvchg.ko，拒绝打包" >&2
+        echo "门禁缺失: 既无 产物/opluschargeboost/bin/ko/*.ko 也无 产物/opluschargeboost/bin/opluschargeboost.ko，拒绝打包" >&2
         exit 1
     fi
 
@@ -607,7 +607,7 @@ if [ "$DO_PACK" = "1" ]; then
     verify_webui_invariants
     VER="$(awk -F= '$1=="version"{print $2; exit}' "$MODPKG/module.prop" 2>/dev/null | tr -d '\r[:space:]')"
     [ -n "$VER" ] || { echo "错误: 无法从 module.prop 解析 version" >&2; exit 1; }
-    [ -n "${ZIP_NAME:-}" ] || ZIP_NAME="cvchg-${VER}.zip"
+    [ -n "${ZIP_NAME:-}" ] || ZIP_NAME="opluschargeboost-${VER}.zip"
     echo ""
     echo "== 打包模块 $ZIP_NAME (ko_count=$KO_VERIFIED) =="
     cd "$MODPKG"

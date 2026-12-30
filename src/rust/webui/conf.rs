@@ -4,7 +4,7 @@
 use crate::config::{conf_update_keys, conf_write_default, load_config_and_policy};
 use crate::device::{platform_preflight, DevicePolicy, PlatformRoute};
 use crate::sys::{
-    clear_kernel_hooks, cvchg_loaded, find_module_pids_fast, read_trimmed,
+    clear_kernel_hooks, opluschargeboost_loaded, find_module_pids_fast, read_trimmed,
     shell_temp_inject_clear, sync_plc_force_buck_unlocked, sync_protocol_disables_unlocked,
     write_raw_line, DirLock, SysEnv,
 };
@@ -78,8 +78,8 @@ pub fn cmd_set_conf(env: &SysEnv, args: &[String]) -> (i32, String) {
     let new_uv = cfg.uv_config();
     let mut uv_policy_warn = String::new();
     let need_uv_reconcile = touched_uv || new_uv != old_uv;
-    // Hold `uv.lock` across validation, hardware reconciliation, and `cvchg.conf` persistence
-    // (strict lock order: `conf.lock -> uv.lock`). Reconcile hardware BEFORE mutating `cvchg.conf`
+    // Hold `uv.lock` across validation, hardware reconciliation, and `opluschargeboost.conf` persistence
+    // (strict lock order: `conf.lock -> uv.lock`). Reconcile hardware BEFORE mutating `opluschargeboost.conf`
     // so a rejected transition or votable failure never leaves partial/un-synced config edits on disk.
     let _uv_lock = if need_uv_reconcile {
         match DirLock::acquire(env.uv_lock_dir(), 40) {
@@ -215,7 +215,7 @@ pub fn cmd_reset_conf(env: &SysEnv) -> (i32, String) {
         target_mv: 0,
         no_super_ps: true,
     };
-    // Reconcile hardware release BEFORE overwriting `cvchg.conf` so low-voltage rejection
+    // Reconcile hardware release BEFORE overwriting `opluschargeboost.conf` so low-voltage rejection
     // or votable write errors never silently leave config reset while hardware remains forced.
     if let Err(e) = crate::uv_unlock::reconcile_from_conf_unlocked(
         env,
@@ -324,13 +324,13 @@ pub fn cmd_set_hook(env: &SysEnv, param: &str, val: &str) -> (i32, String) {
         }
         _ => return (1, err_out("invalid_arg", None)),
     };
-    if !cvchg_loaded(env) {
-        return (1, err_out("cvchg_not_loaded", None));
+    if !opluschargeboost_loaded(env) {
+        return (1, err_out("opluschargeboost_not_loaded", None));
     }
     if param != "reset" && val == "1" {
         return (1, err_out("use_set_conf", None));
     }
-    if write_raw_line(&env.cvchg_param_dir.join(node), val).is_err() {
+    if write_raw_line(&env.opluschargeboost_param_dir.join(node), val).is_err() {
         return (1, err_out("write_failed", None));
     }
     (0, "RESULT=ok\nCODE=ok\n".to_string())

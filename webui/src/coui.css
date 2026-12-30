@@ -1,0 +1,138 @@
+/* COUI design tokens — ported from ItosEO/COUI-Kit (MPL-2.0), ColorOS 17 "凝光视效".
+   Values follow COUI-Kit CouiColor / CouiPresets and its Pages/style.css web demo.
+   See THIRD_PARTY_NOTICES.md. Loaded after foundation.css/styles.css to override Arc tokens. */
+
+:root {
+  --coui-blue: #0080ff;
+  --coui-green: #00bd13;
+  --coui-yellow: #ffb200;
+  --coui-red: #eb3b2f;
+  --coui-orange: #ff7700;
+
+  --background: #f0f1f2;
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-muted: #f0f1f2;
+  --foreground: rgba(0, 0, 0, 0.9);
+  --text-secondary: rgba(0, 0, 0, 0.62);
+  --text-muted: rgba(0, 0, 0, 0.6);
+  --border: rgba(0, 0, 0, 0.12);
+  --border-subtle: rgba(0, 0, 0, 0.08);
+  --border-strong: rgba(0, 0, 0, 0.2);
+  --link-accent: #0080ff;
+  --accent: #0080ff;
+  --accent-strong: #0070e0;
+  --accent-subtle: rgba(0, 128, 255, 0.12);
+  --accent-foreground: #ffffff;
+  --control-on: #0080ff;
+  --control-fill: #0080ff;
+  --control-track: rgba(0, 0, 0, 0.06);
+  --control-track-hover: rgba(0, 0, 0, 0.1);
+  --control-thumb: #ffffff;
+  --control-thumb-on: #ffffff;
+  --control-glyph: #ffffff;
+  --v2-blue: #0080ff;
+  --v2-green: #00bd13;
+  --v2-amber: #ffb200;
+  --v2-red: #eb3b2f;
+  --shadow-resting: 0 2px 12px rgba(15, 23, 42, 0.04);
+  --shadow-raised: 0 2px 12px rgba(15, 23, 42, 0.06);
+  --shadow-floating: 0 18px 55px rgba(15, 23, 42, 0.18);
+  --radius-control: 18px;
+  --radius-panel: 28px;
+  --radius-surface: 28px;
+  --radius-pill: 999px;
+  --focus-ring: 0 0 0 3px rgba(0, 128, 255, 0.45);
+  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Text", "OPPO Sans", "HarmonyOS Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-body: var(--font-display);
+  --coui-radius-card: 28px;
+  --coui-radius-item: 18px;
+  --coui-blur: 24px;
+}
+
+:root[data-theme="dark"] {
+  --background: #000000;
+  --surface: #1e1e1e;
+  --surface-raised: #1e1e1e;
+  --surface-muted: #333333;
+  --foreground: rgba(255, 255, 255, 0.9);
+  --text-secondary: rgba(255, 255, 255, 0.62);
+  --text-muted: rgba(255, 255, 255, 0.6);
+  --border: rgba(255, 255, 255, 0.2);
+  --border-subtle: rgba(255, 255, 255, 0.12);
+  --border-strong: rgba(255, 255, 255, 0.28);
+  --link-accent: #1a8cff;
+  --accent: #1a8cff;
+  --accent-strong: #0878e8;
+  --accent-subtle: rgba(26, 140, 255, 0.22);
+  --accent-foreground: #ffffff;
+  --control-on: #1a8cff;
+  --control-fill: #1a8cff;
+  --control-track: rgba(255, 255, 255, 0.12);
+  --control-track-hover: rgba(255, 255, 255, 0.18);
+  --control-thumb: #ffffff;
+  --control-thumb-on: #ffffff;
+  --control-glyph: #ffffff;
+  --v2-blue: #1a8cff;
+  --v2-green: #24b232;
+  --v2-amber: #e5a100;
+  --v2-red: #eb493d;
+  --shadow-resting: 0 4px 18px rgba(0, 0, 0, 0.28);
+  --shadow-raised: 0 4px 18px rgba(0, 0, 0, 0.32);
+  --shadow-floating: 0 18px 55px rgba(0, 0, 0, 0.48);
+  --focus-ring: 0 0 0 3px rgba(26, 140, 255, 0.55);
+}
+
+html, body {
+  font-family: var(--font-display);
+}
+
+/* COUI top gradient blur + translucent bar. */
+.topBar {
+  border-bottom: 0;
+  background: color-mix(in srgb, var(--background) 72%, transparent);
+  -webkit-backdrop-filter: blur(var(--coui-blur)) saturate(160%);
+  backdrop-filter: blur(var(--coui-blur)) saturate(160%);
+}
+.topBar::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -24px;
+  height: 24px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--background) 60%, transparent), transparent);
+  -webkit-mask-image: linear-gradient(to bottom, #000, transparent);
+  mask-image: linear-gradient(to bottom, #000, transparent);
+}
+
+.brandTitle {
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  background: linear-gradient(100deg, var(--foreground), color-mix(in oklab, var(--link-accent) 55%, var(--foreground)));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* COUI 凝光视效：卡片高光与按压微动效（尊重 prefers-reduced-motion）。 */
+[class*="_card_"] {
+  box-shadow: var(--shadow-resting);
+}
+@media (hover: hover) and (pointer: fine) {
+  [class*="_card_"]:hover {
+    box-shadow: var(--shadow-raised);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  [class*="_card_"], [class*="_button_"] {
+    transition: box-shadow 0.2s ease, transform 0.2s ease, border-color 0.2s ease;
+  }
+  [class*="_button_"]:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+}
+
+/* Thermal rewrite mode selector spacing */
+.modeField { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }

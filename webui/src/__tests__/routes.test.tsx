@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import App from '@/App';
 import { createMockStatus } from '@/lib/mock';
 import { makeExecutor } from './mock-helper';
+import { configFromStatus } from '@/lib/config';
 
 async function openTab(label: string) {
   const user = userEvent.setup();
@@ -101,5 +102,45 @@ describe('platform route rendering', () => {
     expect(await screen.findByText('当前处于浏览器预览模式')).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole('button', { name: /Dismiss: 当前处于浏览器预览模式/ })).toBeNull());
     await waitFor(() => expect(screen.getAllByText('模块接管').length).toBeGreaterThan(0));
+  });
+});
+
+
+describe('thermal rewrite UI', () => {
+  beforeEach(() => { localStorage.clear(); });
+
+  it('overview shows thermal rewrite and charge acceleration monitoring', async () => {
+    const st = createMockStatus('a17');
+    render(<App initialStatus={st} initialTab="overview" executor={makeExecutor(st)} pollIntervalMs={0} />);
+    expect(await screen.findByText('温控改写与充电加速')).toBeTruthy();
+    expect(screen.getByText('batt,core')).toBeTruthy();
+    expect(screen.getByText('亮屏快充：')).toBeTruthy();
+    expect(screen.getByText('降流解锁：')).toBeTruthy();
+  });
+
+  it('tuning offers thermal rewrite mode selector and acceleration switches', async () => {
+    const st = createMockStatus('a17');
+    render(<App initialStatus={st} initialTab="tuning" executor={makeExecutor(st)} pollIntervalMs={0} />);
+    expect(await screen.findByText('温控改写加速（QuickCharge 风格）')).toBeTruthy();
+    expect(screen.getAllByText('关闭').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('仅充电').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('始终开启').length).toBeGreaterThan(0);
+    expect(screen.getByText('亮屏快充 (SCREEN_FAST_CHARGE)')).toBeTruthy();
+    expect(screen.getByText('降流解锁 (COOL_DOWN_UNLOCK)')).toBeTruthy();
+  });
+
+  it('parses thermal rewrite config keys from status', () => {
+    const cfg = configFromStatus({
+      CFG_THERMAL_REWRITE_MODE: '2',
+      CFG_THERMAL_BATT_SPOOF: '32',
+      CFG_THERMAL_REAL_STOP: '46',
+      CFG_SCREEN_FAST_CHARGE: '0',
+      CFG_COOL_DOWN_UNLOCK: '1',
+    });
+    expect(cfg.THERMAL_REWRITE_MODE).toBe(2);
+    expect(cfg.THERMAL_BATT_SPOOF).toBe(32);
+    expect(cfg.THERMAL_REAL_STOP).toBe(46);
+    expect(cfg.SCREEN_FAST_CHARGE).toBe(0);
+    expect(cfg.COOL_DOWN_UNLOCK).toBe(1);
   });
 });

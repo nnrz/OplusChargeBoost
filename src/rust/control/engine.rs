@@ -117,7 +117,7 @@ pub const fn is_ht_hold_active(
 pub struct StartupObs {
     pub now_ms: u64,
     pub dry_run: bool,
-    pub cvchg_loaded: bool,
+    pub opluschargeboost_loaded: bool,
     pub init_temp: Option<i64>,
     pub ht_hold_exists: bool,
     pub plc_on: bool,
@@ -157,7 +157,7 @@ pub struct TickObs {
     pub svooc_stat: Option<SvoocStat>,
     pub tfg_stat: Option<TfgStat>,
     pub pps_unlock_stat: Option<PpsUnlockStat>,
-    pub cvchg_loaded: bool,
+    pub opluschargeboost_loaded: bool,
     pub plc_on: bool,
     pub plc_status: String,
     pub ht_hold_exists: bool,
@@ -181,7 +181,7 @@ impl Default for TickObs {
             svooc_stat: None,
             tfg_stat: None,
             pps_unlock_stat: None,
-            cvchg_loaded: true,
+            opluschargeboost_loaded: true,
             plc_on: false,
             plc_status: String::new(),
             ht_hold_exists: false,
@@ -630,7 +630,7 @@ impl ControlEngine {
         mut cfg: Config,
         policy: DevicePolicy,
         caps: PlatformCaps,
-        cvchg_loaded: bool,
+        opluschargeboost_loaded: bool,
     ) -> (Self, Vec<String>) {
         let mut logs = Vec::new();
         if let Some(w) = cfg.above_device_fv_warning(&policy) {
@@ -645,7 +645,7 @@ impl ControlEngine {
         let eff = compute_eff_thresholds_full(
             &cfg,
             15,
-            cvchg_loaded && cfg.ladder_hook_enable == 1,
+            opluschargeboost_loaded && cfg.ladder_hook_enable == 1,
             policy.pps_no_ladder_clamp.0,
         );
         let boot_proto = (cfg.ufcs_enable, cfg.vooc_enable, cfg.pps_enable);
@@ -848,12 +848,12 @@ impl ControlEngine {
     /// Authoritative protocol eligibility gate: UFCS/PPS require votable support;
     /// SVOOC(14) additionally requires `VOOC_ENABLE=1`, `SVOOC_CV_ENABLE=1` (enabled by default;
     /// `0` acts as a manual conf-only bypass escape hatch), AP VOOCPHY hardware (DT 2/3, or runtime
-    /// `ap_seen > 0` when DT is absent — never when DT=1 ADSP), loaded `cvchg.ko`, and verified
+    /// `ap_seen > 0` when DT is absent — never when DT=1 ADSP), loaded `opluschargeboost.ko`, and verified
     /// kernel `svooc_stat` hooks.
     pub fn proto_eligible(
         &self,
         proto: FastProto,
-        cvchg_loaded: bool,
+        opluschargeboost_loaded: bool,
         svooc_stat: Option<&SvoocStat>,
     ) -> bool {
         match proto {
@@ -866,7 +866,7 @@ impl ControlEngine {
                 self.cfg.vooc_enable == 1
                     && self.cfg.svooc_cv_enable == 1
                     && ap_ok
-                    && cvchg_loaded
+                    && opluschargeboost_loaded
                     && svooc_stat.is_some_and(SvoocStat::hooks_ready)
             }
         }
@@ -892,9 +892,9 @@ impl ControlEngine {
         }
     }
 
-    pub fn refresh_eff(&mut self, cvchg_loaded: bool) {
+    pub fn refresh_eff(&mut self, opluschargeboost_loaded: bool) {
         let ct = FastProto::from_chgtype(self.batt.charge_type).map_or(15, FastProto::chgtype);
-        let ladder_avail = cvchg_loaded
+        let ladder_avail = opluschargeboost_loaded
             && self.cfg.ladder_hook_enable == 1
             && !self.active().is_some_and(|a| a.ladder_dead);
         let base = compute_eff_thresholds_full(
@@ -909,7 +909,7 @@ impl ControlEngine {
     fn hook_gates(
         &self,
         tb: TempBounds,
-        cvchg_loaded: bool,
+        opluschargeboost_loaded: bool,
         svooc_stat: Option<&SvoocStat>,
         svooc_hard_stopped: bool,
     ) -> HookGates {
@@ -941,8 +941,8 @@ impl ControlEngine {
         let svooc_warm = online_not_held
             && !svooc_hard_stopped
             && (is_svooc || is_preneg || is_hot_dcp_preneg)
-            && (self.proto_eligible(FastProto::Svooc, cvchg_loaded, svooc_stat)
-                || (adsp_svooc_ready && cvchg_loaded))
+            && (self.proto_eligible(FastProto::Svooc, opluschargeboost_loaded, svooc_stat)
+                || (adsp_svooc_ready && opluschargeboost_loaded))
             && temp_ok_warm;
         let adsp_shell = adsp_svooc_ready
             && (is_svooc || is_hot_dcp_preneg)
@@ -967,7 +967,7 @@ impl ControlEngine {
         });
         let gates = self.hook_gates(
             tb,
-            obs.cvchg_loaded,
+            obs.opluschargeboost_loaded,
             obs.svooc_stat.as_ref(),
             svooc_hard_stopped,
         );
@@ -993,7 +993,7 @@ impl ControlEngine {
         warm_stat: Option<&WarmStat>,
         svooc_stat: Option<&SvoocStat>,
         pps_unlock_stat: Option<&PpsUnlockStat>,
-        cvchg_loaded: bool,
+        opluschargeboost_loaded: bool,
         force_write: bool,
     ) -> DesiredHw {
         let tb = self.temp_bounds(warm_stat, svooc_stat);
@@ -1061,12 +1061,12 @@ impl ControlEngine {
         let allow_svooc = active_proto == Some(FastProto::Svooc)
             && !svooc_hard_stopped
             && temp_ok_for_hooks
-            && self.proto_eligible(FastProto::Svooc, cvchg_loaded, svooc_stat);
+            && self.proto_eligible(FastProto::Svooc, opluschargeboost_loaded, svooc_stat);
 
-        let gates = self.hook_gates(tb, cvchg_loaded, svooc_stat, svooc_hard_stopped);
+        let gates = self.hook_gates(tb, opluschargeboost_loaded, svooc_stat, svooc_hard_stopped);
         let ladder_dead = self.active().is_some_and(|a| a.ladder_dead);
         let ladder_mode = if allow_ufcs_pps
-            && cvchg_loaded
+            && opluschargeboost_loaded
             && self.cfg.ladder_hook_enable == 1
             && !ladder_dead
         {
@@ -1097,7 +1097,7 @@ impl ControlEngine {
                     t >= LOW_TEMP_HOLD_01C && t < tb.engage_max.0 && t < tb.full_hook_max.0
                 }
             };
-        let svooc_init_cap_ma = if cvchg_loaded
+        let svooc_init_cap_ma = if opluschargeboost_loaded
             && !matches!(self.phase, ChargePhase::Hold(_))
             && !svooc_hard_stopped
             && svooc_init_temp_ok
@@ -1114,7 +1114,7 @@ impl ControlEngine {
         };
 
         let pps_unlock_canary = pps_unlock_stat.is_some_and(|st| st.canary);
-        let pps_unlock_55w = cvchg_loaded
+        let pps_unlock_55w = opluschargeboost_loaded
             && !pps_unlock_canary
             && self.batt.charge_type == FastProto::Pps.chgtype()
             && self.caps.has_pps_curr
@@ -1222,7 +1222,7 @@ impl ControlEngine {
             obs.warm_stat.as_ref(),
             obs.svooc_stat.as_ref(),
             obs.pps_unlock_stat.as_ref(),
-            obs.cvchg_loaded,
+            obs.opluschargeboost_loaded,
             force_write,
         );
         let has_timer_reset = events
@@ -1477,7 +1477,7 @@ impl ControlEngine {
             self.batt.charge_type,
             &self.cfg,
             &self.policy,
-            obs.cvchg_loaded,
+            obs.opluschargeboost_loaded,
             obs.pps_unlock_stat,
         )
     }
@@ -1705,7 +1705,7 @@ impl ControlEngine {
         cfg: Config,
         new_policy: DevicePolicy,
         now_ms: u64,
-        cvchg_loaded: bool,
+        opluschargeboost_loaded: bool,
     ) -> Vec<TickEvent> {
         let mut ev = Vec::new();
         let series_changed = cfg.cell_series != self.cell_series_cfg_last
@@ -1747,7 +1747,7 @@ impl ControlEngine {
         } else {
             self.proto_safety_logged = false;
         }
-        self.refresh_eff(cvchg_loaded);
+        self.refresh_eff(opluschargeboost_loaded);
         ev
     }
 
@@ -1757,7 +1757,7 @@ impl ControlEngine {
         Self::log(
             &mut ev,
             format!(
-                "cvchg {} (Rust / {} {} soc={} kmi={} profile={}) start DRY_RUN={} thermal_tgt={} night={}/{:04}-{:04}->{} floor={} setpoint={} pps_sp={} pps_clamp={} fv={} red={} failsafe={} hold={} max_temp={} resume_temp={} cv_soc={} cv_vbat={} ufcs={} vooc={} pps={} pps55w={}/{} svooc_cv={}(ap={}) bypass_buck={} ladder={}/+{}mv full_hook={} ufcs_cap={} pps_cap={} svooc_cap={} div={}",
+                "opluschargeboost {} (Rust / {} {} soc={} kmi={} profile={}) start DRY_RUN={} thermal_tgt={} night={}/{:04}-{:04}->{} floor={} setpoint={} pps_sp={} pps_clamp={} fv={} red={} failsafe={} hold={} max_temp={} resume_temp={} cv_soc={} cv_vbat={} ufcs={} vooc={} pps={} pps55w={}/{} svooc_cv={}(ap={}) bypass_buck={} ladder={}/+{}mv full_hook={} ufcs_cap={} pps_cap={} svooc_cap={} div={}",
                 MODULE_VERSION, self.policy.model, self.policy.cell_series.as_str(),
                 self.policy.soc_vendor.as_str(), self.policy.kmi_key, self.policy.profile_label,
                 u8::from(obs.dry_run), self.cfg.thermal_target, self.cfg.night_thermal_enable,
@@ -1826,7 +1826,7 @@ impl ControlEngine {
             obs.warm_stat.as_ref(),
             obs.svooc_stat.as_ref(),
             None,
-            obs.cvchg_loaded,
+            obs.opluschargeboost_loaded,
             false,
         );
         (hw, ev)
@@ -1839,12 +1839,12 @@ impl ControlEngine {
         renego_ok: bool,
         pulse_ms: u64,
         poll: u32,
-        cvchg_loaded: bool,
+        opluschargeboost_loaded: bool,
     ) -> Vec<TickEvent> {
         let mut ev = Vec::new();
         if let Some(b) = post_batt {
             self.batt = b;
-            self.refresh_eff(cvchg_loaded);
+            self.refresh_eff(opluschargeboost_loaded);
         }
         self.session.timer_reset_count += 1;
         self.session.thermal.reset_window(self.batt.batt_temp, post_now_ms);
@@ -2025,7 +2025,7 @@ impl ControlEngine {
             );
         }
         self.update_cap(ev, obs);
-        self.refresh_eff(obs.cvchg_loaded);
+        self.refresh_eff(obs.opluschargeboost_loaded);
         if self.write_fail {
             return Some(self.exit_fatal(obs, ev, "WRITE_FAIL"));
         }
@@ -2108,7 +2108,7 @@ impl ControlEngine {
             obs.warm_stat.as_ref(),
             obs.svooc_stat.as_ref(),
             obs.pps_unlock_stat.as_ref(),
-            obs.cvchg_loaded,
+            obs.opluschargeboost_loaded,
             false,
         );
         TickOutput {
@@ -2132,7 +2132,7 @@ impl ControlEngine {
                     obs.warm_stat.as_ref(),
                     obs.svooc_stat.as_ref(),
                     obs.pps_unlock_stat.as_ref(),
-                    obs.cvchg_loaded,
+                    obs.opluschargeboost_loaded,
                     false,
                 ),
                 events: ev,
@@ -2480,7 +2480,7 @@ impl ControlEngine {
 
         // Post-TIMER_RESET renegotiation grace window
         let renego_ready = FastProto::from_chgtype(self.batt.charge_type).is_some_and(|p| {
-            self.proto_eligible(p, obs.cvchg_loaded, obs.svooc_stat.as_ref()) && self.cap_valid
+            self.proto_eligible(p, obs.opluschargeboost_loaded, obs.svooc_stat.as_ref()) && self.cap_valid
         });
         let grace_expired_proto = {
             let mut expired_proto = None;
@@ -2531,7 +2531,7 @@ impl ControlEngine {
             self.session.conservative_cell = false;
             if self.is_engaged() {
                 if let Some(np) = FastProto::from_chgtype(next).filter(|&p| {
-                    self.proto_eligible(p, obs.cvchg_loaded, obs.svooc_stat.as_ref())
+                    self.proto_eligible(p, obs.opluschargeboost_loaded, obs.svooc_stat.as_ref())
                         && self.cap_valid
                 }) {
                     let ks_limit = Self::effective_kernel_safety(np, obs);
@@ -2540,7 +2540,7 @@ impl ControlEngine {
                         CellMv(self.batt.vbat_mv), CellMa(self.batt.ibat_ma), self.policy.cell_series, self.v_high_ok(), now,
                     );
                     self.phase = ChargePhase::Active(Box::new(fresh));
-                    self.refresh_eff(obs.cvchg_loaded);
+                    self.refresh_eff(obs.opluschargeboost_loaded);
                     let (tgt, ceil) = self.compute_initial_target(np, CvStage::Ramp, now, ks_limit);
                     if let Some(a) = self.active_mut() {
                         a.target = tgt;
@@ -2584,7 +2584,7 @@ impl ControlEngine {
 
         // Supported protocol & cap validity filters
         let proto = FastProto::from_chgtype(self.batt.charge_type)
-            .filter(|&p| self.proto_eligible(p, obs.cvchg_loaded, obs.svooc_stat.as_ref()));
+            .filter(|&p| self.proto_eligible(p, obs.opluschargeboost_loaded, obs.svooc_stat.as_ref()));
         let Some(proto) = proto else {
             if self.batt.charge_type == FastProto::Svooc.chgtype()
                 && self.cfg.vooc_enable == 1

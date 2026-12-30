@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import './components/arc/foundation.css';
 import '@/styles.css';
+import '@/coui.css';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/arc/tabs/tabs';
 import { modelDisplayText } from '@/components/DeviceIdentityCard';
 import { Badge } from '@/components/arc/badge/badge';
@@ -63,12 +64,12 @@ function AppInner(props: AppProps) {
   routeRef.current = route;
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() => {
-    try { return localStorage.getItem('cvchg_theme') === 'light' ? 'light' : 'dark'; } catch { return 'dark'; }
+    try { return localStorage.getItem('opluschargeboost_theme') === 'light' ? 'light' : 'dark'; } catch { return 'dark'; }
   });
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     document.documentElement.dataset.accent = 'blue';
-    try { localStorage.setItem('cvchg_theme', theme); } catch { /* ignore */ }
+    try { localStorage.setItem('opluschargeboost_theme', theme); } catch { /* ignore */ }
   }, [theme]);
 
   const [tab, setTab] = useState<TabKey>(props.initialTab || 'overview');
@@ -90,11 +91,11 @@ function AppInner(props: AppProps) {
   const [saving, setSaving] = useState(false);
 
   const [filterEmpty, setFilterEmptyState] = useState<boolean>(() => {
-    try { return localStorage.getItem('cvchg_filter_empty_csv') !== '0'; } catch { return true; }
+    try { return localStorage.getItem('opluschargeboost_filter_empty_csv') !== '0'; } catch { return true; }
   });
   const setFilterEmpty = useCallback((next: boolean) => {
     setFilterEmptyState(next);
-    try { localStorage.setItem('cvchg_filter_empty_csv', next ? '1' : '0'); } catch { /* ignore */ }
+    try { localStorage.setItem('opluschargeboost_filter_empty_csv', next ? '1' : '0'); } catch { /* ignore */ }
   }, []);
   const [selectedCsv, setSelectedCsv] = useState<string>('');
   const selectedCsvRef = useRef(selectedCsv); selectedCsvRef.current = selectedCsv;
@@ -412,7 +413,7 @@ function AppInner(props: AppProps) {
           <div className="topBarInner">
             <div className="brandRow">
               <div className="brandTitleWrap">
-                <h1 className="brandTitle">cvchg</h1>
+                <h1 className="brandTitle">OplusChargeBoost</h1>
                 <span data-testid="topbar-device-model"><Badge tone="success" size="sm" pill>{modelDisplayText(status.DEVICE_MODEL)}</Badge></span>
                 <Badge tone="info" size="sm" pill>{status.MOD_VERSION || 'WebUI'}</Badge>
                 <Badge tone="neutral" size="sm" variant="outline" pill>{routeLabel}</Badge>
@@ -440,7 +441,7 @@ function AppInner(props: AppProps) {
           {preview && <Alert tone="warning" title="当前处于浏览器预览模式">未检测到 KernelSU 接口，页面展示模拟数据，所有修改仅作交互演示，不会写入设备。</Alert>}
           {phaseStopped && <Alert tone="danger" title="充电服务已停用">当前未检测到控制守护进程，请检查模块状态或在诊断页重启服务。</Alert>}
           {status.HT_HOLD === '1' && <Alert tone="warning" title="高温保持中">电池温度偏高，已交还原厂策略降温，温度回落后将自动恢复。</Alert>}
-          {route === 'voter' && status.HOOK_LOADED === '0' && <Alert tone="warning" title="内核钩子未就绪">cvchg 内核模块未加载，闭环调压与钩子状态不可用。</Alert>}
+          {route === 'voter' && status.HOOK_LOADED === '0' && <Alert tone="warning" title="内核钩子未就绪">opluschargeboost 内核模块未加载，闭环调压与钩子状态不可用。</Alert>}
           {route === 'a17' && status.A17_DIRECT_READY !== '1' && status.CTL_PHASE !== 'stopped' && <Alert tone="warning" title="直连钩子未就绪">A17 直连限流钩子尚未就绪，正在等待或已交还原厂策略。</Alert>}
           {route === 'voter' && uvConflict && <Alert tone="warning" title="欠压解容冲突">检测到独立解容模块 {uvConflict}，Mode A1 关机电压功能已停用。</Alert>}
 

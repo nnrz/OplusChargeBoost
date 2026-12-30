@@ -7,6 +7,7 @@ import { Alert } from '@/components/arc/alert/alert';
 import { Accordion } from '@/components/arc/accordion/accordion';
 import { Dialog, DialogContent } from '@/components/arc/dialog/dialog';
 import { useApp } from '@/app-context';
+import SegmentedControl from '@/components/arc/segmented-control/segmented-control';
 import { DraftSwitch, DraftNumber, SwitchRow, LazyPanel } from '@/components/ui/controls';
 import { describeUvStatus, getUvInfo, parseKV, formatCmdError, isCmdOk, formatHhmm, parseHhmmToInt } from '@/lib/parsers';
 
@@ -22,6 +23,62 @@ function TimeField({ field, label }: { field: string; label: string }) {
         onChange={(e) => setField(field, parseHhmmToInt(e.currentTarget.value, draft[field]))}
       />
     </label>
+  );
+}
+
+
+const MODE_OPTIONS = [
+  { value: '0', label: '关闭' },
+  { value: '1', label: '仅充电' },
+  { value: '2', label: '始终开启' },
+];
+
+function ModeField({ field }: { field: string }) {
+  const { draft, setField } = useApp();
+  const value = String(draft[field] ?? 1);
+  return (
+    <div className="modeField">
+      <div className="switchLabelLine"><span className="switchLabel">温控改写模式 (THERMAL_REWRITE_MODE)</span></div>
+      <SegmentedControl
+        label="温控改写模式"
+        fullWidth
+        options={MODE_OPTIONS}
+        value={value}
+        onValueChange={(v) => setField(field, Number(v))}
+      />
+      <p className="rowDesc">关闭：不改写；仅充电：充电时伪装温度并覆盖厂商温控配置；始终开启：未充电也保持伪装。安全墙触发时会自动撤销电池伪装。</p>
+    </div>
+  );
+}
+
+function ThermalRewriteCard({ showAccel }: { showAccel: boolean }) {
+  const { status } = useApp();
+  const modeText = status.THERMAL_REWRITE_MODE === '2' ? '始终开启' : status.THERMAL_REWRITE_MODE === '0' ? '关闭' : '仅充电';
+  const realT = status.THERMAL_SPOOF_REAL_BATT ? (Number(status.THERMAL_SPOOF_REAL_BATT) / 10).toFixed(1) + ' °C' : '—';
+  return (
+    <Card title="温控改写加速（QuickCharge 风格）" description="通过温区温度伪装与厂商温控配置覆盖提高充电电流；不包含刷新率改写" action={<Badge tone={status.THERMAL_REWRITE_MODE === '0' ? 'neutral' : status.THERMAL_WALL_LATCHED === '1' ? 'warning' : 'info'} pill>{modeText}</Badge>}>
+      <Alert tone="warning" title="注意">温度伪装会让系统显示温度低于实际温度，存在过热风险；真实电池温度达到安全墙时会自动撤销电池伪装。异常发热请把模式切到“关闭”。</Alert>
+      <ModeField field="THERMAL_REWRITE_MODE" />
+      <div className="statPills">
+        <span>作用域：<Badge size="sm" tone={status.THERMAL_SPOOF_ACTIVE === '1' ? 'success' : 'neutral'}>{status.THERMAL_SPOOF_SCOPES || '未生效'}</Badge></span>
+        <span className="monoChip">真实电池 {realT}</span>
+        <span className="monoChip">覆盖层 {status.THERMAL_OVERLAY_STATE || 'none'} {status.THERMAL_OVERLAY_MOUNTED || '0'}/{status.THERMAL_OVERLAY_COUNT || '0'}</span>
+      </div>
+      <div className="numGrid">
+        <DraftNumber field="THERMAL_BATT_SPOOF" label="电池伪装温度 (THERMAL_BATT_SPOOF)" min={20} max={40} step={1} unit=" °C" description="目标温度 °C（20–40）" />
+        <DraftNumber field="THERMAL_CORE_SPOOF" label="核心温区伪装 (THERMAL_CORE_SPOOF)" min={20} max={45} step={1} unit=" °C" />
+        <DraftNumber field="THERMAL_NONCORE_SPOOF" label="非核心温区伪装 (THERMAL_NONCORE_SPOOF)" min={20} max={60} step={1} unit=" °C" />
+        <DraftNumber field="THERMAL_REAL_STOP" label="真实温度安全墙 (THERMAL_REAL_STOP)" min={38} max={50} step={1} unit=" °C" description="真实电池温度达到该值时撤销电池伪装，回落 1°C 恢复" />
+        <DraftNumber field="THERMAL_CURVE_OFFSET" label="充电曲线偏移 (THERMAL_CURVE_OFFSET)" min={0} max={300} step={10} />
+      </div>
+      <DraftSwitch field="THERMAL_OVERLAY_ENABLE" label="厂商温控配置覆盖 (THERMAL_OVERLAY_ENABLE)" description="改写 sys_high_temp_protect / sys_thermal_control_config / sys_thermal_config / devices_config.json / QEGA_Config.txt / charging_*.txt（不含 thermallevel_to_fps.xml）" badge={status.THERMAL_OVERLAY_STATE ? '覆盖: ' + status.THERMAL_OVERLAY_STATE : undefined} badgeTone="info" />
+      {showAccel && (
+        <>
+          <DraftSwitch field="SCREEN_FAST_CHARGE" label="亮屏快充 (SCREEN_FAST_CHARGE)" description="亮屏时通过 ignore_screen_state 或 FCC 回写恢复高电流（仅 A17 直连路线生效）" badge={status.SCREEN_FC_WAY ? '方式: ' + status.SCREEN_FC_WAY : undefined} badgeTone="info" />
+          <DraftSwitch field="COOL_DOWN_UNLOCK" label="降流解锁 (COOL_DOWN_UNLOCK)" description="充电中把 cool_down 写 0 并复查功率，无提升自动恢复并退避（仅 A17 直连路线生效）" badge={status.COOL_DOWN ? 'cool_down=' + status.COOL_DOWN : undefined} badgeTone="info" />
+        </>
+      )}
+    </Card>
   );
 }
 
@@ -57,6 +114,7 @@ export default function TuningView() {
             <DraftNumber field="ENGAGE_RESUME_TEMP" label="恢复阈值 (ENGAGE_RESUME_TEMP)" min={30} max={49.5} step={0.5} scale={10} unit=" °C" />
           </div>
         </Card>
+        <ThermalRewriteCard showAccel />
         <Card title="恢复默认" action={<Button type="button" variant="secondary" size="sm" onClick={() => setConfirmReset(true)}>恢复默认参数</Button>}>
           <p className="mutedText">将重置配置文件中的参数为模块推荐默认值并重启策略评估。</p>
         </Card>
@@ -82,6 +140,7 @@ export default function TuningView() {
             <DraftNumber field="ENGAGE_RESUME_TEMP" label="恢复阈值 (ENGAGE_RESUME_TEMP)" min={30} max={49.5} step={0.5} scale={10} unit=" °C" />
           </div>
         </Card>
+        <ThermalRewriteCard showAccel={false} />
       </div>
     );
   }
@@ -118,6 +177,8 @@ export default function TuningView() {
           </div>
         </div>
       </Card>
+
+      <ThermalRewriteCard showAccel={false} />
 
       <Card title="协议电流上限与 CV" description="UFCS / PPS / SVOOC 电流封顶及恒压阈值">
         <div className="numGrid">

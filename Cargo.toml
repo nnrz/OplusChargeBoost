@@ -1,5 +1,5 @@
 [package]
-name = "cvchg"
+name = "opluschargeboost"
 version = "2.0.0"
 edition = "2021"
 rust-version = "1.80"
@@ -7,7 +7,7 @@ publish = false
 license = "GPL-2.0-only"
 
 [[bin]]
-name = "cvchg"
+name = "opluschargeboost"
 path = "src/rust/main.rs"
 
 [profile.release]

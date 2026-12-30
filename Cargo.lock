@@ -3,5 +3,5 @@
 version = 3
 
 [[package]]
-name = "cvchg"
+name = "opluschargeboost"
 version = "2.0.0"

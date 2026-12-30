@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Unit & integration test suite for cvchg (compiled only under `#[cfg(test)]`).
+// Unit & integration test suite for opluschargeboost (compiled only under `#[cfg(test)]`).
 
 use crate::config::{
     check_conf_file, conf_update_keys, conf_write_default, conf_write_default_for_policy,
@@ -43,7 +43,7 @@ use crate::service::{
 use crate::sys::{
     classify_module_argv, clear_all_forces, clear_control_forces, find_shell_back_tz,
     get_device_model, has_other_service_in_tree, is_valid_cell_vbat_mv, normalize_dir,
-    parse_tz_offset_hhmm, plc_bypass_status, read_battery_log, read_ufcs_cap_voters,
+    parse_tz_offset_hhmm, plc_bypass_status, read_battery_log, read_trimmed, read_ufcs_cap_voters,
     set_disable_node, sync_protocol_disables, unix_to_civil_with_offset, BatteryLog, SysEnv,
     SysEnvOverrides, CONTROL_VOT_NODES, EXPECTED_KO_ABI, PROTO_DISABLE_NODES, VOT_NODES,
 };
@@ -542,7 +542,7 @@ const PKB110_HW: MockHwSpec = MockHwSpec {
 
 fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
     let base = std::env::temp_dir().join(format!(
-        "cvchg_op13_test_{}_{}",
+        "opluschargeboost_op13_test_{}_{}",
         name,
         std::process::id()
     ));
@@ -608,7 +608,7 @@ fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
     fs::write(thermal_dir.join("thermal_zone42/type"), "shell_back\n").unwrap();
     fs::write(thermal_dir.join("thermal_zone42/emul_temp"), "0\n").unwrap();
     fs::write(thermal_dir.join("thermal_zone42/temp"), "37200\n").unwrap();
-    fs::write(base.join("modules"), "cvchg 45056 0 - Live 0x0\n").unwrap();
+    fs::write(base.join("modules"), "opluschargeboost 45056 0 - Live 0x0\n").unwrap();
     fs::write(param_dir.join("full_hook"), "N\n").unwrap();
     fs::write(param_dir.join("ladder_hook"), "N\n").unwrap();
     fs::write(param_dir.join("warm_hook"), "0\n").unwrap();
@@ -619,12 +619,12 @@ fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
     fs::write(param_dir.join("pdo_stat"), "1 456 24 0 10880 1 0 0 0\n").unwrap();
     fs::write(
         mod_dir.join("module.prop"),
-        "id=cvchg\nversion=v2.1.0\nversionCode=110\n",
+        "id=opluschargeboost\nversion=v2.1.0\nversionCode=110\n",
     )
     .unwrap();
 
     let env = SysEnv {
-        conf_path: mod_dir.join("cvchg.conf"),
+        conf_path: mod_dir.join("opluschargeboost.conf"),
         mod_dir,
         log_dir,
         voter: crate::vot::VoterSelection::pinned(&vot_dir),
@@ -635,7 +635,7 @@ fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
         mmi_file: batt_dir.join("mmi_charging_enable"),
         head_file: batt_dir.join("battery_log_head"),
         content_file: batt_dir.join("battery_log_content"),
-        cvchg_param_dir: param_dir,
+        opluschargeboost_param_dir: param_dir,
         usb_online_file: common_dir.join("usb_online"),
         plc_file: common_dir.join("plc"),
         thermal_root: thermal_dir,
@@ -644,6 +644,12 @@ fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
         ps_batt_dir,
         oplus_mms_gauge_dir: base.join("oplus_mms_gauge"),
         oplus_chg_dev: base.join("oplus_chg_dev"),
+        thermal_rewrite_dir: base.join("thermal_rewrite"),
+        thermal_cfg_dirs: vec![base.join("vendor_etc")],
+        ps_root: base.join("power_supply"),
+        oplus_chg_batt_dir: base.join("oplus_chg_battery"),
+        backlight_dir: base.join("backlight"),
+        fb_blank_file: base.join("fb_blank"),
         dt_root,
         osrelease_file,
         policy_xml: base.join("policy.xml"),
@@ -843,7 +849,7 @@ fn test_shell_back_tz_cache_and_invalidation() {
 #[test]
 fn test_insmod_crash_loop_guard() {
     let (base, env) = make_temp_env("koguard");
-    let ko = env.mod_dir.join("bin/cvchg.ko");
+    let ko = env.mod_dir.join("bin/opluschargeboost.ko");
     fs::create_dir_all(ko.parent().unwrap()).unwrap();
     fs::write(&ko, b"fake-ko-v1").unwrap();
     let guard = env.ko_guard_file();
@@ -942,10 +948,10 @@ fn test_netlink_uevent_matcher_and_csv_validator() {
     let other = b"change@/devices/virtual/thermal\0SUBSYSTEM=thermal\0";
     assert!(!uevent_is_power_supply(other));
 
-    assert!(validate_csv_name("cvchg-run-1700000000.csv"));
-    assert!(validate_csv_name("cvchg-run-1700000000.csv.gz"));
-    assert!(!validate_csv_name("../cvchg-run-1.csv"));
-    assert!(!validate_csv_name("cvchg-run-abc.csv"));
+    assert!(validate_csv_name("opluschargeboost-run-1700000000.csv"));
+    assert!(validate_csv_name("opluschargeboost-run-1700000000.csv.gz"));
+    assert!(!validate_csv_name("../opluschargeboost-run-1.csv"));
+    assert!(!validate_csv_name("opluschargeboost-run-abc.csv"));
 }
 
 #[test]
@@ -1011,7 +1017,7 @@ fn test_webui_end_to_end_all_commands() {
     assert_eq!(rc, 0);
 
     // Write a 200-row CSV and verify diag, csv_read downsampling, export, csv_delete
-    let csv_name = "cvchg-run-1735000000.csv";
+    let csv_name = "opluschargeboost-run-1735000000.csv";
     let mut csv_buf =
         String::from("epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n");
     for i in 0..200 {
@@ -1059,8 +1065,8 @@ fn test_webui_end_to_end_all_commands() {
     assert!(!env.log_dir.join(csv_name).exists());
 
     // Write a 1-row unengaged CSV and a 3-row valid CSV; csv_prune_empty only deletes the 1-row file
-    let empty_csv = "cvchg-run-1735000001.csv";
-    let valid_csv = "cvchg-run-1735000002.csv";
+    let empty_csv = "opluschargeboost-run-1735000001.csv";
+    let valid_csv = "opluschargeboost-run-1735000002.csv";
     fs::write(
         env.log_dir.join(empty_csv),
         "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n1735000001.0,init,,,,,,,,start\n",
@@ -1115,17 +1121,17 @@ fn test_other_service_excludes_ancestors_and_descendants() {
 #[test]
 fn test_classify_module_argv_and_trailing_slash() {
     assert_eq!(
-        normalize_dir(PathBuf::from("/data/adb/modules/cvchg/")),
-        PathBuf::from("/data/adb/modules/cvchg")
+        normalize_dir(PathBuf::from("/data/adb/modules/opluschargeboost/")),
+        PathBuf::from("/data/adb/modules/opluschargeboost")
     );
     assert_eq!(normalize_dir(PathBuf::from("/")), PathBuf::from("/"));
 
-    let md = "/data/adb/modules/cvchg/";
+    let md = "/data/adb/modules/opluschargeboost/";
     assert_eq!(
         classify_module_argv(
             md,
             &[
-                "/data/adb/modules/cvchg/bin/cvchg".into(),
+                "/data/adb/modules/opluschargeboost/bin/opluschargeboost".into(),
                 "service".into()
             ]
         ),
@@ -1134,14 +1140,14 @@ fn test_classify_module_argv_and_trailing_slash() {
     assert_eq!(
         classify_module_argv(
             md,
-            &["/data/adb/modules/cvchg/bin/cvchg".into(), "run".into()]
+            &["/data/adb/modules/opluschargeboost/bin/opluschargeboost".into(), "run".into()]
         ),
         Some("run")
     );
     assert_eq!(
         classify_module_argv(
             md,
-            &["/data/adb/modules/cvchg/bin/cvchg".into(), "wait".into()]
+            &["/data/adb/modules/opluschargeboost/bin/opluschargeboost".into(), "wait".into()]
         ),
         Some("wait")
     );
@@ -1149,7 +1155,7 @@ fn test_classify_module_argv_and_trailing_slash() {
         classify_module_argv(
             md,
             &[
-                "/data/adb/modules/cvchg/bin/cvchg".into(),
+                "/data/adb/modules/opluschargeboost/bin/opluschargeboost".into(),
                 "service-daemon".into()
             ]
         ),
@@ -1159,7 +1165,7 @@ fn test_classify_module_argv_and_trailing_slash() {
         classify_module_argv(
             md,
             &[
-                "/data/adb/modules/cvchg/bin/cvchg".into(),
+                "/data/adb/modules/opluschargeboost/bin/opluschargeboost".into(),
                 "webui".into(),
                 "status".into()
             ]
@@ -1169,7 +1175,7 @@ fn test_classify_module_argv_and_trailing_slash() {
     assert_eq!(
         classify_module_argv(
             md,
-            &["sh".into(), "/data/adb/modules/cvchg/service.sh".into()]
+            &["sh".into(), "/data/adb/modules/opluschargeboost/service.sh".into()]
         ),
         Some("service")
     );
@@ -1179,7 +1185,7 @@ fn test_classify_module_argv_and_trailing_slash() {
             &[
                 "sh".into(),
                 "-c".into(),
-                "ps | grep /data/adb/modules/cvchg/service.sh".into()
+                "ps | grep /data/adb/modules/opluschargeboost/service.sh".into()
             ]
         ),
         None
@@ -1265,10 +1271,10 @@ fn test_multi_kmi_ko_routing_and_cross_major_guard() {
         }
     );
 
-    // If real built 6.6 cvchg.ko is present in repo, verify cross-major rejection on 6.12
-    let repo_ko = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("产物/cvchg/bin/cvchg.ko");
+    // If real built 6.6 opluschargeboost.ko is present in repo, verify cross-major rejection on 6.12
+    let repo_ko = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("产物/opluschargeboost/bin/opluschargeboost.ko");
     if repo_ko.is_file() {
-        fs::copy(&repo_ko, env.mod_dir.join("bin/cvchg.ko")).unwrap();
+        fs::copy(&repo_ko, env.mod_dir.join("bin/opluschargeboost.ko")).unwrap();
         let sel = select_ko_for_kernel(&env.mod_dir, "6.12.69-android16-5-gdef-4k");
         assert!(
             matches!(
@@ -1285,11 +1291,11 @@ fn test_multi_kmi_ko_routing_and_cross_major_guard() {
         let crcs = parse_ko_modversions(&fs::read(&repo_ko).unwrap());
         assert!(
             crcs.iter().any(|(n, c)| n == "module_layout" && *c != 0),
-            "expected module_layout CRC from real cvchg.ko"
+            "expected module_layout CRC from real opluschargeboost.ko"
         );
         assert!(
             crcs.iter().any(|(n, c)| n == "register_kprobe" && *c != 0),
-            "expected register_kprobe CRC from real cvchg.ko"
+            "expected register_kprobe CRC from real opluschargeboost.ko"
         );
         let syms = find_elf64_defined_symbols(
             &fs::read(&repo_ko).unwrap(),
@@ -2002,7 +2008,7 @@ fn test_device_policy_invariants_and_lookup_boundaries() {
     let _ = fs::remove_file(env.device_model_cache_file());
     let _ = fs::remove_file(&env.content_file);
     let _ = fs::remove_file(env.ps_batt_dir.join("voltage_max_design"));
-    if std::env::var("CVCHG_DEVICE_MODEL").is_err()
+    if std::env::var("OPLUSCHARGEBOOST_DEVICE_MODEL").is_err()
         && !std::path::Path::new("/system/bin/getprop").exists()
     {
         assert_eq!(get_device_model(&env), "UNKNOWN");
@@ -2187,6 +2193,15 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_UV_TARGET_MV=0\n",
             "CFG_UV_NO_SUPER_PS=1\n",
             "CFG_GENERIC_CAP_MA=0\n",
+            "CFG_THERMAL_REWRITE_MODE=1\n",
+            "CFG_THERMAL_BATT_SPOOF=30\n",
+            "CFG_THERMAL_CORE_SPOOF=36\n",
+            "CFG_THERMAL_NONCORE_SPOOF=40\n",
+            "CFG_THERMAL_REAL_STOP=44\n",
+            "CFG_THERMAL_OVERLAY_ENABLE=1\n",
+            "CFG_THERMAL_CURVE_OFFSET=120\n",
+            "CFG_SCREEN_FAST_CHARGE=1\n",
+            "CFG_COOL_DOWN_UNLOCK=1\n",
         )
     );
 
@@ -2292,6 +2307,24 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "SHELL_INJECT_GATE_TEMP=370\n",
         "PLC_FORCE_BUCK_NODE_OK=1\n",
         "PLC_FORCE_BUCK_ACTIVE=0\n",
+        "THERMAL_REWRITE_MODE=1\n",
+        "THERMAL_SPOOF_ACTIVE=0\n",
+        "THERMAL_SPOOF_SCOPES=\n",
+        "THERMAL_SPOOF_TARGET_BATT=30\n",
+        "THERMAL_SPOOF_REAL_BATT=38\n",
+        "THERMAL_SPOOF_BATT_ON=0\n",
+        "THERMAL_REAL_STOP=44\n",
+        "THERMAL_WALL_LATCHED=0\n",
+        "THERMAL_OVERLAY_STATE=none\n",
+        "THERMAL_OVERLAY_COUNT=0\n",
+        "THERMAL_OVERLAY_MOUNTED=0\n",
+        "SCREEN_ON=1\n",
+        "SCREEN_FAST_CHARGE=1\n",
+        "SCREEN_FC_WAY=\n",
+        "SCREEN_FC_TARGET_MA=\n",
+        "COOL_DOWN_UNLOCK=1\n",
+        "COOL_DOWN=\n",
+        "COOL_DOWN_APPLIED=0\n",
     );
     let expected_suffix = concat!(
         "POLICY_FV_DEFAULT=4560\n",
@@ -3215,7 +3248,7 @@ fn test_phase3_warm_stat_15col_and_unified_temp_bounds_mt6993() {
 
     // 4. WebUI status uses unified effective_temp_bounds: at batt_temp=495, HT_HOLD=1
     fs::write(
-        env.cvchg_param_dir.join("warm_stat"),
+        env.opluschargeboost_param_dir.join("warm_stat"),
         "1 1 1 440 1 1 1 440 50 2 0 495 500 495 500\n",
     )
     .unwrap();
@@ -3696,7 +3729,7 @@ fn test_phase4_status_policy_caps_mt6993_3a_and_trimmed() {
     // 1. MT6993 (PLG110, OVER_HIGH=500, 1S, 4550mV) with 15-col warm_stat
     configure_mock_hw(&env, PLG110_HW);
     fs::write(
-        env.cvchg_param_dir.join("warm_stat"),
+        env.opluschargeboost_param_dir.join("warm_stat"),
         "1 1 1 440 1 1 1 440 50 2 0 495 500 495 500\n",
     )
     .unwrap();
@@ -3724,7 +3757,7 @@ fn test_phase4_status_policy_caps_mt6993_3a_and_trimmed() {
     configure_mock_hw(&env, PJD110_HW);
     let _ = fs::remove_file(&env.conf_path);
     fs::write(
-        env.cvchg_param_dir.join("warm_stat"),
+        env.opluschargeboost_param_dir.join("warm_stat"),
         "1 1 1 440 1 0 0 0 20 2 0\n",
     )
     .unwrap();
@@ -3761,7 +3794,7 @@ fn test_phase4_status_policy_caps_mt6993_3a_and_trimmed() {
 fn test_phase4_state_ht_fast_path_and_cell_series_webui() {
     let (base, env) = make_temp_env("p4_state_cs");
 
-    // 1. read_ht_active_fast prefers .state over cvchg.log
+    // 1. read_ht_active_fast prefers .state over opluschargeboost.log
     fs::write(env.log_file(), "[12:00:00] HIGH_TEMP_HOLD temp=500\n").unwrap();
     fs::write(env.state_file(), "PHASE=engaged\nENGAGED=1\n").unwrap();
     assert!(!read_ht_active_fast(&env, 99999));
@@ -3771,7 +3804,7 @@ fn test_phase4_state_ht_fast_path_and_cell_series_webui() {
     assert!(read_ht_active_fast(&env, 99999));
     assert!(!read_ht_active_fast(&env, 0));
 
-    // Missing .state falls back to cvchg.log
+    // Missing .state falls back to opluschargeboost.log
     fs::remove_file(env.state_file()).unwrap();
     fs::write(env.log_file(), "[12:00:00] HIGH_TEMP_RELEASE temp=500\n").unwrap();
     assert!(read_ht_active_fast(&env, 99999));
@@ -3809,24 +3842,24 @@ epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n\
 1700000000,init,,,,,,,start series=1S\n\
 1700000001,50,4000,-5000,350,10000,15,2500,adj=0 err=0 int=0\n\
 1700000061,51,4000,-5000,352,10000,15,2500,adj=0 err=0 int=0\n";
-    fs::write(env.log_dir.join("cvchg-run-1700000000.csv"), csv_1s).unwrap();
+    fs::write(env.log_dir.join("opluschargeboost-run-1700000000.csv"), csv_1s).unwrap();
 
     let csv_legacy = "\
 epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n\
 1700001000,init,,,,,,,,start\n\
 1700001001,50,4000,-5000,350,10000,15,5000,adj=0 err=0 int=0\n\
 1700001061,51,4000,-5000,352,10000,15,5000,adj=0 err=0 int=0\n";
-    fs::write(env.log_dir.join("cvchg-run-1700001000.csv"), csv_legacy).unwrap();
+    fs::write(env.log_dir.join("opluschargeboost-run-1700001000.csv"), csv_legacy).unwrap();
 
     // 1S CSV computes 1S power (4V * 5A = 20.0W, 60s => 0.33Wh) even on a 2S host
-    let (rc1, out1) = dispatch_webui(&env, &["csv_read".into(), "cvchg-run-1700000000.csv".into()]);
+    let (rc1, out1) = dispatch_webui(&env, &["csv_read".into(), "opluschargeboost-run-1700000000.csv".into()]);
     assert_eq!(rc1, 0, "{}", out1);
     assert!(out1.contains("CELL_SERIES=1\n"), "{}", out1);
     assert!(out1.contains("PEAK_W=20.0\n"), "{}", out1);
     assert!(out1.contains("CHARGE_WH=0.33\n"), "{}", out1);
 
     // Legacy CSV without `series=` falls back to host 2S policy (2 * 4V * 5A = 40.0W, 60s => 0.67Wh)
-    let (rc2, out2) = dispatch_webui(&env, &["csv_read".into(), "cvchg-run-1700001000.csv".into()]);
+    let (rc2, out2) = dispatch_webui(&env, &["csv_read".into(), "opluschargeboost-run-1700001000.csv".into()]);
     assert_eq!(rc2, 0, "{}", out2);
     assert!(out2.contains("CELL_SERIES=2\n"), "{}", out2);
     assert!(out2.contains("PEAK_W=40.0\n"), "{}", out2);
@@ -3835,14 +3868,14 @@ epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n\
     // cmd_csv_prune_empty reuses .csv_rows.cache for .csv.gz without forking gzip -dc:
     // Create two non-gzip dummy .csv.gz files; if gzip -dc were invoked, count_csv_rows would return 0
     // and delete BOTH. With cache hit (`rows=50` vs `rows=1`), only the cached 1-row file is deleted!
-    let gz_keep = env.log_dir.join("cvchg-run-1700002000.csv.gz");
-    let gz_drop = env.log_dir.join("cvchg-run-1700003000.csv.gz");
+    let gz_keep = env.log_dir.join("opluschargeboost-run-1700002000.csv.gz");
+    let gz_drop = env.log_dir.join("opluschargeboost-run-1700003000.csv.gz");
     fs::write(&gz_keep, b"not_valid_gzip_keep").unwrap();
     fs::write(&gz_drop, b"not_valid_gzip_drop").unwrap();
     let m_keep = fs::metadata(&gz_keep).unwrap();
     let m_drop = fs::metadata(&gz_drop).unwrap();
     let cache_body = format!(
-        "cvchg-run-1700002000.csv.gz|{}|{}|50\ncvchg-run-1700003000.csv.gz|{}|{}|1\n",
+        "opluschargeboost-run-1700002000.csv.gz|{}|{}|50\nopluschargeboost-run-1700003000.csv.gz|{}|{}|1\n",
         m_keep.len(),
         m_keep.mtime(),
         m_drop.len(),
@@ -3856,8 +3889,8 @@ epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n\
     assert!(gz_keep.is_file(), "cached 50-row gz must be kept without gzip -dc");
     assert!(!gz_drop.exists(), "cached 1-row gz must be pruned");
     let updated_cache = fs::read_to_string(env.csv_cache_file()).unwrap();
-    assert!(updated_cache.contains("cvchg-run-1700002000.csv.gz|"));
-    assert!(!updated_cache.contains("cvchg-run-1700003000.csv.gz|"));
+    assert!(updated_cache.contains("opluschargeboost-run-1700002000.csv.gz|"));
+    assert!(!updated_cache.contains("opluschargeboost-run-1700003000.csv.gz|"));
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -4207,7 +4240,7 @@ fn test_scheme_c_plus_low_temp_cool_mode_and_online_high_r_replays() {
     assert!(st.contains("BATT_TEMP="));
     let _ = fs::remove_dir_all(&base);
 
-    // 2. Community replay A: Realme GT7 Pro 17C cool UFCS high-IR log (cvchg-run-1797560864 rows 240..243)
+    // 2. Community replay A: Realme GT7 Pro 17C cool UFCS high-IR log (opluschargeboost-run-1797560864 rows 240..243)
     //    High resistance (167 mOhm + 102 mOhm at vbat >= 4200mV, |di| >= 500mA within 15s) latches high_r_mode;
     //    cool_mode (<22.0C) caps coarse step to <=150mA and engages slope_brake.
     let mut g_gt = GaugeTracker::default();
@@ -4438,7 +4471,7 @@ fn test_v230_real_device_replays_3dmark_ir_drop_high_soc_ramp_and_100w_tr_platea
     let eff8 = compute_eff_thresholds(&cfg, 8); // sp=4550, warn=4495, stop=4530
     let eff15 = compute_eff_thresholds(&cfg, 15); // sp=4560, warn=4500, stop=4530
 
-    // ---- Replay #1: 3DMark SNL heavy GPU shunt at 83% PPS (cvchg-run-1797779940, 23:25:02..23:25:46) ----
+    // ---- Replay #1: 3DMark SNL heavy GPU shunt at 83% PPS (opluschargeboost-run-1797779940, 23:25:02..23:25:46) ----
     // Session previously reached 4550mV (`seen_warn_vbat=true`), then GPU load pulls ibat 1923->1138 (-785mA)
     // and vbat 4494->4430 (-64mV) while screen is ON (`led_on=true`).
     let mut g_3d = GaugeTracker::default();
@@ -4747,7 +4780,7 @@ fn test_v230_real_device_replays_3dmark_ir_drop_high_soc_ramp_and_100w_tr_platea
     assert!(ctl_eng.engine.active().unwrap().cv_stage.is_cv_only());
     let _ = fs::remove_dir_all(&base);
 
-    // ---- Replay #3: OP13 100W 180s throttle plateau at 4510..4535mV (cvchg-run-1797763407) ----
+    // ---- Replay #3: OP13 100W 180s throttle plateau at 4510..4535mV (opluschargeboost-run-1797763407) ----
     // Previously missed all 75s because `vbat < 4560 - 50 (4510)` missed `4510..4535mV` by 1mV.
     let mut pk = SustainedPeakTracker::default();
     for s in 0..=20u64 {
@@ -4968,7 +5001,7 @@ fn test_failsafe_memory_derate_and_two_trip_breaker() {
     );
 
     // WebUI CSV summary counts FAILSAFE_BREAKER under PROTECT_HITS.
-    let csv_name = "cvchg-run-1799999999.csv";
+    let csv_name = "opluschargeboost-run-1799999999.csv";
     let csv_body = "\
 epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n\
 1799999999.0,init,,,,,,,start series=2S\n\
@@ -5189,7 +5222,7 @@ fn test_diag_bundle_pure_rust_zip_crc32_and_dmesg_whitelist() {
 [    0.000000] Kernel command line: androidboot.serialno=SECRET123 oplus_chg.debug=1\n\
 [   10.100000] wlan0: connected to SSID_PRIVATE\n\
 [  100.200000] [oplus_chg][INFO]: state_keep_update_cpa_power: cpa_power=55000\n\
-[  101.300000] cvchg: warm_hook armed target=500\n\
+[  101.300000] opluschargeboost: warm_hook armed target=500\n\
 [  102.400000] binder: 1234:5678 transaction failed\n\
 [  103.500000] [oplus_pps]: wired_online=1 chg_type=8\n";
     let (filtered, count) = filter_dmesg_charging_lines(sample_dmesg, 2);
@@ -5207,12 +5240,12 @@ fn test_diag_bundle_pure_rust_zip_crc32_and_dmesg_whitelist() {
     fs::write(env.state_file(), "PHASE=engaged\nENGAGED=1\n").unwrap();
     // 1-row empty CSV must be skipped; valid 3-row CSV must be included
     fs::write(
-        env.log_dir.join("cvchg-run-1700000001.csv"),
+        env.log_dir.join("opluschargeboost-run-1700000001.csv"),
         "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n1700000001.0,init,,,,,,,start series=2S\n",
     )
     .unwrap();
     fs::write(
-        env.log_dir.join("cvchg-run-1700000002.csv"),
+        env.log_dir.join("opluschargeboost-run-1700000002.csv"),
         "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n\
          1700000002.0,init,,,,,,,start series=2S\n\
          1700000003.0,50,4100,3000,320,8600,15,3000,adj=1 err=460 int=0\n\
@@ -5256,11 +5289,11 @@ fn test_diag_bundle_pure_rust_zip_crc32_and_dmesg_whitelist() {
     assert!(names.contains(&"manifest.txt".to_string()));
     assert!(names.contains(&"recon.txt".to_string()));
     assert!(names.contains(&"nodes.txt".to_string()));
-    assert!(names.contains(&"cvchg.conf".to_string()));
+    assert!(names.contains(&"opluschargeboost.conf".to_string()));
     assert!(names.contains(&"state.txt".to_string()));
-    assert!(names.contains(&"logs/cvchg.log".to_string()));
-    assert!(names.contains(&"csv/cvchg-run-1700000002.csv".to_string()));
-    assert!(!names.contains(&"csv/cvchg-run-1700000001.csv".to_string()));
+    assert!(names.contains(&"logs/opluschargeboost.log".to_string()));
+    assert!(names.contains(&"csv/opluschargeboost-run-1700000002.csv".to_string()));
+    assert!(!names.contains(&"csv/opluschargeboost-run-1700000001.csv".to_string()));
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -5366,7 +5399,7 @@ fn test_audit_fixes_failsafe_failclosed_last_written_and_single_observe() {
         ctl.apply_tick_output(out1);
         for hk in ["full_hook", "warm_hook", "pdo_hook"] {
             assert_eq!(
-                fs::read_to_string(env.cvchg_param_dir.join(hk)).unwrap().trim(),
+                fs::read_to_string(env.opluschargeboost_param_dir.join(hk)).unwrap().trim(),
                 "1",
                 "{} should be active after engage",
                 hk
@@ -5382,7 +5415,7 @@ fn test_audit_fixes_failsafe_failclosed_last_written_and_single_observe() {
         assert!(ctl.engine.write_fail, "CHG_DISABLE write failure must mark write_fail");
         for hk in ["full_hook", "warm_hook", "pdo_hook"] {
             assert_eq!(
-                fs::read_to_string(env.cvchg_param_dir.join(hk)).unwrap().trim(),
+                fs::read_to_string(env.opluschargeboost_param_dir.join(hk)).unwrap().trim(),
                 "0",
                 "fail-closed: {} must be cleared when CHG_DISABLE failed",
                 hk
@@ -5580,7 +5613,7 @@ fn test_svooc_ap_unit_gates_quantization_cap_and_cleanup() {
 
     // ADSP (1) -> false even if svooc_stat has ap_seen > 0
     fs::write(vooc_dt.join("oplus,voocphy_support"), 1u32.to_be_bytes()).unwrap();
-    fs::write(env.cvchg_param_dir.join("svooc_stat"), "1 1 1 10 0 0 0 0 0 0 0 0 0\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("svooc_stat"), "1 1 1 10 0 0 0 0 0 0 0 0 0\n").unwrap();
     assert!(!detect_ap_voocphy(&env));
 
     // AP dual-CP (3) -> true (clear cache first)
@@ -5601,17 +5634,17 @@ fn test_svooc_ap_unit_gates_quantization_cap_and_cleanup() {
     assert_eq!(ks.vote.as_ref().map(|v| v.limit), Some(BusMa(2500)));
 
     // clear_kernel_hooks resets svooc_ibus_ma / svooc_init_cap_ma / svooc_full_hook / svooc_warm_hook to 0
-    fs::write(env.cvchg_param_dir.join("svooc_ibus_ma"), "7300\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("svooc_init_cap_ma"), "7300\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("svooc_full_hook"), "1\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("svooc_warm_hook"), "1\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("a17_full_guard"), "1\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("svooc_ibus_ma"), "7300\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("svooc_init_cap_ma"), "7300\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("svooc_full_hook"), "1\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("svooc_warm_hook"), "1\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("a17_full_guard"), "1\n").unwrap();
     clear_kernel_hooks(&env);
-    assert_eq!(read_trimmed(&env.cvchg_param_dir.join("svooc_ibus_ma")).as_deref(), Some("0"));
-    assert_eq!(read_trimmed(&env.cvchg_param_dir.join("svooc_init_cap_ma")).as_deref(), Some("0"));
-    assert_eq!(read_trimmed(&env.cvchg_param_dir.join("svooc_full_hook")).as_deref(), Some("0"));
-    assert_eq!(read_trimmed(&env.cvchg_param_dir.join("svooc_warm_hook")).as_deref(), Some("0"));
-    assert_eq!(read_trimmed(&env.cvchg_param_dir.join("a17_full_guard")).as_deref(), Some("0"));
+    assert_eq!(read_trimmed(&env.opluschargeboost_param_dir.join("svooc_ibus_ma")).as_deref(), Some("0"));
+    assert_eq!(read_trimmed(&env.opluschargeboost_param_dir.join("svooc_init_cap_ma")).as_deref(), Some("0"));
+    assert_eq!(read_trimmed(&env.opluschargeboost_param_dir.join("svooc_full_hook")).as_deref(), Some("0"));
+    assert_eq!(read_trimmed(&env.opluschargeboost_param_dir.join("svooc_warm_hook")).as_deref(), Some("0"));
+    assert_eq!(read_trimmed(&env.opluschargeboost_param_dir.join("a17_full_guard")).as_deref(), Some("0"));
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -5640,7 +5673,7 @@ fn test_svooc_txbuff_stat_19col_and_init_cap_sync() {
 
     // 2. sync_svooc_init_cap_for gates: AP vs ADSP, enable/vooc switches, cap fallback & clamp
     let (base, env) = make_temp_env("svooc_init_cap_sync");
-    let param = env.cvchg_param_dir.join("svooc_init_cap_ma");
+    let param = env.opluschargeboost_param_dir.join("svooc_init_cap_ma");
     let vooc_dt = env.dt_root.join("soc/oplus,vooc");
     fs::create_dir_all(&vooc_dt).unwrap();
     fs::write(&param, "0\n").unwrap();
@@ -5705,17 +5738,17 @@ fn test_svooc_init_cap_lifecycle_startup_protolost_hold_and_status() {
     let vooc_dt = env.dt_root.join("soc/oplus,vooc");
     fs::create_dir_all(&vooc_dt).unwrap();
     fs::write(vooc_dt.join("oplus,voocphy_support"), 3u32.to_be_bytes()).unwrap();
-    fs::write(&env.proc_modules, "cvchg 145808 0 - Live 0x0\n").unwrap();
+    fs::write(&env.proc_modules, "opluschargeboost 145808 0 - Live 0x0\n").unwrap();
     fs::write(&env.conf_path, "SVOOC_CV_ENABLE=1\nVOOC_ENABLE=1\nSVOOC_CAP_MAX=7300\n").unwrap();
 
-    let init_param = env.cvchg_param_dir.join("svooc_init_cap_ma");
-    let ibus_param = env.cvchg_param_dir.join("svooc_ibus_ma");
+    let init_param = env.opluschargeboost_param_dir.join("svooc_init_cap_ma");
+    let ibus_param = env.opluschargeboost_param_dir.join("svooc_ibus_ma");
     // Distinct whitespace sentinel ("7300 \n") verifies startup reconcile silently syncs shadow
     // without issuing a redundant sysfs write when service.rs already pre-armed 7300.
     fs::write(&init_param, "7300 \n").unwrap();
     fs::write(&ibus_param, "0\n").unwrap();
     fs::write(
-        env.cvchg_param_dir.join("svooc_stat"),
+        env.opluschargeboost_param_dir.join("svooc_stat"),
         "1 1 1 12 73 0 5 0 1 1 440 495 500 1 0 1 1 25 1\n",
     )
     .unwrap();
@@ -5727,7 +5760,7 @@ fn test_svooc_init_cap_lifecycle_startup_protolost_hold_and_status() {
     let (init_hw, init_ev) = ctl.engine.init_session(&StartupObs {
         now_ms: 1000,
         dry_run: false,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         init_temp: Some(320),
         ht_hold_exists: false,
         plc_on: false,
@@ -5752,7 +5785,7 @@ fn test_svooc_init_cap_lifecycle_startup_protolost_hold_and_status() {
     let out_ff1 = ctl.engine.step_tick(&TickObs {
         now_ms: 1500,
         usb_online: Some(true),
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: None,
         ..Default::default()
     });
@@ -5792,7 +5825,7 @@ fn test_svooc_init_cap_lifecycle_startup_protolost_hold_and_status() {
         usb_online: Some(true),
         adapter_power: 80_000,
         cpa_power: 80_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         svooc_stat: sv_ok,
         batt: Some(BatteryLog {
             vbat_mv: 4200,
@@ -5812,7 +5845,7 @@ fn test_svooc_init_cap_lifecycle_startup_protolost_hold_and_status() {
     let out_lost = ctl.engine.step_tick(&TickObs {
         now_ms: 4000,
         usb_online: Some(true),
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         svooc_stat: sv_ok,
         batt: Some(BatteryLog {
             vbat_mv: 4180,
@@ -5842,7 +5875,7 @@ fn test_svooc_init_cap_lifecycle_startup_protolost_hold_and_status() {
     let out_cfg = ctl.engine.step_tick(&TickObs {
         now_ms: 5500,
         usb_online: Some(true),
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         svooc_stat: sv_ok,
         batt: Some(BatteryLog {
             vbat_mv: 4200,
@@ -5864,7 +5897,7 @@ fn test_svooc_init_cap_lifecycle_startup_protolost_hold_and_status() {
     let out_ht = ctl.engine.step_tick(&TickObs {
         now_ms: 7000,
         usb_online: Some(true),
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         svooc_stat: sv_ok,
         batt: Some(BatteryLog {
             vbat_mv: 4200,
@@ -5947,7 +5980,7 @@ fn test_svooc_p0_p1_p2_audit_fixes() {
     fs::create_dir_all(env.dt_root.join("soc/oplus,vooc")).unwrap();
     fs::write(env.dt_root.join("soc/oplus,vooc/oplus,voocphy_support"), 1u32.to_be_bytes()).unwrap();
     fs::write(
-        env.cvchg_param_dir.join("svooc_stat"),
+        env.opluschargeboost_param_dir.join("svooc_stat"),
         "1 1 1 50 0 0 0 0 1 1 440 495 500 1 0 1\n",
     )
     .unwrap();
@@ -5961,7 +5994,7 @@ fn test_svooc_p0_p1_p2_audit_fixes() {
     // DT absent + ap_seen=0 -> (false, false), leaving runtime ap_seen>0 fallback unblocked in proto_eligible
     let _ = fs::remove_file(env.voocphy_support_cache_file());
     fs::write(
-        env.cvchg_param_dir.join("svooc_stat"),
+        env.opluschargeboost_param_dir.join("svooc_stat"),
         "1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
     )
     .unwrap();
@@ -6000,7 +6033,7 @@ fn test_svooc_p0_p1_p2_audit_fixes() {
     .unwrap();
     fs::write(&env.conf_path, "SVOOC_CV_ENABLE=1\nVOOC_ENABLE=1\n").unwrap();
     fs::write(
-        env.cvchg_param_dir.join("svooc_stat"),
+        env.opluschargeboost_param_dir.join("svooc_stat"),
         "1 1 1 20 73 0 10 0 1 1 440 495 500 1 1 1\n",
     )
     .unwrap();
@@ -6045,7 +6078,7 @@ fn test_svooc_p0_p1_p2_audit_fixes() {
         usb_online: Some(true),
         adapter_power: 80_000,
         cpa_power: 80_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         svooc_stat: sv,
         kernel_safety: KernelSafetyParseResult {
             vote: ks.map(|ma| KernelSafetyVote {
@@ -6173,7 +6206,7 @@ fn test_tfg_guard_adsp_assist_and_unified_495_temp_bounds() {
     )
     .unwrap();
 
-    fs::write(env.cvchg_param_dir.join("tfg_stat"), "1 695 8\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("tfg_stat"), "1 695 8\n").unwrap();
     let (rc, st_txt) = dispatch_webui(&env, &["status".into()]);
     assert_eq!(rc, 0);
     assert!(st_txt.contains("CAPS_ADSP_VOOC_ASSIST=1\n"), "{}", st_txt);
@@ -6189,7 +6222,7 @@ fn test_tfg_guard_adsp_assist_and_unified_495_temp_bounds() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         kernel_safety: KernelSafetyParseResult {
             vote: ks.map(|ma| KernelSafetyVote {
                 voter: "BAD_SUBBOARD_VOTER".to_string(),
@@ -6339,7 +6372,7 @@ fn test_shell_temp_default_gate_hysteresis_ufcs_and_svooc() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(BatteryLog {
             charge_type: ct,
             wired_online: 1,
@@ -6440,9 +6473,9 @@ fn test_stale_ko_hot_replace_plan_gates() {
     ));
 
     // 2. Module loaded with matching ko_abi -> AlreadyCurrent
-    fs::write(&env.proc_modules, "cvchg 65536 0 - Live 0x0\n").unwrap();
+    fs::write(&env.proc_modules, "opluschargeboost 65536 0 - Live 0x0\n").unwrap();
     fs::write(
-        env.cvchg_param_dir.join("ko_abi"),
+        env.opluschargeboost_param_dir.join("ko_abi"),
         format!("{}\n", EXPECTED_KO_ABI),
     )
     .unwrap();
@@ -6452,7 +6485,7 @@ fn test_stale_ko_hot_replace_plan_gates() {
     );
 
     // 3. Stale module (missing ko_abi, e.g. v2.2.0 / v2.4.0-beta.1) -> HotReplace
-    let _ = fs::remove_file(env.cvchg_param_dir.join("ko_abi"));
+    let _ = fs::remove_file(env.opluschargeboost_param_dir.join("ko_abi"));
     assert!(matches!(
         plan_ko_load(&env, osrel, false),
         KoLoadPlan::HotReplace {
@@ -6462,7 +6495,7 @@ fn test_stale_ko_hot_replace_plan_gates() {
     ));
 
     // 4. Stale module with older numeric ko_abi=1 -> HotReplace
-    fs::write(env.cvchg_param_dir.join("ko_abi"), "1\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("ko_abi"), "1\n").unwrap();
     assert!(matches!(
         plan_ko_load(&env, osrel, false),
         KoLoadPlan::HotReplace {
@@ -6797,7 +6830,7 @@ fn test_universal_cp_vbus_headroom_and_hw_trip_protection() {
     let vooc_dt = env.dt_root.join("soc/oplus,vooc");
     fs::create_dir_all(&vooc_dt).unwrap();
     fs::write(vooc_dt.join("oplus,voocphy_support"), 3u32.to_be_bytes()).unwrap();
-    fs::write(&env.proc_modules, "cvchg 145808 0 - Live 0x0\n").unwrap();
+    fs::write(&env.proc_modules, "opluschargeboost 145808 0 - Live 0x0\n").unwrap();
     fs::write(&env.conf_path, "SVOOC_CV_ENABLE=1\nVOOC_ENABLE=1\nSVOOC_CAP_MAX=7300\n").unwrap();
 
     let sv_ok = Some(crate::control::thresholds::SvoocStat {
@@ -6820,7 +6853,7 @@ fn test_universal_cp_vbus_headroom_and_hw_trip_protection() {
         usb_online: Some(true),
         adapter_power: 80_000,
         cpa_power: 80_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         svooc_stat: sv_ok,
         batt: Some(BatteryLog {
             charge_type: 14,
@@ -6883,7 +6916,7 @@ fn test_universal_cp_vbus_headroom_and_hw_trip_protection() {
     assert!(ctl.engine.session.conservative_cell);
 
     // WebUI csv_read counts HW_TRIP under PROTECT_HITS
-    let csv_name = "cvchg-run-1799999998.csv";
+    let csv_name = "opluschargeboost-run-1799999998.csv";
     let csv_body = "\
 epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n\
 1799999998.0,init,,,,,,,start series=1S\n\
@@ -7000,7 +7033,7 @@ fn test_high_soc_coarse_lead_guards_and_calm_ocv_failsafe_recover() {
         usb_online: Some(true),
         adapter_power: 80_000,
         cpa_power: 80_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(BatteryLog {
             charge_type: 15,
             wired_online: 1,
@@ -7086,7 +7119,7 @@ fn test_svooc_default_on_vooc_toggle_and_reset_conf_init_cap_sync() {
     let vooc_dt = env.dt_root.join("soc/oplus,vooc");
     fs::create_dir_all(&vooc_dt).unwrap();
     fs::write(vooc_dt.join("oplus,voocphy_support"), 3u32.to_be_bytes()).unwrap();
-    let init_param = env.cvchg_param_dir.join("svooc_init_cap_ma");
+    let init_param = env.opluschargeboost_param_dir.join("svooc_init_cap_ma");
     fs::write(&init_param, "0\n").unwrap();
 
     // 1. Default config enables SVOOC_CV_ENABLE=1
@@ -7160,7 +7193,7 @@ fn test_hook_gates_zero_leak_on_5v_dcp_pd_and_post_full_trickle() {
         usb_online: Some(true),
         adapter_power: 80_000,
         cpa_power: 80_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         svooc_stat: sv_ok,
         batt: Some(BatteryLog {
             charge_type: ct,
@@ -7239,7 +7272,7 @@ fn test_adsp_vooc_assist_tfg_guard_ocp_and_vooc_curr_nodes() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         tfg_stat: Some(TfgStat {
             ok: true,
             temp_01c: Temp01C(tfg_t),
@@ -7427,7 +7460,7 @@ fn test_shell_inject_state_matrix_and_failsafe_high_soc_30s_handover() {
         usb_online: Some(true),
         adapter_power: 80_000,
         cpa_power: 80_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(BatteryLog {
             charge_type: 15,
             wired_online: 1,
@@ -7574,7 +7607,7 @@ fn test_timer_reset_strategy_isolation_fault_guards_and_renego_deadlock_fix() {
     fs::create_dir_all(&vooc_dt).unwrap();
     fs::write(vooc_dt.join("oplus,voocphy_support"), 2u32.to_be_bytes()).unwrap();
     fs::write(env.device_model_cache_file(), "PKJ110\n").unwrap();
-    fs::write(&env.proc_modules, "cvchg 145808 0 - Live 0x0\n").unwrap();
+    fs::write(&env.proc_modules, "opluschargeboost 145808 0 - Live 0x0\n").unwrap();
     fs::write(&env.conf_path, "UFCS_ENABLE=1\nVOOC_ENABLE=1\nPPS_ENABLE=1\nTIMER_RESET_ENABLE=1\n").unwrap();
 
     // 2. REAL (dry_run=false) multi-node atomic isolation & clean_unplug_exit cleanup recovery
@@ -7636,7 +7669,7 @@ fn test_timer_reset_strategy_isolation_fault_guards_and_renego_deadlock_fix() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         svooc_stat: Some(st),
         batt: Some(BatteryLog {
             charge_type: 14,
@@ -7719,7 +7752,7 @@ fn test_timer_reset_strategy_isolation_fault_guards_and_renego_deadlock_fix() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         kernel_safety: KernelSafetyParseResult {
             vote: ks.map(|(voter, ma)| KernelSafetyVote {
                 voter: voter.to_string(),
@@ -7889,15 +7922,15 @@ fn test_svooc_tr_audit_fixes_restore_retry_pre_ap_seen_and_self_limits() {
     fs::create_dir_all(&vooc_dt).unwrap();
     fs::write(vooc_dt.join("oplus,voocphy_support"), 2u32.to_be_bytes()).unwrap();
     fs::write(env.device_model_cache_file(), "PKJ110\n").unwrap();
-    fs::write(&env.proc_modules, "cvchg 145808 0 - Live 0x0\n").unwrap();
+    fs::write(&env.proc_modules, "opluschargeboost 145808 0 - Live 0x0\n").unwrap();
     fs::write(&env.conf_path, "UFCS_ENABLE=1\nVOOC_ENABLE=1\nPPS_ENABLE=1\nTIMER_RESET_ENABLE=1\n").unwrap();
     fs::write(&env.usb_online_file, "1\n").unwrap();
     let head = ",batt_temp,shell_temp,vbat_mv,vbat_min_mv,ibat_ma,batt_soc,ui_soc,wired_online,charge_type,notify_code,wired_ibus_ma,wired_vbus_mv,smooth_soc,led_on,fv_mv,fcc_ma,wired_icl_ma,mmi_chg,batt_soh,batt_rm,batt_fcc\n";
-    let sv_param = env.cvchg_param_dir.join("svooc_stat");
-    fs::create_dir_all(&env.cvchg_param_dir).unwrap();
-    fs::write(env.cvchg_param_dir.join("svooc_ibus_ma"), "0\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("svooc_full_hook"), "1\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("svooc_init_cap_ma"), "9100\n").unwrap();
+    let sv_param = env.opluschargeboost_param_dir.join("svooc_stat");
+    fs::create_dir_all(&env.opluschargeboost_param_dir).unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("svooc_ibus_ma"), "0\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("svooc_full_hook"), "1\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("svooc_init_cap_ma"), "9100\n").unwrap();
 
     // 1. restore_temp_proto_disable() retains nodes on failure & succeeds on retry (normal + HT hold)
     let mut ctl_r = Controller::new(env.clone());
@@ -7957,7 +7990,7 @@ fn test_svooc_tr_audit_fixes_restore_retry_pre_ap_seen_and_self_limits() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         svooc_stat: Some(sv_base),
         batt: Some(BatteryLog {
             charge_type: 14,
@@ -8393,7 +8426,7 @@ fn test_pjd110_pps_cv_only_vbus_floor_deadlock_relief_end_to_end() {
     use crate::control::{ControlEngine, StartupObs, TickEvent};
 
     // Reproduces the exact real-device PJD110 (4470mV / pps_sp=4460 / stop=4440) tail sequence
-    // from cvchg-diag-PJD110-20261224-063543/csv/cvchg-run-1798065065.csv rows [812..948]:
+    // from opluschargeboost-diag-PJD110-20261224-063543/csv/opluschargeboost-run-1798065065.csv rows [812..948]:
     // 1) Enters CV_ONLY at vbat=4460mV;
     // 2) Brief load dip -> rebound triggers PPS_ENV fast-brake (1240 -> 899 -> 890mA);
     // 3) VBUS is pinned at 8894..8898mV (vbus_min = 2*vbat) with ibat=1181..1214mA (>890+200mA);
@@ -8423,7 +8456,7 @@ fn test_pjd110_pps_cv_only_vbus_floor_deadlock_relief_end_to_end() {
     let _ = engine.init_session(&StartupObs {
         now_ms: 500,
         dry_run: false,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         init_temp: Some(353),
         ht_hold_exists: false,
         plc_on: false,
@@ -8453,7 +8486,7 @@ fn test_pjd110_pps_cv_only_vbus_floor_deadlock_relief_end_to_end() {
         }),
         adapter_power: 55_000,
         cpa_power: 55_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         ..TickObs::default()
     };
 
@@ -8595,13 +8628,13 @@ fn test_ufcs_pr_dt_probe_ladder_mode_and_reconciler() {
     );
 
     // 4. End-to-end HwReconciler & WebUI status: PR UFCS writes ladder_hook=2, switches to 1 on PPS, 0 on unplug
-    fs::create_dir_all(&env_pos.cvchg_param_dir).unwrap();
+    fs::create_dir_all(&env_pos.opluschargeboost_param_dir).unwrap();
     for p in ["full_hook", "ladder_hook", "warm_hook", "pdo_hook"] {
-        fs::write(env_pos.cvchg_param_dir.join(p), "0\n").unwrap();
+        fs::write(env_pos.opluschargeboost_param_dir.join(p), "0\n").unwrap();
     }
-    fs::write(env_pos.cvchg_param_dir.join("ladder_vbat"), "4570\n").unwrap();
-    fs::write(env_pos.cvchg_param_dir.join("puc_stat"), "10 4 1 0 1 1096 0 0\n").unwrap();
-    fs::write(&env_pos.proc_modules, "cvchg 65536 0 - Live 0x0000000000000000\n").unwrap();
+    fs::write(env_pos.opluschargeboost_param_dir.join("ladder_vbat"), "4570\n").unwrap();
+    fs::write(env_pos.opluschargeboost_param_dir.join("puc_stat"), "10 4 1 0 1 1096 0 0\n").unwrap();
+    fs::write(&env_pos.proc_modules, "opluschargeboost 65536 0 - Live 0x0000000000000000\n").unwrap();
     for node in [
         "UFCS_CURR",
         "PPS_CURR",
@@ -8639,7 +8672,7 @@ fn test_ufcs_pr_dt_probe_ladder_mode_and_reconciler() {
     let (init_hw, _) = ctl.engine.init_session(&StartupObs {
         now_ms: 1000,
         dry_run: false,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         init_temp: Some(250),
         ht_hold_exists: false,
         plc_on: false,
@@ -8671,14 +8704,14 @@ fn test_ufcs_pr_dt_probe_ladder_mode_and_reconciler() {
         }),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         ..Default::default()
     };
     let out_ufcs = ctl.engine.step_tick(&obs_ufcs);
     assert_eq!(out_ufcs.hw.hooks.ladder, LadderMode::AllRows);
     ctl.apply_tick_output(out_ufcs);
     assert_eq!(
-        fs::read_to_string(env_pos.cvchg_param_dir.join("ladder_hook")).unwrap().trim(),
+        fs::read_to_string(env_pos.opluschargeboost_param_dir.join("ladder_hook")).unwrap().trim(),
         "2"
     );
     let (rc_st, st_txt) = dispatch_webui(&env_pos, &["status".into()]);
@@ -8696,7 +8729,7 @@ fn test_ufcs_pr_dt_probe_ladder_mode_and_reconciler() {
     assert_eq!(out_pps.hw.hooks.ladder, LadderMode::LastRow);
     ctl.apply_tick_output(out_pps);
     assert_eq!(
-        fs::read_to_string(env_pos.cvchg_param_dir.join("ladder_hook")).unwrap().trim(),
+        fs::read_to_string(env_pos.opluschargeboost_param_dir.join("ladder_hook")).unwrap().trim(),
         "1"
     );
 
@@ -8709,7 +8742,7 @@ fn test_ufcs_pr_dt_probe_ladder_mode_and_reconciler() {
     assert!(out_off.events.iter().any(|e| matches!(e, TickEvent::Log(m) if m.contains("unplugged"))));
     ctl.apply_tick_output(out_off);
     assert_eq!(
-        fs::read_to_string(env_pos.cvchg_param_dir.join("ladder_hook")).unwrap().trim(),
+        fs::read_to_string(env_pos.opluschargeboost_param_dir.join("ladder_hook")).unwrap().trim(),
         "0"
     );
 
@@ -9040,8 +9073,8 @@ fn test_a17_full_guard_gate_and_virtual_clock_lease() {
 #[test]
 fn test_a17_full_guard_stat_and_opt_in_parsing() {
     let (base, env) = make_temp_env("a17_full_stat");
-    let stat = env.cvchg_param_dir.join("a17_full_stat");
-    let guard = env.cvchg_param_dir.join("a17_full_guard");
+    let stat = env.opluschargeboost_param_dir.join("a17_full_stat");
+    let guard = env.opluschargeboost_param_dir.join("a17_full_guard");
     assert_eq!(crate::device::a17_full_stat(&env), None);
     assert_eq!(crate::device::a17_full_guard_requested(&env), 0);
     fs::write(&stat, "1 7 3 4 1\n").unwrap();
@@ -9133,7 +9166,7 @@ fn test_android17_direct_route_is_exact_kmi_voter_first_and_runtime_stat_gated()
     // Boot-time payload existence is not runtime proof: a17_stat ok=1 is required.
     assert!(crate::device::a17_direct_stat(&env).is_none());
     assert!(!crate::device::a17_direct_hook_ready(&env));
-    let stat = env.cvchg_param_dir.join("a17_stat");
+    let stat = env.opluschargeboost_param_dir.join("a17_stat");
     fs::write(&stat, "0 0 0\n").unwrap();
     assert_eq!(crate::device::a17_direct_stat(&env), Some((false, 0, 0)));
     assert!(!crate::device::a17_direct_hook_ready(&env));
@@ -9192,7 +9225,7 @@ fn test_android17_direct_route_is_exact_kmi_voter_first_and_runtime_stat_gated()
     assert!(a17_status.contains("A17_FULL_STAT=\n"), "{}", a17_status);
     assert!(a17_status.contains("CTL_PHASE=stopped\n"), "{}", a17_status);
 
-    let init_cap = env.cvchg_param_dir.join("svooc_init_cap_ma");
+    let init_cap = env.opluschargeboost_param_dir.join("svooc_init_cap_ma");
     fs::write(&init_cap, "777\n").unwrap();
     let (code, out) = crate::webui::cmd_set_conf(&env, &["SVOOC_CAP_MAX=5000".to_string()]);
     assert_eq!(code, 0, "{}", out);
@@ -9415,7 +9448,7 @@ fn test_voter_discovery_auto_strict_gate_and_diagnostics() {
     select_voter(&mut recon_env);
     let ufcs_status = real_vot.join("UFCS_CURR/status");
     let saved_ufcs_status = fs::read(&ufcs_status).unwrap();
-    let canary = "CVCHG_STATUS_CONTENT_MUST_NOT_LEAK";
+    let canary = "OPLUSCHARGEBOOST_STATUS_CONTENT_MUST_NOT_LEAK";
     fs::write(&ufcs_status, format!("{}\n", canary)).unwrap();
     let recon = run_recon(&recon_env);
     fs::write(&ufcs_status, saved_ufcs_status).unwrap();
@@ -9438,7 +9471,7 @@ fn test_515_kernel_requires_exact_kmi_without_cross_version_fallback() {
     fs::create_dir_all(&ko_dir).unwrap();
     fs::write(ko_dir.join("6.1-android14-11-4k.ko"), b"fake-61-ko").unwrap();
     fs::write(ko_dir.join("6.6-android15-8-4k.ko"), b"fake-66-ko").unwrap();
-    fs::write(env.mod_dir.join("bin/cvchg.ko"), b"legacy-residual-ko").unwrap();
+    fs::write(env.mod_dir.join("bin/opluschargeboost.ko"), b"legacy-residual-ko").unwrap();
 
     let kmi = Some("5.15-android13-8-4k".to_string());
     let none = KoSelection::NoneAvailable { kmi: kmi.clone() };
@@ -9448,8 +9481,8 @@ fn test_515_kernel_requires_exact_kmi_without_cross_version_fallback() {
     assert_eq!(plan_ko_load(&env, osrel, false), KoLoadPlan::FreshLoad(none.clone()));
 
     // 已载旧 ABI：没有替换候选时不卸载/不加载；控制器运行时保留。
-    fs::write(&env.proc_modules, "cvchg 65536 0 - Live 0x0\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("ko_abi"), "1\n").unwrap();
+    fs::write(&env.proc_modules, "opluschargeboost 65536 0 - Live 0x0\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("ko_abi"), "1\n").unwrap();
     assert_eq!(
         plan_ko_load(&env, osrel, false),
         KoLoadPlan::KeepStale { loaded_abi: Some(1), reason: "no_replacement_ko" }
@@ -9459,7 +9492,7 @@ fn test_515_kernel_requires_exact_kmi_without_cross_version_fallback() {
         KoLoadPlan::KeepStale { loaded_abi: Some(1), reason: "controller_running" }
     );
     // 已载当前 ABI：直接复用。
-    fs::write(env.cvchg_param_dir.join("ko_abi"), format!("{}\n", EXPECTED_KO_ABI)).unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("ko_abi"), format!("{}\n", EXPECTED_KO_ABI)).unwrap();
     assert_eq!(plan_ko_load(&env, osrel, false), KoLoadPlan::AlreadyCurrent(EXPECTED_KO_ABI));
 
     // 专用 KMI 候选存在时精确命中并按热替换/装载规划。
@@ -9470,13 +9503,13 @@ fn test_515_kernel_requires_exact_kmi_without_cross_version_fallback() {
         kmi: "5.15-android13-8-4k".to_string(),
     };
     assert_eq!(select_ko_for_kernel(&env.mod_dir, osrel), matched);
-    fs::write(env.cvchg_param_dir.join("ko_abi"), "1\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("ko_abi"), "1\n").unwrap();
     assert_eq!(
         plan_ko_load(&env, osrel, false),
         KoLoadPlan::HotReplace { loaded_abi: Some(1), selection: KoSelection::MatchedKmi { path: ko515, kmi: "5.15-android13-8-4k".to_string() } }
     );
     // Existing KMI dispatch for other kernels is unchanged.
-    let _ = fs::remove_file(env.cvchg_param_dir.join("ko_abi"));
+    let _ = fs::remove_file(env.opluschargeboost_param_dir.join("ko_abi"));
     fs::write(&env.proc_modules, "oplus_chg_v2 100000 0 - Live 0x0\n").unwrap();
     assert!(matches!(
         plan_ko_load(&env, "6.1.141-android14-11-o-g41d58e50fc53", false),
@@ -9487,9 +9520,9 @@ fn test_515_kernel_requires_exact_kmi_without_cross_version_fallback() {
 
 #[test]
 fn test_installer_gates_voter_through_check_platform_binary() {
-    let script = std::path::Path::new("产物/cvchg/customize.sh");
+    let script = std::path::Path::new("产物/opluschargeboost/customize.sh");
     let body = fs::read_to_string(script).expect("installer script must be readable from crate root");
-    assert!(body.contains("\"$MODPATH/bin/cvchg\" check-platform"));
+    assert!(body.contains("\"$MODPATH/bin/opluschargeboost\" check-platform"));
     assert!(!body.contains("/proc/oplus-votable"));
     assert!(body.contains("缺少平台校验程序"));
     assert!(body.contains("不兼容的充电平台"));
@@ -9509,8 +9542,8 @@ fn test_insmod_error_classification_and_ko_sysfs_hardening() {
 
     // 1. module_layout CRC mismatch (dmesg priority over stderr)
     let (code, reason) = classify_insmod_error(
-        "insmod: failed to load cvchg.ko: Invalid argument",
-        "[  12.3] cvchg: disagrees about version of symbol module_layout\n",
+        "insmod: failed to load opluschargeboost.ko: Invalid argument",
+        "[  12.3] opluschargeboost: disagrees about version of symbol module_layout\n",
         osrel,
     );
     assert_eq!(code, "kmi_layout_mismatch");
@@ -9519,17 +9552,17 @@ fn test_insmod_error_classification_and_ko_sysfs_hardening() {
     // 2. Protected symbol & Unknown symbol (including adjacent GKI Protected symbol line)
     let (code, reason) = classify_insmod_error(
         "insmod: failed: Unknown symbol in module",
-        "[  14.1] Protected symbol: kmalloc_caches\n[  14.1] cvchg: Unknown symbol kmalloc_caches (err -13)\n[  14.1] cvchg: Unknown symbol foo_missing (err -2)\n",
+        "[  14.1] Protected symbol: kmalloc_caches\n[  14.1] opluschargeboost: Unknown symbol kmalloc_caches (err -13)\n[  14.1] opluschargeboost: Unknown symbol foo_missing (err -2)\n",
         osrel,
     );
     assert_eq!(code, "missing_or_protected_symbol");
     assert!(reason.contains("kmalloc_caches"), "{}", reason);
     assert!(reason.contains("foo_missing"), "{}", reason);
 
-    // 3. Protected symbol directly on cvchg line
+    // 3. Protected symbol directly on opluschargeboost line
     let (code, reason) = classify_insmod_error(
         "",
-        "[  15.0] cvchg: Protected symbol: register_kretprobe\n",
+        "[  15.0] opluschargeboost: Protected symbol: register_kretprobe\n",
         osrel,
     );
     assert_eq!(code, "missing_or_protected_symbol");
@@ -9538,7 +9571,7 @@ fn test_insmod_error_classification_and_ko_sysfs_hardening() {
     // 4. vermagic mismatch
     let (code, reason) = classify_insmod_error(
         "insmod: Exec format error",
-        "[  16.0] cvchg: version magic '6.6.118-android15-8' should be '6.12.69-android16-6'\n",
+        "[  16.0] opluschargeboost: version magic '6.6.118-android15-8' should be '6.12.69-android16-6'\n",
         osrel,
     );
     assert_eq!(code, "vermagic_mismatch");
@@ -9547,7 +9580,7 @@ fn test_insmod_error_classification_and_ko_sysfs_hardening() {
     // 5. non-module_layout symbol CRC mismatch
     let (code, reason) = classify_insmod_error(
         "",
-        "[  17.0] cvchg: disagrees about version of symbol register_kprobe\n",
+        "[  17.0] opluschargeboost: disagrees about version of symbol register_kprobe\n",
         osrel,
     );
     assert_eq!(code, "symbol_crc_mismatch");
@@ -9555,8 +9588,8 @@ fn test_insmod_error_classification_and_ko_sysfs_hardening() {
 
     // 6. Unrelated module dmesg lines & sensitive androidboot lines must be ignored -> stderr fallback
     let (code, reason) = classify_insmod_error(
-        "insmod: failed to load cvchg.ko: Exec format error",
-        "[   0.0] Kernel command line: androidboot.serialno=SECRET123 cvchg=1\n[  18.0] other_mod: Unknown symbol bar_sym (err -2)\n",
+        "insmod: failed to load opluschargeboost.ko: Exec format error",
+        "[   0.0] Kernel command line: androidboot.serialno=SECRET123 opluschargeboost=1\n[  18.0] other_mod: Unknown symbol bar_sym (err -2)\n",
         osrel,
     );
     assert_eq!(code, "invalid_format");
@@ -9583,14 +9616,14 @@ fn test_insmod_error_classification_and_ko_sysfs_hardening() {
     assert_eq!(code, "unknown");
     assert!(reason.contains("dmesg"), "{}", reason);
 
-    // 10. harden_ko_sysfs_dir sets 0700 on both /sys/module/cvchg and /sys/module/cvchg/parameters
+    // 10. harden_ko_sysfs_dir sets 0700 on both /sys/module/opluschargeboost and /sys/module/opluschargeboost/parameters
     let (base, mut env) = make_temp_env("ko_harden_and_err");
-    let sys_mod_dir = base.join("sys_module_cvchg");
+    let sys_mod_dir = base.join("sys_module_opluschargeboost");
     let sys_param_dir = sys_mod_dir.join("parameters");
     fs::create_dir_all(&sys_param_dir).unwrap();
     fs::set_permissions(&sys_mod_dir, fs::Permissions::from_mode(0o755)).unwrap();
     fs::set_permissions(&sys_param_dir, fs::Permissions::from_mode(0o755)).unwrap();
-    env.cvchg_param_dir = sys_param_dir.clone();
+    env.opluschargeboost_param_dir = sys_param_dir.clone();
 
     env.dry_run = true;
     harden_ko_sysfs_dir(&env);
@@ -9811,7 +9844,7 @@ fn test_ko_abi11_canary_recon_and_stat_compat() {
 
     // 1. 9-col puc_stat (with orig_last_vbat) remains 100% compatible with existing 8-col consumers
     fs::write(
-        env.cvchg_param_dir.join("puc_stat"),
+        env.opluschargeboost_param_dir.join("puc_stat"),
         "12 3 1 0 1 888 0 0 4480\n",
     )
     .unwrap();
@@ -9834,7 +9867,7 @@ fn test_ko_abi11_canary_recon_and_stat_compat() {
 
     let recon_no_canary = run_recon(&env);
     assert!(!recon_no_canary.contains("svooc_canary="));
-    fs::write(env.cvchg_param_dir.join("svooc_canary"), "1\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("svooc_canary"), "1\n").unwrap();
     let recon_canary = run_recon(&env);
     assert!(recon_canary.contains("svooc_canary=1\n"), "{}", recon_canary);
 
@@ -9902,11 +9935,11 @@ fn test_audit_fixes_stale_ko_ladder_fallback_dt_neg_cache_svooc_canary_and_fs_pi
     )
     .unwrap();
     let _ = fs::remove_file(env.ufcs_pr_cache_file());
-    fs::write(env.cvchg_param_dir.join("ko_abi"), "7\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("ladder_hook"), "0\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("ladder_vbat"), "4570\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("ko_abi"), "7\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("ladder_hook"), "0\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("ladder_vbat"), "4570\n").unwrap();
     fs::write(
-        env.cvchg_param_dir.join("puc_stat"),
+        env.opluschargeboost_param_dir.join("puc_stat"),
         "10 2 1 0 1 888 0 0\n",
     )
     .unwrap();
@@ -9915,7 +9948,7 @@ fn test_audit_fixes_stale_ko_ladder_fallback_dt_neg_cache_svooc_canary_and_fs_pi
     let (hw0, _) = ctl_stale.engine.init_session(&StartupObs {
         now_ms: 1000,
         dry_run: false,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         init_temp: Some(300),
         ht_hold_exists: false,
         plc_on: false,
@@ -9934,7 +9967,7 @@ fn test_audit_fixes_stale_ko_ladder_fallback_dt_neg_cache_svooc_canary_and_fs_pi
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(BatteryLog {
             charge_type: 15,
             wired_online: 1,
@@ -9950,7 +9983,7 @@ fn test_audit_fixes_stale_ko_ladder_fallback_dt_neg_cache_svooc_canary_and_fs_pi
     assert_eq!(out_pr.hw.hooks.ladder, LadderMode::AllRows);
     ctl_stale.apply_tick_output(out_pr);
     assert_eq!(
-        read_trimmed(&env.cvchg_param_dir.join("ladder_hook")).as_deref(),
+        read_trimmed(&env.opluschargeboost_param_dir.join("ladder_hook")).as_deref(),
         Some("1"),
         "stale KO_ABI=7 must fall back to ladder_hook=1 instead of writing 2"
     );
@@ -9962,13 +9995,13 @@ fn test_audit_fixes_stale_ko_ladder_fallback_dt_neg_cache_svooc_canary_and_fs_pi
         &[3],
     );
     let _ = fs::remove_file(env.voocphy_support_cache_file());
-    fs::write(env.cvchg_param_dir.join("svooc_canary"), "1\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("svooc_init_cap_ma"), "0\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("svooc_ibus_ma"), "0\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("svooc_canary"), "1\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("svooc_init_cap_ma"), "0\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("svooc_ibus_ma"), "0\n").unwrap();
     let (cfg_sv, pol_sv) = load_config_and_policy(&env);
     assert!(sync_svooc_init_cap_for(&env, &cfg_sv, &pol_sv));
     assert_eq!(
-        read_trimmed(&env.cvchg_param_dir.join("svooc_init_cap_ma")).as_deref(),
+        read_trimmed(&env.opluschargeboost_param_dir.join("svooc_init_cap_ma")).as_deref(),
         Some("0"),
         "svooc_canary=1 must prevent sync_svooc_init_cap_for from writing non-zero cap"
     );
@@ -9992,7 +10025,7 @@ fn test_audit_fixes_stale_ko_ladder_fallback_dt_neg_cache_svooc_canary_and_fs_pi
         usb_online: Some(true),
         adapter_power: 80_000,
         cpa_power: 80_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         svooc_stat: sv_ok,
         batt: Some(BatteryLog {
             charge_type: 14,
@@ -10008,11 +10041,11 @@ fn test_audit_fixes_stale_ko_ladder_fallback_dt_neg_cache_svooc_canary_and_fs_pi
     });
     ctl_sv.apply_tick_output(out_sv);
     assert_eq!(
-        read_trimmed(&env.cvchg_param_dir.join("svooc_init_cap_ma")).as_deref(),
+        read_trimmed(&env.opluschargeboost_param_dir.join("svooc_init_cap_ma")).as_deref(),
         Some("0")
     );
     assert_eq!(
-        read_trimmed(&env.cvchg_param_dir.join("svooc_ibus_ma")).as_deref(),
+        read_trimmed(&env.opluschargeboost_param_dir.join("svooc_ibus_ma")).as_deref(),
         Some("0")
     );
 
@@ -10143,7 +10176,7 @@ fn test_night_thermal_window_config_and_engine_smooth_switch() {
     let _ = eng.init_session(&StartupObs {
         now_ms: 1000,
         dry_run: false,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         init_temp: Some(360),
         ht_hold_exists: false,
         plc_on: false,
@@ -10166,7 +10199,7 @@ fn test_night_thermal_window_config_and_engine_smooth_switch() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(mk_batt(390)),
         night_active: false,
         ..TickObs::default()
@@ -10180,7 +10213,7 @@ fn test_night_thermal_window_config_and_engine_smooth_switch() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(mk_batt(405)),
         night_active: true,
         ..TickObs::default()
@@ -10202,7 +10235,7 @@ fn test_night_thermal_window_config_and_engine_smooth_switch() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(mk_batt(405)),
         night_active: false,
         ..TickObs::default()
@@ -10241,7 +10274,7 @@ fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
     let _ = eng.init_session(&StartupObs {
         now_ms: 1000,
         dry_run: false,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         init_temp: Some(365),
         ht_hold_exists: false,
         plc_on: false,
@@ -10272,7 +10305,7 @@ fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(mk_batt(84, 4560, 2800, 373)),
         night_active: false,
         ..TickObs::default()
@@ -10287,7 +10320,7 @@ fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(mk_batt(86, 4555, 2700, 373)),
         night_active: true,
         ..TickObs::default()
@@ -10316,7 +10349,7 @@ fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
             usb_online: Some(true),
             adapter_power: 100_000,
             cpa_power: 100_000,
-            cvchg_loaded: true,
+            opluschargeboost_loaded: true,
             batt: Some(mk_batt(87, v, ib, 372)),
             night_active: true,
             ..TickObs::default()
@@ -10334,7 +10367,7 @@ fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(mk_batt(87, 4380, 910, 372)),
         night_active: false,
         ..TickObs::default()
@@ -10363,7 +10396,7 @@ fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(dis_batt),
         night_active: false,
         ..TickObs::default()
@@ -10384,7 +10417,7 @@ fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(mk_batt(87, 4380, 910, 372)),
         night_active: false,
         ..TickObs::default()
@@ -10405,7 +10438,7 @@ fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
             usb_online: Some(true),
             adapter_power: 100_000,
             cpa_power: 100_000,
-            cvchg_loaded: true,
+            opluschargeboost_loaded: true,
             batt: Some(mk_batt(87, 4390, 950, 372)),
             night_active: false,
             ..TickObs::default()
@@ -10432,7 +10465,7 @@ fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
     let _ = eng2.init_session(&StartupObs {
         now_ms: 1000,
         dry_run: false,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         init_temp: Some(400),
         ht_hold_exists: false,
         plc_on: false,
@@ -10445,7 +10478,7 @@ fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(mk_batt(88, 4560, 2600, 400)),
         night_active: false,
         ..TickObs::default()
@@ -10457,7 +10490,7 @@ fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         // Screen-off background load pulls net ibat down to 1300mA while temp == target (40.0°C)
         batt: Some(mk_batt(88, 4520, 1300, 400)),
         night_active: false,
@@ -10489,7 +10522,7 @@ fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
     let _ = eng3.init_session(&StartupObs {
         now_ms: 1000,
         dry_run: false,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         init_temp: Some(360),
         ht_hold_exists: false,
         plc_on: false,
@@ -10502,7 +10535,7 @@ fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(mk_batt(88, 4560, 910, 360)),
         night_active: true,
         ..TickObs::default()
@@ -10516,7 +10549,7 @@ fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(mk_batt(88, 4530, 910, 360)),
         night_active: false,
         ..TickObs::default()
@@ -10528,7 +10561,7 @@ fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(mk_batt(88, 4420, 910, 360)),
         night_active: false,
         ..TickObs::default()
@@ -10546,7 +10579,7 @@ fn test_thermal_drop_anchors_live_current_and_night_to_day_recovers_cv() {
             usb_online: Some(true),
             adapter_power: 100_000,
             cpa_power: 100_000,
-            cvchg_loaded: true,
+            opluschargeboost_loaded: true,
             batt: Some(mk_batt(88, 4430, 910, 360 + (i / 5) as i64)),
             night_active: false,
             ..TickObs::default()
@@ -10844,7 +10877,7 @@ fn test_adv_info_audit_regressions_streaming_utf8_boundaries_and_tracker() {
         AdvCaptureAction::Capture { plug_ktime_s: Some(2.0), is_retry: true }
     );
 
-    // Service handoff (`with_initial_plug_ktime`): fresh `cvchg run` clears stale cache on tick 1
+    // Service handoff (`with_initial_plug_ktime`): fresh `opluschargeboost run` clears stale cache on tick 1
     // and anchors `plug_ktime_s` so prior charger dmesg never bleeds into the new session!
     let mut tr_handoff = AdvCaptureTracker::with_initial_plug_ktime(Some(500.0));
     assert_eq!(
@@ -11033,7 +11066,7 @@ fn test_adv_info_audit_regressions_streaming_utf8_boundaries_and_tracker() {
     // 3. P2 #9: ACTIVE_CSV rejects any value containing `/` or `\`
     let (base, env) = make_temp_env("active_csv_slash");
     fs::write(&env.proc_modules, "").unwrap();
-    fs::write(env.state_file(), "PHASE=engaged\nCSV_FILE=../cvchg-run-123.csv\n").unwrap();
+    fs::write(env.state_file(), "PHASE=engaged\nCSV_FILE=../opluschargeboost-run-123.csv\n").unwrap();
     let (rc, st) = dispatch_webui(&env, &["status".into()]);
     assert_eq!(rc, 0);
     assert!(st.contains("ACTIVE_CSV=\n"), "{}", st);
@@ -11230,17 +11263,17 @@ fn test_pps_55w_runtime_unlock_dt_gate_power_reconciler_and_webui() {
         "PPS_CURR: MAX_VOTER:\t\ten=1 v=3000\nPPS_CURR: effective=MAX_VOTER type=Min v=3000\n",
     )
     .unwrap();
-    fs::create_dir_all(&env.cvchg_param_dir).unwrap();
-    fs::write(env.cvchg_param_dir.join("ko_abi"), "10\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("full_hook"), "0\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("ladder_hook"), "0\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("ladder_vbat"), "4570\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("warm_hook"), "0\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("pdo_hook"), "0\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("pps_unlock_55w"), "0\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("pps_ibat_target_ma"), "0\n").unwrap();
+    fs::create_dir_all(&env.opluschargeboost_param_dir).unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("ko_abi"), "10\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("full_hook"), "0\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("ladder_hook"), "0\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("ladder_vbat"), "4570\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("warm_hook"), "0\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("pdo_hook"), "0\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("pps_unlock_55w"), "0\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("pps_ibat_target_ma"), "0\n").unwrap();
     fs::write(
-        env.cvchg_param_dir.join("pps_unlock_stat"),
+        env.opluschargeboost_param_dir.join("pps_unlock_stat"),
         "1 1 1 4400 6400 6400 0 1\n",
     )
     .unwrap();
@@ -11290,7 +11323,7 @@ fn test_pps_55w_runtime_unlock_dt_gate_power_reconciler_and_webui() {
         usb_online: Some(true),
         adapter_power: 55_000,
         cpa_power: 33_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         pps_unlock_stat: Some(PpsUnlockStat {
             scan_ok: true,
             captured: true,
@@ -11318,23 +11351,23 @@ fn test_pps_55w_runtime_unlock_dt_gate_power_reconciler_and_webui() {
     assert_eq!(ctl.engine.effective_cap_ma(), 5000);
     ctl.apply_tick_output(out_eng);
     assert_eq!(
-        read_trimmed(&env.cvchg_param_dir.join("pps_ibat_target_ma")).as_deref(),
+        read_trimmed(&env.opluschargeboost_param_dir.join("pps_ibat_target_ma")).as_deref(),
         Some("6400")
     );
     assert_eq!(
-        read_trimmed(&env.cvchg_param_dir.join("pps_unlock_55w")).as_deref(),
+        read_trimmed(&env.opluschargeboost_param_dir.join("pps_unlock_55w")).as_deref(),
         Some("1")
     );
 
     // 5. Kernel canary trip must disarm pps_unlock_55w purely from `obs.pps_unlock_stat`
     //    WITHOUT HwReconciler re-reading `pps_unlock_stat` from sysfs (single-read invariant!).
-    let _ = fs::remove_file(env.cvchg_param_dir.join("pps_unlock_stat"));
+    let _ = fs::remove_file(env.opluschargeboost_param_dir.join("pps_unlock_stat"));
     let out_canary = ctl.engine.step_tick(&TickObs {
         now_ms: 2000,
         usb_online: Some(true),
         adapter_power: 55_000,
         cpa_power: 33_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         pps_unlock_stat: parse_pps_unlock_stat("1 1 0 4400 4400 6400 1 1"),
         batt: Some(BatteryLog {
             charge_type: 8,
@@ -11354,17 +11387,17 @@ fn test_pps_55w_runtime_unlock_dt_gate_power_reconciler_and_webui() {
     assert_eq!(ctl.engine.effective_cap_ma(), 3000);
     ctl.apply_tick_output(out_canary);
     assert_eq!(
-        read_trimmed(&env.cvchg_param_dir.join("pps_unlock_55w")).as_deref(),
+        read_trimmed(&env.opluschargeboost_param_dir.join("pps_unlock_55w")).as_deref(),
         Some("0")
     );
     assert_eq!(
-        read_trimmed(&env.cvchg_param_dir.join("pps_ibat_target_ma")).as_deref(),
+        read_trimmed(&env.opluschargeboost_param_dir.join("pps_ibat_target_ma")).as_deref(),
         Some("0")
     );
 
     // 6. PPS_ENABLE=0 with PPS_55W_UNLOCK=1 must NOT arm pps_unlock_55w or raise DYN_CAP
     fs::write(
-        env.cvchg_param_dir.join("pps_unlock_stat"),
+        env.opluschargeboost_param_dir.join("pps_unlock_stat"),
         "1 1 1 4400 6400 6400 0 1\n",
     )
     .unwrap();
@@ -11379,7 +11412,7 @@ fn test_pps_55w_runtime_unlock_dt_gate_power_reconciler_and_webui() {
         usb_online: Some(true),
         adapter_power: 55_000,
         cpa_power: 33_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         pps_unlock_stat: parse_pps_unlock_stat("1 1 1 4400 6400 6400 0 1"),
         batt: Some(BatteryLog {
             charge_type: 8,
@@ -11401,11 +11434,11 @@ fn test_pps_55w_runtime_unlock_dt_gate_power_reconciler_and_webui() {
 
     clear_kernel_hooks(&env);
     assert_eq!(
-        read_trimmed(&env.cvchg_param_dir.join("pps_unlock_55w")).as_deref(),
+        read_trimmed(&env.opluschargeboost_param_dir.join("pps_unlock_55w")).as_deref(),
         Some("0")
     );
     assert_eq!(
-        read_trimmed(&env.cvchg_param_dir.join("pps_ibat_target_ma")).as_deref(),
+        read_trimmed(&env.opluschargeboost_param_dir.join("pps_ibat_target_ma")).as_deref(),
         Some("0")
     );
 
@@ -11533,8 +11566,8 @@ fn test_issue16_adsp_5v_tail_temp_holds_pure_dcp_compress_and_webui_csv_read() {
     fs::write(env.vot_dir.join("VOOC_CURR/status"), "VOOC_CURR: effective=0\n").unwrap();
     fs::create_dir_all(env.dt_root.join("soc/oplus,vooc")).unwrap();
     fs::write(env.dt_root.join("soc/oplus,vooc/oplus,voocphy_support"), [0u8, 0, 0, 1]).unwrap();
-    fs::write(env.cvchg_param_dir.join("svooc_warm_hook"), "0\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("svooc_stat"), "0 0 1 0 0 0 0 0 1 0 435 495 500\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("svooc_warm_hook"), "0\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("svooc_stat"), "0 0 1 0 0 0 0 0 1 0 435 495 500\n").unwrap();
 
     let policy = test_fixture_policy("PJZ110", "6.6-android15-8-4k").unwrap();
     let cfg = Config::default_for(&policy);
@@ -11555,7 +11588,7 @@ fn test_issue16_adsp_5v_tail_temp_holds_pure_dcp_compress_and_webui_csv_read() {
         usb_online: Some(true),
         adapter_power: if ct == 14 { 100_000 } else { 18_000 },
         cpa_power: if ct == 14 { 100_000 } else { 18_000 },
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(BatteryLog {
             charge_type: ct,
             wired_online: 1,
@@ -11699,8 +11732,8 @@ fn test_issue16_adsp_5v_tail_temp_holds_pure_dcp_compress_and_webui_csv_read() {
     assert_eq!(ks_rel_rows[0].target_ma, 0);
 
     // 5. compress_old_csvs() removes empty 2-line pure-DCP CSV and preserves engaged tail CSV
-    let empty_csv = env.log_dir.join("cvchg-run-1700000100.csv");
-    let valid_csv = env.log_dir.join("cvchg-run-1700000200.csv");
+    let empty_csv = env.log_dir.join("opluschargeboost-run-1700000100.csv");
+    let valid_csv = env.log_dir.join("opluschargeboost-run-1700000200.csv");
     fs::write(
         &empty_csv,
         "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n1700000100.0,init,,,,,,,start series=2S\n",
@@ -11720,14 +11753,14 @@ fn test_issue16_adsp_5v_tail_temp_holds_pure_dcp_compress_and_webui_csv_read() {
     ctl.compress_old_csvs();
     assert!(!empty_csv.exists(), "2-line empty CSV must be removed by compress_old_csvs()");
     assert!(
-        valid_csv.exists() || env.log_dir.join("cvchg-run-1700000200.csv.gz").exists(),
+        valid_csv.exists() || env.log_dir.join("opluschargeboost-run-1700000200.csv.gz").exists(),
         "engaged CSV with stock_tail must be preserved/compressed by compress_old_csvs()"
     );
 
     // 6. WebUI cmd_csv_read parses >200-row ADSP + stock_tail CSV cleanly:
     //    preserves PROTO=14 (not overwritten by trailing 5V VOOC=13 or DCP=4), preserves ADSP_RELEASE
     //    during 160-point downsampling, handles target_ma=0 without breaking peaks/stats/PROTECT_HITS.
-    let big_name = "cvchg-run-1799999916.csv";
+    let big_name = "opluschargeboost-run-1799999916.csv";
     let mut big = String::from(
         "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n1799999916.0,init,,,,,,,start series=2S\n",
     );
@@ -11780,7 +11813,7 @@ fn test_issue16_adsp_5v_tail_temp_holds_pure_dcp_compress_and_webui_csv_read() {
     );
 
     // Pure unmanaged VOOC(13) CSV without FastProto still reports PROTO=13 cleanly
-    let vooc_only = "cvchg-run-1799999917.csv";
+    let vooc_only = "opluschargeboost-run-1799999917.csv";
     fs::write(
         env.log_dir.join(vooc_only),
         "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n\
@@ -11834,7 +11867,7 @@ fn test_issue16_active_protos_terminate_tr_grace_plc_and_no_active_duplication()
         usb_online: Some(true),
         adapter_power: 100_000,
         cpa_power: 100_000,
-        cvchg_loaded: true,
+        opluschargeboost_loaded: true,
         batt: Some(BatteryLog {
             charge_type: 15,
             wired_online: 1,
@@ -12381,7 +12414,7 @@ fn test_uv_webui_set_conf_low_volt_guard_reset_and_charging_isolation() {
     assert!(st.contains("UV_ACTIVE=0\n"));
     assert!(st.contains("UV_ORIG_VBAT0_MV=3200\n"));
 
-    // 2. Out-of-range target rejected before writing cvchg.conf
+    // 2. Out-of-range target rejected before writing opluschargeboost.conf
     let (rc_bad, out_bad) = dispatch_webui(
         &env,
         &[
@@ -12464,7 +12497,7 @@ fn test_uv_webui_set_conf_low_volt_guard_reset_and_charging_isolation() {
     assert!(recon.contains("uv_supported=1 reason=none conflict=none\n"));
     assert!(recon.contains("ddrc_eval: node=silicon_p_770 ratio=51"));
 
-    // 6. Low battery voltage (2950mV < 3200+50) blocks BOTH disabling & reset_conf, preserving cvchg.conf
+    // 6. Low battery voltage (2950mV < 3200+50) blocks BOTH disabling & reset_conf, preserving opluschargeboost.conf
     fs::write(env.ps_batt_dir.join("voltage_now"), "2950000\n").unwrap();
     let (rc_low, out_low) = dispatch_webui(
         &env,
@@ -12483,7 +12516,7 @@ fn test_uv_webui_set_conf_low_volt_guard_reset_and_charging_isolation() {
     assert!(out_rst_low.contains("CODE=uv_low_voltage"));
     assert_eq!(load_config_and_policy(&env).0.uv_unlock_enable, 1);
 
-    // 7. Explicit UV_FORCE=1 overrides low-voltage guard and does NOT persist UV_FORCE in cvchg.conf
+    // 7. Explicit UV_FORCE=1 overrides low-voltage guard and does NOT persist UV_FORCE in opluschargeboost.conf
     let (rc_off, out_off) = dispatch_webui(
         &env,
         &[
@@ -12555,7 +12588,7 @@ fn test_uv_conflict_with_uvctl_blocks_writes_and_protects_uninstall() {
     assert!(st.contains("UV_CONFLICT=uvctl\n"));
     assert!(st.contains("UV_ACTIVE=0\n"));
 
-    // Enabling in cvchg fails closed and does NOT touch cvchg.conf
+    // Enabling in opluschargeboost fails closed and does NOT touch opluschargeboost.conf
     let (rc_en, out_en) = dispatch_webui(
         &env,
         &["set_conf".into(), "UV_UNLOCK_ENABLE=1".into()],
@@ -13021,7 +13054,7 @@ fn setup_generic_ps_tree(ps_root: &std::path::Path) -> PathBuf {
 
 fn write_test_fake_ko(path: &std::path::Path, vermagic: &str) {
     let mod_off = 64usize;
-    let modinfo = format!("vermagic={}\0name=cvchg\0\0", vermagic);
+    let modinfo = format!("vermagic={}\0name=opluschargeboost\0\0", vermagic);
     let modinfo = modinfo.as_bytes();
     let shstr = b"\0.modinfo\0.mod\0.shstrtab\0";
     let shstr_off = mod_off + modinfo.len();
@@ -13321,15 +13354,15 @@ fn test_generic_webui_conf_reset_and_status_telemetry_phase() {
     fs::remove_dir_all(&env.vot_dir).unwrap();
 
     // Sentinel hook/voter-adjacent params that must survive generic set_conf/reset_conf.
-    fs::write(env.cvchg_param_dir.join("full_hook"), "Y\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("ladder_hook"), "2\n").unwrap();
-    fs::write(env.cvchg_param_dir.join("svooc_init_cap_ma"), "777\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("full_hook"), "Y\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("ladder_hook"), "2\n").unwrap();
+    fs::write(env.opluschargeboost_param_dir.join("svooc_init_cap_ma"), "777\n").unwrap();
 
     let (rc, out) = dispatch_webui(&env, &["set_conf".into(), "GENERIC_CAP_MA=2000".into()]);
     assert_eq!(rc, 0, "{}", out);
     assert!(out.contains("RESULT=ok\nCODE=ok\nREPLUG_REQUIRED=0\n"), "{}", out);
-    assert_eq!(fs::read_to_string(env.cvchg_param_dir.join("full_hook")).unwrap().trim(), "Y");
-    assert_eq!(fs::read_to_string(env.cvchg_param_dir.join("svooc_init_cap_ma")).unwrap().trim(), "777");
+    assert_eq!(fs::read_to_string(env.opluschargeboost_param_dir.join("full_hook")).unwrap().trim(), "Y");
+    assert_eq!(fs::read_to_string(env.opluschargeboost_param_dir.join("svooc_init_cap_ma")).unwrap().trim(), "777");
 
     // Invalid GENERIC_CAP_MA rejected by WebUI set_conf.
     let (rc_bad, out_bad) = dispatch_webui(&env, &["set_conf".into(), "GENERIC_CAP_MA=100".into()]);
@@ -13395,8 +13428,8 @@ fn test_generic_webui_conf_reset_and_status_telemetry_phase() {
     assert!(out_reset.contains("REPLUG_REQUIRED=0"), "{}", out_reset);
     let (cfg_after, _) = load_config_and_policy(&env);
     assert_eq!(cfg_after.generic_cap_ma, 0);
-    assert_eq!(fs::read_to_string(env.cvchg_param_dir.join("full_hook")).unwrap().trim(), "Y");
-    assert_eq!(fs::read_to_string(env.cvchg_param_dir.join("svooc_init_cap_ma")).unwrap().trim(), "777");
+    assert_eq!(fs::read_to_string(env.opluschargeboost_param_dir.join("full_hook")).unwrap().trim(), "Y");
+    assert_eq!(fs::read_to_string(env.opluschargeboost_param_dir.join("svooc_init_cap_ma")).unwrap().trim(), "777");
 
     let _ = fs::remove_dir_all(&base);
 }
@@ -13409,15 +13442,15 @@ fn test_session_csv_logger_state_and_active_csv() {
 
     // 1. Header/init/data/state contract + old CSV prune/compress policy.
     let (base, env) = make_temp_env("sess_csv_unit");
-    let tiny_old = env.log_dir.join("cvchg-run-100000001.csv");
+    let tiny_old = env.log_dir.join("opluschargeboost-run-100000001.csv");
     fs::write(&tiny_old, format!("{}1,init,,,,,,,start series=2S\n", SESSION_CSV_HEADER)).unwrap();
-    let big_old = env.log_dir.join("cvchg-run-100000002.csv");
+    let big_old = env.log_dir.join("opluschargeboost-run-100000002.csv");
     fs::write(&big_old, format!("{}a\nb\nc\n", SESSION_CSV_HEADER)).unwrap();
 
     let mut logger = SessionCsvLogger::new(&env, CellSeries::S2);
     assert!(!tiny_old.exists(), "2-line old CSV removed");
     assert!(!big_old.exists(), "old CSV renamed to .gz");
-    assert!(env.log_dir.join("cvchg-run-100000002.csv.gz").is_file());
+    assert!(env.log_dir.join("opluschargeboost-run-100000002.csv.gz").is_file());
 
     let sample = SessionSample {
         soc: 55,
@@ -13542,7 +13575,7 @@ fn test_session_csv_rows_parse_via_cmd_csv_read() {
     logger.finish(None);
 
     // >160 alternating routine notes must not be downsampled as event markers.
-    let dense_name = "cvchg-run-1777777777.csv";
+    let dense_name = "opluschargeboost-run-1777777777.csv";
     let mut body = String::from("epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n1700000000.0,init,,,,,,,start series=2S\n");
     for i in 0..220u64 {
         let note = if i == 150 { "DONE_FULL" } else if i % 2 == 0 { "a17_direct" } else { "generic_cap" };
@@ -13581,7 +13614,7 @@ fn test_session_logger_self_heals_and_never_deletes_active_csv_on_a17() {
     ));
 
     // Write an older tiny 1-data-row session (mtime older than 30s) that prune SHOULD delete.
-    let old_path = env.log_dir.join("cvchg-run-1700000000.csv");
+    let old_path = env.log_dir.join("opluschargeboost-run-1700000000.csv");
     fs::write(&old_path, "epoch,soc,vbat_mv,ibat_ma,temp01,vbus_mv,chgtype,target_ma,note\n1700000000.1,50,4100,1000,330,9000,14,5000,a17_direct\n").unwrap();
     // Make mtime old via touch-like shell command not needed: test protects active even if 1 row!
     let mut logger = SessionCsvLogger::new(&env, crate::units::CellSeries::S1);
@@ -13649,11 +13682,11 @@ fn test_kmi_keys_5_10_and_5_15_android14_parsing_and_routing() {
         Some("5.15-android14-4-4k")
     );
 
-    // Neither 5.10 nor 5.15 may ever fall back to a legacy unversioned bin/cvchg.ko.
+    // Neither 5.10 nor 5.15 may ever fall back to a legacy unversioned bin/opluschargeboost.ko.
     let (base, env) = make_temp_env("oki_kmi_route");
     fs::create_dir_all(env.mod_dir.join("bin/ko")).unwrap();
     write_fake_ko(
-        &env.mod_dir.join("bin/cvchg.ko"),
+        &env.mod_dir.join("bin/opluschargeboost.ko"),
         "5.10.168 SMP preempt mod_unload modversions aarch64",
     );
     for osrel in [
@@ -13737,4 +13770,225 @@ fn test_sub_batt_temp_parser_and_dual_cell_status_gate() {
     assert!(!st1.contains("SUB_BATT_TEMP="), "1S must not expose SUB_BATT_TEMP: {}", st1);
 
     let _ = fs::remove_dir_all(base);
+}
+
+
+#[test]
+fn test_thermal_rewrite_config_keys_validation_and_emit() {
+    let cfg = Config::default();
+    assert_eq!(cfg.thermal_rewrite_mode, 1);
+    assert_eq!(cfg.thermal_batt_spoof, 30);
+    assert_eq!(cfg.thermal_core_spoof, 36);
+    assert_eq!(cfg.thermal_noncore_spoof, 40);
+    assert_eq!(cfg.thermal_real_stop, 44);
+    assert_eq!(cfg.thermal_overlay_enable, 1);
+    assert_eq!(cfg.thermal_curve_offset, 120);
+    assert_eq!(cfg.screen_fast_charge, 1);
+    assert_eq!(cfg.cool_down_unlock, 1);
+    let kv = cfg.emit_cfg_kv();
+    assert!(kv.contains("CFG_THERMAL_REWRITE_MODE=1\n"));
+    assert!(kv.contains("CFG_SCREEN_FAST_CHARGE=1\n"));
+    assert!(kv.contains("CFG_COOL_DOWN_UNLOCK=1\n"));
+
+    let mut c = Config::default();
+    assert!(c.set_var("THERMAL_REWRITE_MODE", "2").is_ok());
+    assert_eq!(c.thermal_rewrite_mode, 2);
+    assert!(c.set_var("THERMAL_REWRITE_MODE", "3").is_err());
+    assert!(c.set_var("THERMAL_OVERLAY_ENABLE", "0").is_ok());
+    assert_eq!(c.thermal_overlay_enable, 0);
+    assert!(c.set_var("THERMAL_OVERLAY_ENABLE", "2").is_err());
+    assert!(c.set_var("SCREEN_FAST_CHARGE", "0").is_ok());
+    assert!(c.set_var("COOL_DOWN_UNLOCK", "0").is_ok());
+    assert!(c.set_var("THERMAL_BATT_SPOOF", "50").is_ok());
+    assert_eq!(c.validate().unwrap_err().code, "invalid_value");
+    c.sanitize();
+    assert_eq!(c.thermal_batt_spoof, 30);
+    c.thermal_rewrite_mode = 9;
+    c.thermal_real_stop = 99;
+    c.thermal_curve_offset = 999;
+    c.sanitize();
+    assert_eq!(c.thermal_rewrite_mode, 1);
+    assert_eq!(c.thermal_real_stop, 44);
+    assert_eq!(c.thermal_curve_offset, 120);
+}
+
+#[test]
+fn test_thermal_zone_classification_scope_and_temp_norm() {
+    use crate::thermal_rewrite::zones::{class, hot_load, in_scope, temp_norm, Class};
+
+    assert_eq!(class("battery"), Class::Battery);
+    assert_eq!(class("batt_therm"), Class::Battery);
+    assert_eq!(class("shell_back"), Class::Shell);
+    assert_eq!(class("cpu0"), Class::Core);
+    assert_eq!(class("soc_therm"), Class::Core);
+    assert_eq!(class("xo-therm"), Class::Board);
+    assert_eq!(class("vbat"), Class::Other);
+    assert_eq!(class("hw-trip0"), Class::Other);
+    assert!(hot_load("pa"));
+    assert!(hot_load("wifi_therm"));
+    assert!(in_scope("battery", "batt"));
+    assert!(!in_scope("battery", "core"));
+    assert!(in_scope("cpu0", "core"));
+    assert!(!in_scope("xo-therm", "noncore"));
+    assert!(!in_scope("xo-therm", "core"));
+    assert!(!in_scope("shell_back", "noncore"));
+    assert!(!in_scope("vbat", "batt"));
+
+    assert_eq!(temp_norm("37200"), Some(37));
+    assert_eq!(temp_norm("372"), Some(37));
+    assert_eq!(temp_norm("37"), Some(37));
+    assert_eq!(temp_norm("37.5"), Some(37));
+    assert_eq!(temp_norm("-5"), None);
+    assert_eq!(temp_norm("99999"), Some(99));
+    assert_eq!(temp_norm("200000"), None);
+}
+
+#[test]
+fn test_thermal_overlay_transforms_and_excludes_refresh_rate() {
+    use crate::thermal_rewrite::overlay;
+
+    let ht = "<root><HighTemperatureProtectSwitch>true</HighTemperatureProtectSwitch><isOpen>1</isOpen><foo bar=\"true\"/></root>";
+    let out = overlay::transform_text("sys_high_temp_protect_1.xml", ht, 120, true).unwrap();
+    assert!(out.contains("<HighTemperatureProtectSwitch>false</HighTemperatureProtectSwitch>"));
+    assert!(out.contains("<isOpen>0</isOpen>"));
+    assert!(out.contains("bar=\"false\""));
+
+    let cc = "<root><gear_config tempGear=\"5\" enable=\"true\"/></root>";
+    let out = overlay::transform_text("sys_thermal_control_config.xml", cc, 120, true).unwrap();
+    assert!(out.contains("tempGear=\"99\""));
+    assert!(out.contains("enable=\"false\""));
+
+    let lg = "<root>\n<isOpen>1</isOpen>\n<Enable>1</Enable>\n<heat_threshold>500</heat_threshold>\n</root>";
+    let out = overlay::transform_text("sys_thermal_config.xml", lg, 120, true).unwrap();
+    assert!(out.contains("<isOpen>0</isOpen>"));
+    assert!(out.contains("<Enable>0</Enable>"));
+    assert!(out.contains("<heat_threshold>530</heat_threshold>"));
+
+    let dj = "{\"range\":\"150,450]\",\"high.capacity.threshold\": 100}";
+    let out = overlay::transform_text("devices_config.json", dj, 120, true).unwrap();
+    assert!(out.contains("100,500]"));
+    assert!(out.contains("\"high.capacity.threshold\": 85"));
+
+    let q = "SkinTemperatureNode: xo-therm\n100001 hok 48000 1200\n";
+    let out = overlay::transform_text("QEGA_Config.txt", q, 120, true).unwrap();
+    assert!(out.contains("SkinTemperatureNode: battery"));
+
+    let curve = "100,3000,4000\n200,3100,4100\n";
+    let out = overlay::transform_text("charging_curve.txt", curve, 120, true).unwrap();
+    assert_eq!(out, "220,3000,4000\n320,3100,4100\n");
+
+    // Refresh-rate config must NEVER be rewritten.
+    let fps = "<root><fps=\"60\"/></root>";
+    assert!(overlay::transform_text("thermallevel_to_fps.xml", fps, 120, true).is_none());
+
+    let (base, env) = make_temp_env("thermal_overlay");
+    let cfg_dir = env.thermal_cfg_dirs[0].clone();
+    fs::create_dir_all(&cfg_dir).unwrap();
+    fs::write(
+        cfg_dir.join("sys_high_temp_protect_x.xml"),
+        "<root><HighTemperatureProtectSwitch>true</HighTemperatureProtectSwitch></root>",
+    )
+    .unwrap();
+    fs::write(cfg_dir.join("thermallevel_to_fps.xml"), fps).unwrap();
+    fs::write(cfg_dir.join("charging_curve.txt"), curve).unwrap();
+    overlay::build_overrides(&env, 120, true);
+    let odir = overlay::overrides_dir(&env);
+    let mut names: Vec<String> = Vec::new();
+    fn walk(d: &std::path::Path, names: &mut Vec<String>) {
+        if let Ok(rd) = fs::read_dir(d) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, names);
+                } else if let Some(n) = p.file_name().and_then(|x| x.to_str()) {
+                    names.push(n.to_string());
+                }
+            }
+        }
+    }
+    walk(&odir, &mut names);
+    assert!(names.contains(&"sys_high_temp_protect_x.xml".to_string()));
+    assert!(names.contains(&"charging_curve.txt".to_string()));
+    assert!(!names.contains(&"thermallevel_to_fps.xml".to_string()));
+    let (_hit, total) = overlay::overlay_state(&env);
+    assert_eq!(total, 2);
+    overlay::cleanup(&env);
+    assert!(!odir.exists());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_charge_accel_screen_fast_charge_fcc_learn_apply_restore() {
+    use crate::charge_accel::{self, ChargeAccelRt};
+
+    let (base, env) = make_temp_env("charge_accel_scr");
+    fs::create_dir_all(&env.backlight_dir).unwrap();
+    fs::write(env.backlight_dir.join("brightness"), "0\n").unwrap();
+    let fcc_dir = env.vot_dir.join("WIRED_FCC");
+    fs::create_dir_all(&fcc_dir).unwrap();
+    fs::write(fcc_dir.join("force_val"), "5000\n").unwrap();
+    fs::write(fcc_dir.join("force_active"), "0\n").unwrap();
+
+    let cfg = Config {
+        screen_fast_charge: 1,
+        ..Config::default()
+    };
+    let mut rt = ChargeAccelRt::default();
+    // Screen off: learn baseline FCC (5000mA).
+    charge_accel::tick(&env, &cfg, &mut rt, true);
+    assert_eq!(
+        read_trimmed(&env.thermal_rewrite_dir.join("fcc.norm")).as_deref(),
+        Some("5000")
+    );
+    assert_eq!(
+        read_trimmed(&env.thermal_rewrite_dir.join("fcc.node")).unwrap(),
+        fcc_dir.join("force_val").to_string_lossy()
+    );
+    // Screen on: write FCC vote (force_active=1, force_val=target).
+    fs::write(env.backlight_dir.join("brightness"), "100\n").unwrap();
+    charge_accel::tick(&env, &cfg, &mut rt, true);
+    assert_eq!(read_trimmed(&fcc_dir.join("force_active")).as_deref(), Some("1"));
+    assert_eq!(read_trimmed(&fcc_dir.join("force_val")).as_deref(), Some("5000"));
+    assert_eq!(
+        read_trimmed(&env.thermal_rewrite_dir.join("scr.way")).as_deref(),
+        Some("fcc")
+    );
+    // Unplugged/not charging: restore original value and force_active.
+    charge_accel::tick(&env, &cfg, &mut rt, false);
+    assert_eq!(read_trimmed(&fcc_dir.join("force_active")).as_deref(), Some("0"));
+    assert!(!env.thermal_rewrite_dir.join("scr.way").exists());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_charge_accel_cool_down_unlock_review_and_restore() {
+    use crate::charge_accel::{self, ChargeAccelRt};
+
+    let (base, env) = make_temp_env("charge_accel_cool");
+    fs::create_dir_all(&env.oplus_chg_batt_dir).unwrap();
+    let node = env.oplus_chg_batt_dir.join("cool_down");
+    fs::write(&node, "3\n").unwrap();
+    // 35.0C, 4000mV, -2000mA => 8W battery power.
+    fs::write(
+        &env.content_file,
+        ",350,340,4000,3990,-2000,50,50,1,14,0,2000,9000,50,1,4450,4000,2000,1,98,3800,4000\n",
+    )
+    .unwrap();
+    let cfg = Config {
+        cool_down_unlock: 1,
+        ..Config::default()
+    };
+    let mut rt = ChargeAccelRt::default();
+    let t0 = 1_000_000i64;
+    charge_accel::tick_at(&env, &cfg, &mut rt, true, t0);
+    charge_accel::tick_at(&env, &cfg, &mut rt, true, t0 + 31);
+    charge_accel::tick_at(&env, &cfg, &mut rt, true, t0 + 40);
+    assert_eq!(read_trimmed(&node).as_deref(), Some("0"));
+    assert!(env.thermal_rewrite_dir.join("cool.orig").exists());
+    // 25s later power did not improve -> restore cool_down and record backoff.
+    charge_accel::tick_at(&env, &cfg, &mut rt, true, t0 + 65);
+    assert_eq!(read_trimmed(&node).as_deref(), Some("3"));
+    assert!(!env.thermal_rewrite_dir.join("cool.orig").exists());
+    assert!(env.thermal_rewrite_dir.join("cool.bad").exists());
+    let _ = fs::remove_dir_all(&base);
 }

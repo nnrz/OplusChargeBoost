@@ -1,4 +1,4 @@
-name: Build Multi-KMI Universal cvchg (Rust + GKI ko Matrix)
+name: Build Multi-KMI Universal opluschargeboost (Rust + GKI ko Matrix)
 
 on:
   push:
@@ -56,18 +56,18 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Test, lint & cross-compile static bin/cvchg (built-in rust-lld)
+      - name: Test, lint & cross-compile static bin/opluschargeboost (built-in rust-lld)
         run: |
           ./src/build.sh --rust
-          file 产物/cvchg/bin/cvchg
-          readelf -h 产物/cvchg/bin/cvchg
-          readelf -l 产物/cvchg/bin/cvchg
+          file 产物/opluschargeboost/bin/opluschargeboost
+          readelf -h 产物/opluschargeboost/bin/opluschargeboost
+          readelf -l 产物/opluschargeboost/bin/opluschargeboost
 
       - name: Upload Rust binary artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cvchg-rust-bin
-          path: 产物/cvchg/bin/cvchg
+          name: opluschargeboost-rust-bin
+          path: 产物/opluschargeboost/bin/opluschargeboost
           retention-days: 7
 
   build-ko:
@@ -149,10 +149,10 @@ jobs:
             exit_off: "0x600"
             experimental: true
 
-          # Android 17 GKI 5.15 KMI SVOOC direct cap module (exact KMI gated inside cvchg.c).
+          # Android 17 GKI 5.15 KMI SVOOC direct cap module (exact KMI gated inside opluschargeboost.c).
           # sm8550 common tree lacks the vendor oplus_cpu/storage Kconfig sources;
           # stub only those two broken symlinks. Real A17 oplus_chg.ko fingerprint is
-          # gated inside cvchg.c (A17 SVOOC cap-only hook); this is not a voter backend.
+          # gated inside opluschargeboost.c (A17 SVOOC cap-only hook); this is not a voter backend.
           - kmi: "5.15-android13-8-4k"
             repo: "https://github.com/OnePlusOSS/android_kernel_common_oneplus_sm8550.git"
             branch: "oneplus/sm8550_b_16.0.0_oneplus_open"
@@ -171,7 +171,7 @@ jobs:
           # Experimental — OKI (official OPPO oppo-source) Android 12 GKI 5.10 (gen 9, e.g. Android 14 system on 5.10 devices).
           # Reference: oppo-source/android_kernel_common_oppo_sm8450 (build.config.common: BRANCH=android12-5.10, KMI_GENERATION=9).
           # Official ABI XML: struct module=0x400, init=0x190, exit=0x3c0, module_layout CRC=0x7c24b32d, printk (not _printk).
-          # Userspace-only safety: cvchg.c refuses kprobe registration on kernels < 5.15 (-EOPNOTSUPP), so devices
+          # Userspace-only safety: opluschargeboost.c refuses kprobe registration on kernels < 5.15 (-EOPNOTSUPP), so devices
           # run via pure userspace voter (oplus-votable) or generic power_supply sysfs. Never bundled into the main zip.
           - kmi: "5.10-android12-9-4k"
             kmi_vermagic: "5.10-android12-9"
@@ -249,7 +249,7 @@ jobs:
             echo "LLVM_BIN=/usr/bin" >> "$GITHUB_ENV"
           fi
 
-      - name: Shallow-clone GKI tree, prepare ABI config & compile cvchg.ko
+      - name: Shallow-clone GKI tree, prepare ABI config & compile opluschargeboost.ko
         if: "!matrix.experimental || github.event_name != 'workflow_dispatch' || inputs.include_experimental"
         run: |
           export PATH="${LLVM_BIN}:$PATH"
@@ -394,18 +394,18 @@ jobs:
           EXPECTED_EXIT_OFF="${{ matrix.exit_off }}" \
           KT="$KT" LLVM_BIN="$LLVM_BIN" bash src/build.sh
 
-          echo "== Verify KCFI & SCS/branch-protection flags on cvchg.o =="
+          echo "== Verify KCFI & SCS/branch-protection flags on opluschargeboost.o =="
           grep -oE -- '(-fsanitize=[^ ]+|-fsanitize-cfi-icall-experimental-normalize-integers|-mbranch-protection=[^ ]+)' \
-            build/_build_cvchg/.cvchg.o.cmd | sort -u
+            build/_build_opluschargeboost/.opluschargeboost.o.cmd | sort -u
           CFI_FLAG="${{ matrix.cfi_check }}"
           [ -n "$CFI_FLAG" ] || CFI_FLAG="-fsanitize=kcfi"
-          grep -q -- "$CFI_FLAG" build/_build_cvchg/.cvchg.o.cmd
+          grep -q -- "$CFI_FLAG" build/_build_opluschargeboost/.opluschargeboost.o.cmd
           if [ "${{ matrix.cfi_norm }}" = "true" ]; then
-            grep -q -- '-fsanitize-cfi-icall-experimental-normalize-integers' build/_build_cvchg/.cvchg.o.cmd
+            grep -q -- '-fsanitize-cfi-icall-experimental-normalize-integers' build/_build_opluschargeboost/.opluschargeboost.o.cmd
           fi
-          grep -qE -- '(-mbranch-protection=pac-ret|-fsanitize=shadow-call-stack)' build/_build_cvchg/.cvchg.o.cmd
+          grep -qE -- '(-mbranch-protection=pac-ret|-fsanitize=shadow-call-stack)' build/_build_opluschargeboost/.opluschargeboost.o.cmd
 
-          OUT_KO="产物/cvchg/bin/ko/${{ matrix.ko_file || matrix.kmi }}.ko"
+          OUT_KO="产物/opluschargeboost/bin/ko/${{ matrix.ko_file || matrix.kmi }}.ko"
           cp -f "$OUT_KO" "产物/${{ matrix.kmi }}.ko"
           modinfo "$OUT_KO"
           VM=$(modinfo -F vermagic "$OUT_KO")
@@ -473,8 +473,8 @@ jobs:
       - name: Download Rust binary artifact
         uses: actions/download-artifact@v4
         with:
-          name: cvchg-rust-bin
-          path: _ci_artifacts/cvchg-rust-bin
+          name: opluschargeboost-rust-bin
+          path: _ci_artifacts/opluschargeboost-rust-bin
 
       - name: Download isolated experimental OKI ko artifacts (never bundled in zip)
         uses: actions/download-artifact@v4
@@ -484,19 +484,19 @@ jobs:
           path: _ci_artifacts_exp
           merge-multiple: true
 
-      - name: Assemble 产物/cvchg (universal multi-KMI layout)
+      - name: Assemble 产物/opluschargeboost (universal multi-KMI layout)
         run: |
-          cp -f _ci_artifacts/cvchg-rust-bin/cvchg 产物/cvchg/bin/cvchg
-          chmod 0755 产物/cvchg/bin/cvchg
+          cp -f _ci_artifacts/opluschargeboost-rust-bin/opluschargeboost 产物/opluschargeboost/bin/opluschargeboost
+          chmod 0755 产物/opluschargeboost/bin/opluschargeboost
 
-          mkdir -p 产物/cvchg/bin/ko
-          rm -f 产物/cvchg/bin/cvchg.ko 产物/cvchg.ko
+          mkdir -p 产物/opluschargeboost/bin/ko
+          rm -f 产物/opluschargeboost/bin/opluschargeboost.ko 产物/opluschargeboost.ko
           for kof in _ci_artifacts/ko-*/*.ko; do
             [ -f "$kof" ] || continue
-            cp -f "$kof" 产物/cvchg/bin/ko/
-            chmod 0644 "产物/cvchg/bin/ko/$(basename "$kof")"
+            cp -f "$kof" 产物/opluschargeboost/bin/ko/
+            chmod 0644 "产物/opluschargeboost/bin/ko/$(basename "$kof")"
           done
-          ls -lh 产物/cvchg/bin/ 产物/cvchg/bin/ko/
+          ls -lh 产物/opluschargeboost/bin/ 产物/opluschargeboost/bin/ko/
 
           # Verify required production KMIs exist and report full production + experimental KMI matrix status
           PROD_KMIS=(5.15-android13-8-4k 6.6-android15-8-4k 6.12-android16-6-4k 6.12-android16-5-4k)
@@ -511,7 +511,7 @@ jobs:
 
           MISSING_PROD=0
           for kmi in "${PROD_KMIS[@]}"; do
-            f="产物/cvchg/bin/ko/${kmi}.ko"
+            f="产物/opluschargeboost/bin/ko/${kmi}.ko"
             if [ -f "$f" ]; then
               sz="$(stat -c%s "$f") B"
               echo "| \`${kmi}.ko\` | Production | Included | ${sz} |" >> "$REPORT_FILE"
@@ -523,7 +523,7 @@ jobs:
           done
 
           for kmi in "${EXP_KMIS[@]}"; do
-            f="产物/cvchg/bin/ko/${kmi}.ko"
+            f="产物/opluschargeboost/bin/ko/${kmi}.ko"
             if [ -f "$f" ]; then
               sz="$(stat -c%s "$f") B"
               echo "| \`${kmi}.ko\` | Experimental | Included | ${sz} |" >> "$REPORT_FILE"
@@ -546,7 +546,7 @@ jobs:
 
           ### OKI（OPPO 官方内核）5.15 Android 14 与 5.10 实验适配说明
           - **5.15 Android 14（OKI `oppo-source`）**：经核对官方 `oppo-source/android_kernel_oppo_mt6985`（`oppo/mt6985_u_14.0.0_find_x6`）与 `build.config.common`，OPPO Android 14 系统的 5.15 内核 GKI KMI 为 `android13-5.15` gen 8（KMI 键 `5.15-android13-8-4k`），官方 `struct module`=0x3c0、`module_layout` CRC=`0x0222dd63`，与本包生产模块 `5.15-android13-8-4k.ko` 完全同代兼容，**已直接内置支持**。
-          - **5.10（OKI `oppo-source`）**：对应 KMI `5.10-android12-9-4k`（`struct module`=0x400，`module_layout` CRC=`0x7c24b32d`）。本模块内核钩子未在 5.10 真机标定，`cvchg.c` 内置 `<5.15` 拒绝加载安全门（`-EOPNOTSUPP`），5.10 设备安装主包后**不会自动加载内核模块**，直接走纯用户态 `oplus-votable` voter 或通用 `power_supply` sysfs 路线（会话 CSV 记录同样生效）。实验编译产物（如有）仅作为独立 Release 附件提供，**不内置进主包**。
+          - **5.10（OKI `oppo-source`）**：对应 KMI `5.10-android12-9-4k`（`struct module`=0x400，`module_layout` CRC=`0x7c24b32d`）。本模块内核钩子未在 5.10 真机标定，`opluschargeboost.c` 内置 `<5.15` 拒绝加载安全门（`-EOPNOTSUPP`），5.10 设备安装主包后**不会自动加载内核模块**，直接走纯用户态 `oplus-votable` voter 或通用 `power_supply` sysfs 路线（会话 CSV 记录同样生效）。实验编译产物（如有）仅作为独立 Release 附件提供，**不内置进主包**。
           EOF
 
 
@@ -554,10 +554,10 @@ jobs:
 
       - name: Run full packaging & ELF/CRC/mksh/JS gates
         run: |
-          MOD_VER=$(awk -F= '$1=="version"{print $2; exit}' 产物/cvchg/module.prop | tr -d '\r[:space:]')
-          ZIP_NAME="cvchg-universal-${MOD_VER}.zip"
+          MOD_VER=$(awk -F= '$1=="version"{print $2; exit}' 产物/opluschargeboost/module.prop | tr -d '\r[:space:]')
+          ZIP_NAME="opluschargeboost-universal-${MOD_VER}.zip"
           ZIP_NAME="$ZIP_NAME" ./src/build.sh --pack-only
-          sha256sum "产物/$ZIP_NAME" 产物/cvchg/bin/cvchg 产物/cvchg/bin/ko/*.ko > 产物/SHA256SUMS.txt
+          sha256sum "产物/$ZIP_NAME" 产物/opluschargeboost/bin/opluschargeboost 产物/opluschargeboost/bin/ko/*.ko > 产物/SHA256SUMS.txt
           cat 产物/SHA256SUMS.txt
           {
             echo "MOD_VER=$MOD_VER"
@@ -567,11 +567,11 @@ jobs:
       - name: Upload universal module artifact
         uses: actions/upload-artifact@v4
         with:
-          name: cvchg-universal-${{ env.MOD_VER }}
+          name: opluschargeboost-universal-${{ env.MOD_VER }}
           path: |
             ${{ env.ZIP_PATH }}
             产物/SHA256SUMS.txt
-            产物/cvchg/bin/ko/*.ko
+            产物/opluschargeboost/bin/ko/*.ko
           retention-days: 30
 
       - name: Publish GitHub Release
@@ -628,10 +628,10 @@ jobs:
           # Experimental OKI modules are attached separately and NEVER enter the flashable zip or update.json.
           mkdir -p 产物/exp_assets
           if [ -f _ci_artifacts_exp/5.10-android12-9-4k.ko ]; then
-            cp -f _ci_artifacts_exp/5.10-android12-9-4k.ko 产物/exp_assets/cvchg-exp-5.10-android12-9-4k-UNTESTED.ko
+            cp -f _ci_artifacts_exp/5.10-android12-9-4k.ko 产物/exp_assets/opluschargeboost-exp-5.10-android12-9-4k-UNTESTED.ko
           fi
           if [ -f _ci_artifacts_exp/oki-5.15-android14.ko ]; then
-            cp -f _ci_artifacts_exp/oki-5.15-android14.ko 产物/exp_assets/cvchg-ref-oki-5.15-android14-5.15-android13-8-4k.ko
+            cp -f _ci_artifacts_exp/oki-5.15-android14.ko 产物/exp_assets/opluschargeboost-ref-oki-5.15-android14-5.15-android13-8-4k.ko
           fi
           for expf in 产物/exp_assets/*.ko; do
             [ -f "$expf" ] && RELEASE_ASSETS+=("$expf")
@@ -643,9 +643,9 @@ jobs:
 
           if [ "$DEPLOY_UPDATE_FEED" = "true" ]; then
             MOD_VER="${{ env.MOD_VER }}"
-            VERSION_CODE=$(awk -F= '$1=="versionCode"{print $2; exit}' 产物/cvchg/module.prop | tr -d '\r[:space:]')
+            VERSION_CODE=$(awk -F= '$1=="versionCode"{print $2; exit}' 产物/opluschargeboost/module.prop | tr -d '\r[:space:]')
             if [[ ! "$VERSION_CODE" =~ ^[0-9]+$ ]] || [ "$VERSION_CODE" -le 0 ]; then
-              echo "::error::Invalid versionCode in 产物/cvchg/module.prop: '$VERSION_CODE'"
+              echo "::error::Invalid versionCode in 产物/opluschargeboost/module.prop: '$VERSION_CODE'"
               exit 1
             fi
             MOD_VER="$MOD_VER" VERSION_CODE="$VERSION_CODE" RELEASE_BASE_URL="${{ github.server_url }}/${{ github.repository }}/releases/download/$TAG" python3 - <<'PY'
@@ -657,7 +657,7 @@ jobs:
           data = {
               "version": ver,
               "versionCode": code,
-              "zipUrl": f"{base}/cvchg-universal-{ver}.zip",
+              "zipUrl": f"{base}/opluschargeboost-universal-{ver}.zip",
               "changelog": f"{base}/changelog.md",
           }
           with open("产物/update.json", "w", encoding="utf-8", newline="\n") as f:
@@ -670,10 +670,10 @@ jobs:
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${RELEASE_ASSETS[@]}" --clobber
-            gh release edit "$TAG" --title "cvchg ${TAG} (Universal Multi-KMI Rust)${TITLE_SUFFIX}" --notes-file release_notes.md --prerelease="$IS_PRERELEASE"
+            gh release edit "$TAG" --title "opluschargeboost ${TAG} (Universal Multi-KMI Rust)${TITLE_SUFFIX}" --notes-file release_notes.md --prerelease="$IS_PRERELEASE"
           else
             gh release create "$TAG" "${RELEASE_ASSETS[@]}" \
-              --title "cvchg ${TAG} (Universal Multi-KMI Rust)${TITLE_SUFFIX}" \
+              --title "opluschargeboost ${TAG} (Universal Multi-KMI Rust)${TITLE_SUFFIX}" \
               --notes-file release_notes.md \
               "${PRERELEASE_ARGS[@]}"
           fi
@@ -686,7 +686,7 @@ jobs:
           cp 产物/update.json cf_dist/update.json
           cp 产物/changelog.md cf_dist/changelog.md
           cp 产物/SHA256SUMS.txt cf_dist/SHA256SUMS.txt
-          cp "${{ env.ZIP_PATH }}" "cf_dist/cvchg-universal-${{ env.MOD_VER }}.zip"
+          cp "${{ env.ZIP_PATH }}" "cf_dist/opluschargeboost-universal-${{ env.MOD_VER }}.zip"
           cat > cf_dist/_headers <<'EOF'
           /update.json
             Cache-Control: public, max-age=60
@@ -703,10 +703,10 @@ jobs:
           <head>
             <meta charset="utf-8">
             <meta http-equiv="refresh" content="0;url=https://github.com/${{ github.repository }}/releases">
-            <title>cvchg Updates</title>
+            <title>opluschargeboost Updates</title>
           </head>
           <body>
-            <a href="https://github.com/${{ github.repository }}/releases">cvchg Releases</a>
+            <a href="https://github.com/${{ github.repository }}/releases">opluschargeboost Releases</a>
           </body>
           </html>
           EOF
@@ -718,4 +718,4 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy cf_dist --project-name=cvchg-updates --branch=main
+          command: pages deploy cf_dist --project-name=opluschargeboost-updates --branch=main

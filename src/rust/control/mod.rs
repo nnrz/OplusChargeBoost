@@ -26,7 +26,7 @@ use crate::config::load_config_and_policy;
 use crate::device::{check_platform_support, PlatformCaps, ProtoDisableMode};
 use crate::sys::{
     classify_module_argv, clear_all_forces, clear_control_forces, clear_kernel_hooks_opts, cv_set,
-    cvchg_loaded, epoch_secs, epoch_secs_f64, find_cmd, format_hms, ht_hold_clear, ht_hold_exists,
+    opluschargeboost_loaded, epoch_secs, epoch_secs_f64, find_cmd, format_hms, ht_hold_clear, ht_hold_exists,
     ht_hold_set, is_valid_cell_vbat_mv, mmi_restore, now_ms, parse_kernel_bool, pid_alive,
     plc_bypass_status, read_battery_log, read_num_val, read_proc_argv, read_trimmed,
     set_disable_node, shell_temp_inject_active, shell_temp_inject_clear, shell_temp_inject_set,
@@ -262,7 +262,7 @@ impl InstanceLock {
                         log_line(&format!("ALREADY_RUNNING pid={}, exit", other_pid));
                         return None;
                     }
-                    log_line(&format!("STALE_LOCK pid={} alive but not cvchg (pid reused) -> reclaim", other_pid));
+                    log_line(&format!("STALE_LOCK pid={} alive but not opluschargeboost (pid reused) -> reclaim", other_pid));
                 } else {
                     log_line(&format!("STALE_LOCK pid={} dead -> reclaim", other_pid));
                 }
@@ -313,7 +313,7 @@ fn vot_force_active_is_on(env: &SysEnv, node: &str) -> bool {
 }
 
 fn sync_bool_hook(env: &SysEnv, name: &str, want: bool, cached: &mut bool, tag: &str) {
-    let path = env.cvchg_param_dir.join(name);
+    let path = env.opluschargeboost_param_dir.join(name);
     if !path.exists() {
         *cached = false;
         return;
@@ -370,7 +370,7 @@ struct HwReconciler {
 }
 
 fn svooc_canary_tripped(env: &SysEnv) -> bool {
-    read_num_val(&env.cvchg_param_dir.join("svooc_canary")) != 0
+    read_num_val(&env.opluschargeboost_param_dir.join("svooc_canary")) != 0
 }
 
 impl HwReconciler {
@@ -430,7 +430,7 @@ impl HwReconciler {
     fn sync_hooks(&mut self, env: &SysEnv, h: DesiredHooks, engine: &mut ControlEngine, now_t: u64) {
         sync_bool_hook(env, "full_hook", h.full, &mut self.full_on, "FULL_HOOK");
 
-        let lh_path = env.cvchg_param_dir.join("ladder_hook");
+        let lh_path = env.opluschargeboost_param_dir.join("ladder_hook");
         if lh_path.exists() {
             let cur_lh = LadderMode::from_kernel_str(&read_trimmed(&lh_path).unwrap_or_default());
             if h.ladder.is_active() {
@@ -511,7 +511,7 @@ impl HwReconciler {
                         } else {
                             log_line(&format!("LADDER_HOOK on last_level={}", h.ladder_mv));
                         }
-                        if let Some(ps) = read_trimmed(&env.cvchg_param_dir.join("puc_stat")) {
+                        if let Some(ps) = read_trimmed(&env.opluschargeboost_param_dir.join("puc_stat")) {
                             for ev in engine.apply_ladder_health(&ps, true) {
                                 if let TickEvent::Log(m) = ev {
                                     log_line(&m);
@@ -538,8 +538,8 @@ impl HwReconciler {
 
         sync_bool_hook(env, "warm_hook", h.warm, &mut self.warm_on, "WARM_HOOK");
         sync_bool_hook(env, "pdo_hook", h.pdo, &mut self.pdo_on, "PDO_HOOK");
-        let pps_u_path = env.cvchg_param_dir.join("pps_unlock_55w");
-        let pps_t_path = env.cvchg_param_dir.join("pps_ibat_target_ma");
+        let pps_u_path = env.opluschargeboost_param_dir.join("pps_unlock_55w");
+        let pps_t_path = env.opluschargeboost_param_dir.join("pps_ibat_target_ma");
         if pps_u_path.exists() && pps_t_path.exists() {
             let cur_u = parse_kernel_bool(&read_trimmed(&pps_u_path).unwrap_or_default());
             let cur_t = read_num_val(&pps_t_path);
@@ -593,7 +593,7 @@ impl HwReconciler {
             "SVOOC_WARM_HOOK",
         );
 
-        let sv_init_path = env.cvchg_param_dir.join("svooc_init_cap_ma");
+        let sv_init_path = env.opluschargeboost_param_dir.join("svooc_init_cap_ma");
         if sv_init_path.exists() {
             if h.svooc_init_cap_ma > 0 && svooc_canary_tripped(env) {
                 if !self.svooc_canary_logged {
@@ -789,7 +789,7 @@ impl HwReconciler {
                             } else {
                                 kernel_param_integrity_ok(
                                     self.last_hw_ma,
-                                    read_trimmed(&env.cvchg_param_dir.join(param)).as_deref(),
+                                    read_trimmed(&env.opluschargeboost_param_dir.join(param)).as_deref(),
                                 )
                             }
                         }
@@ -918,15 +918,15 @@ impl Controller {
     pub(crate) fn new(env: SysEnv) -> Self {
         let _ = fs::create_dir_all(&env.log_dir);
         let _ = fs::create_dir_all(env.mod_dir.join("logs"));
-        let log_csv = env.log_dir.join(format!("cvchg-run-{}.csv", epoch_secs()));
+        let log_csv = env.log_dir.join(format!("opluschargeboost-run-{}.csv", epoch_secs()));
         let conf_meta = file_meta_sig(&env.conf_path);
         let (cfg, policy) = load_config_and_policy(&env);
         let caps = PlatformCaps::probe(&env);
-        let (engine, init_logs) = ControlEngine::new(cfg, policy, caps, cvchg_loaded(&env));
+        let (engine, init_logs) = ControlEngine::new(cfg, policy, caps, opluschargeboost_loaded(&env));
         for line in init_logs {
             log_line(&line);
         }
-        let initial_plug_ktime_s = std::env::var("CVCHG_PLUG_KTIME_S")
+        let initial_plug_ktime_s = std::env::var("OPLUSCHARGEBOOST_PLUG_KTIME_S")
             .ok()
             .and_then(|s| s.trim().parse::<f64>().ok())
             .filter(|v| v.is_finite() && *v >= 0.0);
@@ -954,7 +954,7 @@ impl Controller {
         for entry in entries.flatten() {
             let p = entry.path();
             let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            if p != self.log_csv && p.is_file() && name.starts_with("cvchg-run-") && name.ends_with(".csv") {
+            if p != self.log_csv && p.is_file() && name.starts_with("opluschargeboost-run-") && name.ends_with(".csv") {
                 let n = fs::read_to_string(&p).map_or(0, |s| s.lines().count());
                 if n <= 2 {
                     let _ = fs::remove_file(&p);
@@ -1022,7 +1022,7 @@ impl Controller {
         }
         self.conf_meta = cur_meta;
         let (cfg, new_policy) = load_config_and_policy(&self.env);
-        let events = self.engine.apply_config_update(cfg, new_policy, now_ms(), cvchg_loaded(&self.env));
+        let events = self.engine.apply_config_update(cfg, new_policy, now_ms(), opluschargeboost_loaded(&self.env));
         self.handle_events(events);
     }
 
@@ -1089,18 +1089,18 @@ impl Controller {
         });
         let (plc_on, plc_status) = plc_bypass_status(&self.env);
         // Single-read per-tick sysfs snapshots shared by both decision parsing and 60s health logs.
-        let warm_stat_raw = read_trimmed(&self.env.cvchg_param_dir.join("warm_stat"));
-        let svooc_stat_raw = read_trimmed(&self.env.cvchg_param_dir.join("svooc_stat"));
-        let pps_unlock_stat_raw = read_trimmed(&self.env.cvchg_param_dir.join("pps_unlock_stat"));
+        let warm_stat_raw = read_trimmed(&self.env.opluschargeboost_param_dir.join("warm_stat"));
+        let svooc_stat_raw = read_trimmed(&self.env.opluschargeboost_param_dir.join("svooc_stat"));
+        let pps_unlock_stat_raw = read_trimmed(&self.env.opluschargeboost_param_dir.join("pps_unlock_stat"));
         let warm_stat = warm_stat_raw.as_deref().and_then(parse_warm_stat);
         let svooc_stat = svooc_stat_raw.as_deref().and_then(parse_svooc_stat);
         let pps_unlock_stat = pps_unlock_stat_raw
             .as_deref()
             .and_then(parse_pps_unlock_stat);
         let health = self.engine.needs_health_check(now).then(|| HealthSample {
-            puc_stat: read_trimmed(&self.env.cvchg_param_dir.join("puc_stat")),
+            puc_stat: read_trimmed(&self.env.opluschargeboost_param_dir.join("puc_stat")),
             warm_stat_raw,
-            pdo_stat: read_trimmed(&self.env.cvchg_param_dir.join("pdo_stat")),
+            pdo_stat: read_trimmed(&self.env.opluschargeboost_param_dir.join("pdo_stat")),
             svooc_stat_raw,
             pps_unlock_stat_raw,
             ladder_mode: self.rec.ladder_mode,
@@ -1110,7 +1110,7 @@ impl Controller {
             pps_unlock_on: self.rec.pps_unlock_on,
             svooc_full_on: self.rec.svooc_full_on,
             svooc_warm_on: self.rec.svooc_warm_on,
-            svooc_init_cap_ma: read_num_val(&self.env.cvchg_param_dir.join("svooc_init_cap_ma")),
+            svooc_init_cap_ma: read_num_val(&self.env.opluschargeboost_param_dir.join("svooc_init_cap_ma")),
             shell_inject_on: self.rec.shell_inject.is_active(),
         });
         let night_active = self.engine.cfg.night_thermal_enable == 1
@@ -1131,7 +1131,7 @@ impl Controller {
             svooc_stat,
             tfg_stat: read_tfg_stat(&self.env),
             pps_unlock_stat,
-            cvchg_loaded: cvchg_loaded(&self.env),
+            opluschargeboost_loaded: opluschargeboost_loaded(&self.env),
             plc_on,
             plc_status,
             ht_hold_exists: ht_hold_exists(&self.env),
@@ -1274,7 +1274,7 @@ impl Controller {
         self.log_timer_reset_start(reason);
 
         if let CurrentActuator::Votable(node) = tr_proto.current_actuator() {
-            if self.rec.pdo_on || self.env.cvchg_param_dir.join("pdo_hook").exists() {
+            if self.rec.pdo_on || self.env.opluschargeboost_param_dir.join("pdo_hook").exists() {
                 let _ = cv_set(&self.env, "pdo_hook", "0");
                 self.rec.pdo_on = false;
             }
@@ -1344,7 +1344,7 @@ impl Controller {
 
         self.restore_temp_proto_disable();
         let done_ev = self.engine.finish_timer_reset(
-            latest_batt, now_ms(), renego_ok, pulse_ms, poll, cvchg_loaded(&self.env),
+            latest_batt, now_ms(), renego_ok, pulse_ms, poll, opluschargeboost_loaded(&self.env),
         );
         self.handle_events(done_ev);
         true
@@ -1513,7 +1513,7 @@ impl Controller {
                 false,
                 exit_ms,
                 (exit_ms / 1000) as u32,
-                cvchg_loaded(&self.env),
+                opluschargeboost_loaded(&self.env),
             );
             self.handle_events(done_ev);
             return false;
@@ -1545,7 +1545,7 @@ impl Controller {
             renego_ok,
             total_ms,
             (poll_ms / 1000) as u32,
-            cvchg_loaded(&self.env),
+            opluschargeboost_loaded(&self.env),
         );
         self.handle_events(done_ev);
         true
@@ -1581,6 +1581,7 @@ impl Controller {
     }
 
     fn cleanup(&mut self) {
+        crate::thermal_rewrite::cleanup(&self.env);
         self.rec.clear_hooks(&self.env, false);
         if self.cleanup_done {
             return;
@@ -1684,7 +1685,7 @@ impl Controller {
         let (init_hw, init_ev) = self.engine.init_session(&StartupObs {
             now_ms: now_ms(),
             dry_run: self.env.dry_run,
-            cvchg_loaded: cvchg_loaded(&self.env),
+            opluschargeboost_loaded: opluschargeboost_loaded(&self.env),
             init_temp: read_battery_log(&self.env).map(|b| b.batt_temp),
             ht_hold_exists: ht_hold_exists(&self.env),
             plc_on,
@@ -1695,9 +1696,19 @@ impl Controller {
         self.rec.reconcile(&self.env, &mut self.engine, init_hw, now_ms());
         self.handle_events(init_ev);
         self.write_state_file();
+        let mut thermal_rt = crate::thermal_rewrite::ThermalRewriteRt::default();
+        let mut tick_n: u64 = 0;
 
         while !STOP_REQUESTED.load(Ordering::Relaxed) {
             self.run_tick_housekeeping();
+            tick_n += 1;
+            if tick_n % 5 == 1 {
+                let (cfg, _) = crate::config::load_config_and_policy(&self.env);
+                let charging = crate::sys::read_battery_log(&self.env)
+                    .is_some_and(|b| b.wired_online == 1 || b.ibat_raw < -50);
+                let thermal_cfg = crate::thermal_rewrite::ThermalRewriteCfg::from_config(&cfg);
+                crate::thermal_rewrite::tick(&self.env, &thermal_cfg, &mut thermal_rt, charging);
+            }
             let obs = self.sample_tick_obs();
             let out = self.engine.step_tick(&obs);
             let (exit_code, sleep_ms) = (out.exit_code, out.sleep_ms);
@@ -1727,7 +1738,7 @@ impl Drop for Controller {
 }
 
 pub fn run_controller(env: SysEnv) -> i32 {
-    // Direct `cvchg run` calls (and a service child after a late backend loss)
+    // Direct `opluschargeboost run` calls (and a service child after a late backend loss)
     // must not reach thermal/voter writers without the same runtime gate.
     if let Err(reason) = check_platform_support(&env) {
         log_line(&format!(
@@ -1738,7 +1749,7 @@ pub fn run_controller(env: SysEnv) -> i32 {
     }
     install_signal_handlers();
     let md = env.mod_dir.to_string_lossy().into_owned();
-    let Some(_lock) = InstanceLock::acquire(env.cvchg_lock_dir(), &md) else {
+    let Some(_lock) = InstanceLock::acquire(env.opluschargeboost_lock_dir(), &md) else {
         return 42;
     };
     let mut ctl = Controller::new(env);

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// cvchg — Oplus-family multi-device constant-voltage charging controller (Rust).
+// opluschargeboost — Oplus-family multi-device constant-voltage charging controller (Rust).
 // Architecture inspired by mingzun09/op13-cvchg (GPL-2.0-only).
 
 mod adv_info;
 mod bundle;
+mod charge_accel;
 mod config;
 mod control;
 mod device;
@@ -13,6 +14,7 @@ mod power;
 mod session_log;
 mod service;
 mod sys;
+mod thermal_rewrite;
 mod units;
 mod uv_unlock;
 mod vot;
@@ -30,22 +32,22 @@ use crate::webui::dispatch_webui;
 
 fn usage_text() -> String {
     format!(
-        "cvchg {} — Oplus-family multi-device constant-voltage charging controller\n\
+        "opluschargeboost {} — Oplus-family multi-device constant-voltage charging controller\n\
          Usage:\n  \
-           cvchg run              Run constant-voltage & thermal controller\n  \
-           cvchg wait [0|1]       Zero-polling netlink USB plug listener (default 1)\n  \
-           cvchg service          Boot daemon (multi-KMI insmod + wait + run + failsafe guard)\n  \
-           cvchg service-daemon   Spawn detached background service daemon (reparented)\n  \
-           cvchg post-fs-data     Early boot stale state cleanup\n  \
-           cvchg uninstall        Stop service, restore nodes/hooks, rmmod\n  \
-           cvchg recon            Read-only hardware, topology, FV & GKI CRC reconnaissance\n  \
-           cvchg bundle [csv]     Export sanitized diagnostic .zip bundle to EXPORT_DIR\n  \
-           cvchg check-platform   Verify Oplus voter, A17 direct-cap, or generic power_supply route (install gate)\n  \
-           cvchg init-conf        Generate device-calibrated default cvchg.conf\n  \
-           cvchg check-conf       Read-only safety check of cvchg.conf against active device policy\n  \
-           cvchg webui <cmd> ...  WebUI backend CLI (status/nodes/diag/set_conf/...)\n  \
-           cvchg --version        Print version\n  \
-           cvchg --help           Show this help\n",
+           opluschargeboost run              Run constant-voltage & thermal controller\n  \
+           opluschargeboost wait [0|1]       Zero-polling netlink USB plug listener (default 1)\n  \
+           opluschargeboost service          Boot daemon (multi-KMI insmod + wait + run + failsafe guard)\n  \
+           opluschargeboost service-daemon   Spawn detached background service daemon (reparented)\n  \
+           opluschargeboost post-fs-data     Early boot stale state cleanup\n  \
+           opluschargeboost uninstall        Stop service, restore nodes/hooks, rmmod\n  \
+           opluschargeboost recon            Read-only hardware, topology, FV & GKI CRC reconnaissance\n  \
+           opluschargeboost bundle [csv]     Export sanitized diagnostic .zip bundle to EXPORT_DIR\n  \
+           opluschargeboost check-platform   Verify Oplus voter, A17 direct-cap, or generic power_supply route (install gate)\n  \
+           opluschargeboost init-conf        Generate device-calibrated default opluschargeboost.conf\n  \
+           opluschargeboost check-conf       Read-only safety check of opluschargeboost.conf against active device policy\n  \
+           opluschargeboost webui <cmd> ...  WebUI backend CLI (status/nodes/diag/set_conf/...)\n  \
+           opluschargeboost --version        Print version\n  \
+           opluschargeboost --help           Show this help\n",
         MODULE_VERSION
     )
 }
@@ -118,7 +120,7 @@ fn main() -> ExitCode {
                             if gs.node.is_empty() { "none" } else { &gs.node },
                             env.voter.mode_str(),
                         );
-                        println!("platform gate ok: route=generic-sysfs (power_supply telemetry, lower-only current cap, no cvchg.ko)");
+                        println!("platform gate ok: route=generic-sysfs (power_supply telemetry, lower-only current cap, no opluschargeboost.ko)");
                     }
                 }
                 0
@@ -156,7 +158,7 @@ fn main() -> ExitCode {
             code
         }
         "--version" | "-V" | "version" => {
-            println!("cvchg {} (Rust / Oplus multi-device)", MODULE_VERSION);
+            println!("opluschargeboost {} (Rust / Oplus multi-device)", MODULE_VERSION);
             0
         }
         "--help" | "-h" | "help" => {

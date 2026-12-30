@@ -34,7 +34,7 @@ describe('CSV session records view', () => {
   });
 
   it('filters 1-row sessions by default and reveals them when toggle is switched off', async () => {
-    const diag = 'RESULT=ok\nCSV=cvchg-run-1767001000.csv|1\n---BEGIN---\nlog\n';
+    const diag = 'RESULT=ok\nCSV=opluschargeboost-run-1767001000.csv|1\n---BEGIN---\nlog\n';
     render(<App initialStatus={createMockStatus('voter')} initialTab="records" executor={makeExecutor({}, diag, defaultCsvRead())} pollIntervalMs={0} />);
     expect(await screen.findByText('暂无充电会话记录')).toBeTruthy();
     expect(screen.queryByRole('option', { name: /1767001000/ })).toBeNull();
@@ -45,11 +45,11 @@ describe('CSV session records view', () => {
 
   it('export and delete flow runs commands and confirms via Dialog', async () => {
     const calls: string[] = [];
-    render(<App initialStatus={createMockStatus('voter')} initialTab="records" executor={makeExecutor({}, 'RESULT=ok\nCSV=cvchg-run-1767000000.csv|3\nCSV=cvchg-run-1766999000.csv|5\n---BEGIN---\nlog\n', defaultCsvRead(), calls)} pollIntervalMs={0} />);
+    render(<App initialStatus={createMockStatus('voter')} initialTab="records" executor={makeExecutor({}, 'RESULT=ok\nCSV=opluschargeboost-run-1767000000.csv|3\nCSV=opluschargeboost-run-1766999000.csv|5\n---BEGIN---\nlog\n', defaultCsvRead(), calls)} pollIntervalMs={0} />);
     expect(await screen.findByText('76.8 W')).toBeTruthy();
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: '导出 CSV' }));
-    await waitFor(() => expect(calls.some((c) => c.includes("webui export csv 'cvchg-run-1767000000.csv'"))).toBe(true));
+    await waitFor(() => expect(calls.some((c) => c.includes("webui export csv 'opluschargeboost-run-1767000000.csv'"))).toBe(true));
     expect(await screen.findByText(/CSV 已导出到 Download/)).toBeTruthy();
 
     // Active session must be protected from deletion
@@ -58,7 +58,7 @@ describe('CSV session records view', () => {
 
     // Switch to a historical session and delete it via confirmation dialog
     const select = screen.getByRole('combobox', { name: '选择充电会话' }) as HTMLSelectElement;
-    const opts = Array.from(select.options).map((o) => o.value).filter((v) => v && v !== 'cvchg-run-1767000000.csv');
+    const opts = Array.from(select.options).map((o) => o.value).filter((v) => v && v !== 'opluschargeboost-run-1767000000.csv');
     expect(opts.length).toBeGreaterThan(0);
     await user.selectOptions(select, opts[0]);
     const histDelete = screen.getByRole('button', { name: '删除会话' }) as HTMLButtonElement;

@@ -226,7 +226,7 @@ pub const fn ibat_to_ibus_ma(ibat_ma: i64, cell_series: u8, v_high_ok: bool) -> 
     series.cell_to_bus(CellMa(ibat_ma), v_high_ok).0
 }
 
-/// Parsed kernel `/sys/module/cvchg/parameters/warm_stat` (15-col extended or legacy 11-col).
+/// Parsed kernel `/sys/module/opluschargeboost/parameters/warm_stat` (15-col extended or legacy 11-col).
 /// Format: `u_ok u_cap u_act u_orig p_ok p_cap p_act p_orig calls patched skipped [u_tgt u_hi p_tgt p_hi]`
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WarmStat {
@@ -328,11 +328,11 @@ pub fn parse_warm_stat(raw: &str) -> Option<WarmStat> {
 }
 
 pub fn read_warm_stat(env: &SysEnv) -> Option<WarmStat> {
-    let raw = read_trimmed(&env.cvchg_param_dir.join("warm_stat"))?;
+    let raw = read_trimmed(&env.opluschargeboost_param_dir.join("warm_stat"))?;
     parse_warm_stat(&raw)
 }
 
-/// Parsed kernel `/sys/module/cvchg/parameters/svooc_stat` (18-col ABI=7, or legacy 19/16/13-col).
+/// Parsed kernel `/sys/module/opluschargeboost/parameters/svooc_stat` (18-col ABI=7, or legacy 19/16/13-col).
 /// ABI=7 format: `curr_ok full_ok warm_ok ap_seen req_lvl cp_fault curr_patched full_blocked warm_cap warm_act warm_orig warm_tgt warm_hi pcc_bypass vphy_warm_act txbuff_ok init_orig init_sent`
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SvoocStat {
@@ -446,11 +446,11 @@ pub fn parse_svooc_stat(raw: &str) -> Option<SvoocStat> {
 }
 
 pub fn read_svooc_stat(env: &SysEnv) -> Option<SvoocStat> {
-    let raw = read_trimmed(&env.cvchg_param_dir.join("svooc_stat"))?;
+    let raw = read_trimmed(&env.opluschargeboost_param_dir.join("svooc_stat"))?;
     parse_svooc_stat(&raw)
 }
 
-/// Read-only battery protection-board fuel-gauge die temperature (`T_FG`) reported by `cvchg.ko`.
+/// Read-only battery protection-board fuel-gauge die temperature (`T_FG`) reported by `opluschargeboost.ko`.
 /// Format: `ok temp01 seq` (`temp01` in 0.1°C, e.g. `750` = 75.0°C; OEM `TFG_VOTER` hard-cuts at 80.0°C).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TfgStat {
@@ -475,11 +475,11 @@ pub fn parse_tfg_stat(raw: &str) -> Option<TfgStat> {
 }
 
 pub fn read_tfg_stat(env: &SysEnv) -> Option<TfgStat> {
-    let raw = read_trimmed(&env.cvchg_param_dir.join("tfg_stat"))?;
+    let raw = read_trimmed(&env.opluschargeboost_param_dir.join("tfg_stat"))?;
     parse_tfg_stat(&raw)
 }
 
-/// Parsed kernel `/sys/module/cvchg/parameters/pps_unlock_stat` (8-col ABI>=10).
+/// Parsed kernel `/sys/module/opluschargeboost/parameters/pps_unlock_stat` (8-col ABI>=10).
 /// Format: `scan_ok captured active orig_ma cur_ma target_ma canary patched`
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PpsUnlockStat {
@@ -507,20 +507,20 @@ impl PpsUnlockStat {
 }
 
 /// Single source of truth for whether runtime 55W PPS unlock is verified active for this tick/status.
-/// Fail-closed whenever `PPS_ENABLE=0`, `PPS_55W_UNLOCK=0`, SKU is not unlockable, `cvchg.ko` is absent,
+/// Fail-closed whenever `PPS_ENABLE=0`, `PPS_55W_UNLOCK=0`, SKU is not unlockable, `opluschargeboost.ko` is absent,
 /// or kernel `pps_unlock_stat` has not verified active OCP alignment without canary trip.
 pub fn pps_55w_unlock_active(
     chgtype: i64,
     cfg: &Config,
     policy: &DevicePolicy,
-    cvchg_loaded: bool,
+    opluschargeboost_loaded: bool,
     stat: Option<PpsUnlockStat>,
 ) -> bool {
     chgtype == FastProto::Pps.chgtype()
         && cfg.pps_enable == 1
         && cfg.pps_55w_unlock == 1
         && policy.pps_55w_unlockable
-        && cvchg_loaded
+        && opluschargeboost_loaded
         && stat.is_some_and(|st| st.is_ready_for_target(policy.pps_ibat_over_target_ma()))
 }
 

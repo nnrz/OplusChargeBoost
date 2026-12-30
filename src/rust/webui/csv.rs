@@ -17,7 +17,7 @@ use crate::sys::{
 use super::err_out;
 
 pub fn validate_csv_name(bn: &str) -> bool {
-    let stem = if let Some(rest) = bn.strip_prefix("cvchg-run-") {
+    let stem = if let Some(rest) = bn.strip_prefix("opluschargeboost-run-") {
         if let Some(s) = rest.strip_suffix(".csv.gz") {
             s
         } else if let Some(s) = rest.strip_suffix(".csv") {

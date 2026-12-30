@@ -8,7 +8,7 @@ import DeviceIdentityCard from '@/components/DeviceIdentityCard';
 import { useApp } from '@/app-context';
 import {
   num, PROTO_MAP, VOTER_PHASE_MAP, a17PhaseInfo, genericPhaseInfo,
-  parseA17Stat, parseA17FullStat, describeUvStatus,
+  parseA17Stat, parseA17FullStat, describeUvStatus, type KvMap,
 } from '@/lib/parsers';
 
 function grid3(items: Array<{ label: string; value: string; sub?: string; tone?: 'neutral' | 'success' | 'info' | 'warning' | 'danger' }>) {
@@ -22,6 +22,33 @@ function grid3(items: Array<{ label: string; value: string; sub?: string; tone?:
         </div>
       ))}
     </div>
+  );
+}
+
+
+function ThermalAccelCard({ d }: { d: KvMap }) {
+  const mode = d.THERMAL_REWRITE_MODE ?? '1';
+  const modeText = mode === '2' ? '始终开启' : mode === '0' ? '关闭' : '仅充电';
+  const realT = d.THERMAL_SPOOF_REAL_BATT ? (num(d.THERMAL_SPOOF_REAL_BATT, 0) / 10).toFixed(1) + ' °C' : '—';
+  const targetT = num(d.THERMAL_SPOOF_TARGET_BATT, 0).toFixed(0) + ' °C';
+  const overlay = d.THERMAL_OVERLAY_STATE || 'none';
+  const scopes = d.THERMAL_SPOOF_SCOPES || '';
+  return (
+    <Card title="温控改写与充电加速" action={<Badge tone={mode === '0' ? 'neutral' : d.THERMAL_WALL_LATCHED === '1' ? 'warning' : 'success'} dot pill>{modeText}</Badge>}>
+      {grid3([
+        { label: '温控改写模式', value: modeText, sub: 'THERMAL_REWRITE_MODE=' + mode },
+        { label: '生效作用域', value: scopes || '未生效', sub: d.THERMAL_SPOOF_ACTIVE === '1' ? '伪装已挂载' : '无伪装' },
+        { label: '真实电池温度', value: realT, sub: '安全墙 ' + num(d.THERMAL_REAL_STOP, 44) + ' °C' },
+        { label: '电池伪装目标', value: targetT, sub: d.THERMAL_SPOOF_BATT_ON === '1' ? '已伪装' : '未伪装' },
+        { label: '温控配置覆盖层', value: overlay, sub: (d.THERMAL_OVERLAY_MOUNTED || '0') + ' / ' + (d.THERMAL_OVERLAY_COUNT || '0') + ' 个文件' },
+        { label: '安全墙锁存', value: d.THERMAL_WALL_LATCHED === '1' ? '已触发' : '正常', sub: '真实温度超限时撤销伪装' },
+      ])}
+      <div className="statPills">
+        <span>亮屏快充：<Badge size="sm" tone={d.SCREEN_FC_WAY ? 'success' : 'neutral'}>{d.SCREEN_FC_WAY || '未接管'}</Badge>{d.SCREEN_FC_TARGET_MA ? <span className="monoChip">目标 {d.SCREEN_FC_TARGET_MA} mA</span> : null}</span>
+        <span>降流解锁：<Badge size="sm" tone={d.COOL_DOWN_APPLIED === '1' ? 'success' : 'neutral'}>{d.COOL_DOWN_APPLIED === '1' ? '已写入 cool_down=0' : '未触发'}</Badge><span className="monoChip">cool_down={d.COOL_DOWN || '—'}</span></span>
+        <span className="monoChip">SCREEN_ON={d.SCREEN_ON || '—'}</span>
+      </div>
+    </Card>
   );
 }
 
@@ -103,9 +130,12 @@ function OverviewContent() {
             { label: 'UI / 电池 SOC', value: (d.UI_SOC || '—') + '% / ' + (d.BATT_SOC || '—') + '%' },
             { label: 'VBUS 电压', value: (num(d.VBUS_MV, 0) / 1000).toFixed(2) + ' V' },
             { label: '适配器功率', value: adpW + ' W' },
+            { label: '充电协议', value: PROTO_MAP[ct] || ('协议 ' + (ct || '—')), sub: 'CHARGE_TYPE=' + (ct || '—') },
+            { label: '屏幕状态', value: d.SCREEN_ON === '1' ? '亮屏' : '息屏', sub: 'SCREEN_ON=' + (d.SCREEN_ON || '—') },
           ])}
           <p className="serviceLine">{svcPid > 0 ? '直连守护运行中 · 每 2s 校准上限 (PID ' + svcPid + ')' : '直连守护未运行'} · HT_HOLD={d.HT_HOLD || '0'}</p>
         </Card>
+        <ThermalAccelCard d={d} />
       </div>
     );
   }
@@ -142,9 +172,12 @@ function OverviewContent() {
               { label: '电池温度', value: battT + ' °C' },
             ]),
             { label: 'VBUS / 在线', value: (num(d.VBUS_MV, 0) / 1000).toFixed(2) + ' V · ' + (d.WIRED_ONLINE === '1' ? '已接入' : '未接入') },
+            { label: '充电协议', value: PROTO_MAP[d.CHARGE_TYPE || '0'] || ('协议 ' + (d.CHARGE_TYPE || '—')), sub: 'CHARGE_TYPE=' + (d.CHARGE_TYPE || '—') },
+            { label: '屏幕状态', value: d.SCREEN_ON === '1' ? '亮屏' : '息屏' },
           ])}
           <p className="monoFoot">CTL_PHASE={d.CTL_PHASE || '—'} · CHARGE_TYPE={d.CHARGE_TYPE || '—'} · WIRED_ONLINE={d.WIRED_ONLINE || '—'}</p>
         </Card>
+        <ThermalAccelCard d={d} />
       </div>
     );
   }
@@ -181,6 +214,8 @@ function OverviewContent() {
           ...(dualCell ? [{ label: '副电池温度', value: subBattText, sub: 'SUB_BATT_TEMP' }] : []),
           { label: '壳体温度', value: shellT + ' °C', sub: 'SHELL_TEMP' },
           { label: 'SOC (UI / 电芯)', value: (d.UI_SOC || '—') + '% / ' + (d.BATT_SOC || '—') + '%' },
+          { label: '充电协议', value: protoLabel, sub: 'CHARGE_TYPE=' + (d.CHARGE_TYPE || '—') },
+          { label: '屏幕状态', value: d.SCREEN_ON === '1' ? '亮屏' : '息屏', sub: 'SCREEN_ON=' + (d.SCREEN_ON || '—') },
         ])}
       </Card>
 
@@ -194,6 +229,8 @@ function OverviewContent() {
           { label: 'UV 关机电压', value: (d.UV_EFF_SHUTDOWN_MV || '—') + ' mV', sub: uv.pill },
         ])}
       </Card>
+
+      <ThermalAccelCard d={d} />
 
       <Card title="活跃钩子与健康度">
         <div className="badgeWrap">

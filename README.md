@@ -1,4 +1,4 @@
-# 恒压充电控制 cvchg（全机型通用充电模块）
+# OplusChargeBoost
 
 > **原作者**：枫落1911 ｜ **二改**：By 叶子（模块署名 `枫落1911（二改By叶子）`）
 
@@ -14,8 +14,8 @@
 模块安装期与服务启动时按固定优先级自动选择路线，无需手动指定机型：
 
 1. **oplus-votable 闭环调压（`voter`）**：设备具备可写 `oplus-votable`（procfs 或已挂载可写 debugfs）及完整安全节点时，使用恒压 / 闭环温控加速方案（UFCS、SVOOC、PPS 自适应功率、夜间温控、PPS 55W 运行期解锁、Mode A1 关机电压解容与曲线尾段续记）。
-2. **5.15 SVOOC 直连限流（`a17-svooc-cap-only`）**：当有线 voter 不可用、且内核 KMI 精确为 `5.15-android13-8-4k` 时，通过精确匹配的 `cvchg.ko` 探针在 `set_fastchg_current` 处向下限制 SVOOC 电流上限（只降不升，不做恒压反馈闭环），支持高温退回原厂滞回保护，以及默认关闭的低电流满充保护（6 秒租约自动失效）。
-3. **通用标准 sysfs（`generic-sysfs`）**：其他不支持 `oplus_chg_v2` 的设备使用标准 `/sys/class/power_supply` 读取电压、电流、电量与温度。若探测到白名单内的可写标准限流节点，可按 `GENERIC_CAP_MA` 向下限流并在关闭/拔线/高温/停服时恢复原值；没有安全可写节点时自动只读监控与记录，**不加载 `cvchg.ko`、不修改私有充电节点**。
+2. **5.15 SVOOC 直连限流（`a17-svooc-cap-only`）**：当有线 voter 不可用、且内核 KMI 精确为 `5.15-android13-8-4k` 时，通过精确匹配的 `opluschargeboost.ko` 探针在 `set_fastchg_current` 处向下限制 SVOOC 电流上限（只降不升，不做恒压反馈闭环），支持高温退回原厂滞回保护，以及默认关闭的低电流满充保护（6 秒租约自动失效）。
+3. **通用标准 sysfs（`generic-sysfs`）**：其他不支持 `oplus_chg_v2` 的设备使用标准 `/sys/class/power_supply` 读取电压、电流、电量与温度。若探测到白名单内的可写标准限流节点，可按 `GENERIC_CAP_MA` 向下限流并在关闭/拔线/高温/停服时恢复原值；没有安全可写节点时自动只读监控与记录，**不加载 `opluschargeboost.ko`、不修改私有充电节点**。
 
 ## 界面与功能亮点
 
@@ -25,9 +25,20 @@
 - **充电会话曲线**：所有路线均持续生成会话 CSV，支持实时刷新、多指标曲线切换、空会话过滤与清理、导出到 Download 与删除。
 - **安全边界**：不刷分区、不改 `dtbo`、不修改原厂驱动镜像；高温达到上限、拔线、停服或卸载自动交还原厂充电策略。
 
+## 温控改写加速（QuickCharge 风格，可选）
+
+- 移植自 [XiaohaoQvQ/QuickCharge](https://github.com/XiaohaoQvQ/QuickCharge) 的温控改写思路（**不含刷新率改写**）：通过 bind 挂载伪装 thermal_zone 温度、power_supply/battery 温度与 uevent TEMP，并覆盖改写厂商温控配置（`sys_high_temp_protect_*.xml`、`sys_thermal_control_config*.xml`、`sys_thermal_config.xml`、`devices_config.json`、`QEGA_Config.txt`、`charging_*.txt`）。
+- 三态模式 `THERMAL_REWRITE_MODE`：`0` 关闭 / `1` 仅充电时开启（默认） / `2` 始终开启；真实电池温度达到 `THERMAL_REAL_STOP`（默认 44°C）时自动撤销电池伪装，回落 1°C 恢复。
+- A17 直连路线额外支持 **亮屏快充**（`SCREEN_FAST_CHARGE`：`ignore_screen_state` 或 FCC 回写）与 **降流解锁**（`COOL_DOWN_UNLOCK`：`cool_down=0` + 20s 复查 + 失败退避）。
+- 警告：温度伪装会让系统显示温度低于实际温度，存在过热风险；异常发热请将模式设为 `0`。详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
+
+## 界面风格（COUI）
+
+WebUI 采用 COUI（ColorOS 17「凝光视效」）设计语言：`#0080FF` 蓝色强调色、`#F0F1F2` / `#000000` 页面底色、28px 卡片圆角、胶囊控件、分层顶部渐变模糊与卡片高光/按压动效。设计 token 移植自 [ItosEO/COUI-Kit](https://github.com/ItosEO/COUI-Kit)（MPL-2.0）；COUI-Kit 为 Android Jetpack Compose 库，本 WebUI 为 React 实现，仅移植设计语言。
+
 ## 安装与更新
 
-1. 前往 [Releases](https://github.com/nnrz/op13-cvchg/releases) 下载最新的 `cvchg-universal-*.zip`。
+1. 前往 [Releases](https://github.com/nnrz/op13-cvchg/releases) 下载最新的 `opluschargeboost-universal-*.zip`。
 2. 在 KernelSU 或 Magisk 中刷入并重启手机。
 3. 模块默认内置更新源 `updateJson`，后续正式版发布可在管理器中检查更新。
 
@@ -41,21 +52,21 @@ Cargo.toml             纯 std 零外部 crate 的 Rust 工程清单
 abi/                   特定 GKI 符号 CRC 覆盖表（云端 CI 用）
 release-notes/         当前版本的 Release 说明文件
 src/
-  ├── cvchg.c          内核辅助模块源码（仅 5.15 直连 KMI 与 6.1+ voter 路线使用）
-  ├── cvchg.symvers    默认符号 CRC 表
+  ├── opluschargeboost.c          内核辅助模块源码（仅 5.15 直连 KMI 与 6.1+ voter 路线使用）
+  ├── opluschargeboost.symvers    默认符号 CRC 表
   ├── rust/            静态主控与 WebUI 后端（device / generic / session_log / service / webui/ 等）
   └── build.sh         唯一构建、测试、门禁与打包脚本
 tools/gen_symvers.py   从 GKI abi.stg 生成 Module.symvers
 webui/                 React 19 + TypeScript + Vite + Arc 前端源码与 Vitest 测试
-产物/cvchg/            模块打包目录（webroot 由 webui/ 构建生成）
+产物/opluschargeboost/            模块打包目录（webroot 由 webui/ 构建生成）
 ```
 
 ### 本地构建命令
 
 ```bash
-./src/build.sh --webui-build      # 用 pnpm/Vite 构建 WebUI 到 产物/cvchg/webroot
+./src/build.sh --webui-build      # 用 pnpm/Vite 构建 WebUI 到 产物/opluschargeboost/webroot
 ./src/build.sh --webui-check      # 构建 WebUI 并跑离线门禁 + Vitest 单测
-./src/build.sh --rust             # cargo test + clippy + 交叉编译 AArch64 静态 bin/cvchg
+./src/build.sh --rust             # cargo test + clippy + 交叉编译 AArch64 静态 bin/opluschargeboost
 ./src/build.sh --all --pack       # 构建主控与 ko、过全部门禁并打包 zip
 ./src/build.sh --release-check    # 发版前版本与 release-notes 一致性校验
 ```

@@ -92,6 +92,24 @@ pub struct Config {
     pub uv_no_super_ps: u8,
     /// Generic sysfs route current cap in mA (`0` = read-only / disabled, else `300..=20000`).
     pub generic_cap_ma: i64,
+    /// QuickCharge-style thermal rewrite mode: 0 = off, 1 = charge-only, 2 = always.
+    pub thermal_rewrite_mode: u8,
+    /// Battery thermal-zone spoof target in °C (`0` = disabled, else `20..=40`).
+    pub thermal_batt_spoof: i64,
+    /// CPU/core thermal-zone spoof target in °C (`0` = disabled, else `20..=45`).
+    pub thermal_core_spoof: i64,
+    /// Non-core thermal-zone spoof target in °C (`0` = disabled, else `20..=60`).
+    pub thermal_noncore_spoof: i64,
+    /// Real battery temperature safety wall in °C (`38..=50`): above it the battery spoof is revoked.
+    pub thermal_real_stop: i64,
+    /// Enable vendor thermal config overlay rewrite (0/1).
+    pub thermal_overlay_enable: u8,
+    /// Offset added to charging curve tables in `charging_*.txt` (0..300).
+    pub thermal_curve_offset: i64,
+    /// Screen-on fast charge (`ignore_screen_state` or FCC vote writeback), A17 route only (0/1).
+    pub screen_fast_charge: u8,
+    /// `cool_down=0` unlock while charging, A17 route only (0/1).
+    pub cool_down_unlock: u8,
 }
 
 #[cfg(test)]
@@ -195,6 +213,15 @@ impl Config {
             uv_target_mv: 0,
             uv_no_super_ps: 1,
             generic_cap_ma: 0,
+            thermal_rewrite_mode: 1,
+            thermal_batt_spoof: 30,
+            thermal_core_spoof: 36,
+            thermal_noncore_spoof: 40,
+            thermal_real_stop: 44,
+            thermal_overlay_enable: 1,
+            thermal_curve_offset: 120,
+            screen_fast_charge: 1,
+            cool_down_unlock: 1,
         }
     }
 
@@ -311,6 +338,24 @@ impl Config {
             "UV_TARGET_MV" => self.uv_target_mv = parse_num(val)?,
             "UV_NO_SUPER_PS" => self.uv_no_super_ps = parse_bool(val)?,
             "GENERIC_CAP_MA" => self.generic_cap_ma = parse_num(val)?,
+            "THERMAL_REWRITE_MODE" => {
+                let n = parse_num(val)?;
+                if !(0..=2).contains(&n) {
+                    return Err(ConfError {
+                        code: "invalid_value",
+                        detail: key.to_string(),
+                    });
+                }
+                self.thermal_rewrite_mode = n as u8;
+            }
+            "THERMAL_BATT_SPOOF" => self.thermal_batt_spoof = parse_num(val)?,
+            "THERMAL_CORE_SPOOF" => self.thermal_core_spoof = parse_num(val)?,
+            "THERMAL_NONCORE_SPOOF" => self.thermal_noncore_spoof = parse_num(val)?,
+            "THERMAL_REAL_STOP" => self.thermal_real_stop = parse_num(val)?,
+            "THERMAL_OVERLAY_ENABLE" => self.thermal_overlay_enable = parse_bool(val)?,
+            "THERMAL_CURVE_OFFSET" => self.thermal_curve_offset = parse_num(val)?,
+            "SCREEN_FAST_CHARGE" => self.screen_fast_charge = parse_bool(val)?,
+            "COOL_DOWN_UNLOCK" => self.cool_down_unlock = parse_bool(val)?,
             _ => {
                 return Err(ConfError {
                     code: "unknown_key",
@@ -365,7 +410,7 @@ impl Config {
         Self::parse_file_for(path, &DevicePolicy::op13_baseline())
     }
 
-    /// Policy-driven fallback clamping for hand-edited or migrated `cvchg.conf`.
+    /// Policy-driven fallback clamping for hand-edited or migrated `opluschargeboost.conf`.
     /// Clamps missing/out-of-range values to `policy` (never hardcodes OP13 4560 mV / 4480 mV / 500).
     pub fn sanitize_for(&mut self, policy: &DevicePolicy) {
         let max_engage_t = MAX_SAFE_TEMP_01C;
@@ -549,6 +594,33 @@ impl Config {
         if self.generic_cap_ma != 0 && !(300..=20000).contains(&self.generic_cap_ma) {
             self.generic_cap_ma = 0;
         }
+        if self.thermal_rewrite_mode > 2 {
+            self.thermal_rewrite_mode = 1;
+        }
+        if self.thermal_batt_spoof != 0 && !(20..=40).contains(&self.thermal_batt_spoof) {
+            self.thermal_batt_spoof = 30;
+        }
+        if self.thermal_core_spoof != 0 && !(20..=45).contains(&self.thermal_core_spoof) {
+            self.thermal_core_spoof = 36;
+        }
+        if self.thermal_noncore_spoof != 0 && !(20..=60).contains(&self.thermal_noncore_spoof) {
+            self.thermal_noncore_spoof = 40;
+        }
+        if !(38..=50).contains(&self.thermal_real_stop) {
+            self.thermal_real_stop = 44;
+        }
+        if self.thermal_overlay_enable > 1 {
+            self.thermal_overlay_enable = 1;
+        }
+        if !(0..=300).contains(&self.thermal_curve_offset) {
+            self.thermal_curve_offset = 120;
+        }
+        if self.screen_fast_charge > 1 {
+            self.screen_fast_charge = 1;
+        }
+        if self.cool_down_unlock > 1 {
+            self.cool_down_unlock = 1;
+        }
     }
 
     #[cfg(test)]
@@ -605,6 +677,33 @@ impl Config {
         }
         if self.generic_cap_ma != 0 && !(300..=20000).contains(&self.generic_cap_ma) {
             return err("invalid_value", "GENERIC_CAP_MA");
+        }
+        if self.thermal_rewrite_mode > 2 {
+            return err("invalid_value", "THERMAL_REWRITE_MODE");
+        }
+        if self.thermal_batt_spoof != 0 && !(20..=40).contains(&self.thermal_batt_spoof) {
+            return err("invalid_value", "THERMAL_BATT_SPOOF");
+        }
+        if self.thermal_core_spoof != 0 && !(20..=45).contains(&self.thermal_core_spoof) {
+            return err("invalid_value", "THERMAL_CORE_SPOOF");
+        }
+        if self.thermal_noncore_spoof != 0 && !(20..=60).contains(&self.thermal_noncore_spoof) {
+            return err("invalid_value", "THERMAL_NONCORE_SPOOF");
+        }
+        if !(38..=50).contains(&self.thermal_real_stop) {
+            return err("invalid_value", "THERMAL_REAL_STOP");
+        }
+        if self.thermal_overlay_enable > 1 {
+            return err("invalid_value", "THERMAL_OVERLAY_ENABLE");
+        }
+        if !(0..=300).contains(&self.thermal_curve_offset) {
+            return err("invalid_value", "THERMAL_CURVE_OFFSET");
+        }
+        if self.screen_fast_charge > 1 {
+            return err("invalid_value", "SCREEN_FAST_CHARGE");
+        }
+        if self.cool_down_unlock > 1 {
+            return err("invalid_value", "COOL_DOWN_UNLOCK");
         }
         if self.ufcs_enable == 0 && self.vooc_enable == 0 && self.pps_enable == 0 {
             return err(
@@ -790,7 +889,7 @@ impl Config {
 
     pub fn emit_cfg_kv(&self) -> String {
         let mut s = String::with_capacity(1280);
-        let pairs: [(&str, i64); 57] = [
+        let pairs: [(&str, i64); 66] = [
             ("CFG_THERMAL_TARGET", self.thermal_target),
             ("CFG_DERATE_FLOOR_MA", self.derate_floor_ma),
             ("CFG_NIGHT_THERMAL_ENABLE", self.night_thermal_enable as i64),
@@ -848,6 +947,15 @@ impl Config {
             ("CFG_UV_TARGET_MV", self.uv_target_mv),
             ("CFG_UV_NO_SUPER_PS", self.uv_no_super_ps as i64),
             ("CFG_GENERIC_CAP_MA", self.generic_cap_ma),
+            ("CFG_THERMAL_REWRITE_MODE", self.thermal_rewrite_mode as i64),
+            ("CFG_THERMAL_BATT_SPOOF", self.thermal_batt_spoof),
+            ("CFG_THERMAL_CORE_SPOOF", self.thermal_core_spoof),
+            ("CFG_THERMAL_NONCORE_SPOOF", self.thermal_noncore_spoof),
+            ("CFG_THERMAL_REAL_STOP", self.thermal_real_stop),
+            ("CFG_THERMAL_OVERLAY_ENABLE", self.thermal_overlay_enable as i64),
+            ("CFG_THERMAL_CURVE_OFFSET", self.thermal_curve_offset),
+            ("CFG_SCREEN_FAST_CHARGE", self.screen_fast_charge as i64),
+            ("CFG_COOL_DOWN_UNLOCK", self.cool_down_unlock as i64),
         ];
         for (k, v) in pairs {
             s.push_str(k);
@@ -868,7 +976,7 @@ fn is_upper_ident(s: &str) -> bool {
     chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// Atomic synced comment-preserving in-place updater for cvchg.conf.
+/// Atomic synced comment-preserving in-place updater for opluschargeboost.conf.
 /// Caller holds or acquires conf_lock; if `already_locked` is false, acquires lock internally.
 pub fn conf_update_keys(env: &SysEnv, pairs: &[String], already_locked: bool) -> bool {
     if pairs.is_empty() {
@@ -1043,7 +1151,7 @@ fn parse_cell_series_from_str(content: &str) -> u8 {
     series
 }
 
-/// Load `cvchg.conf` and resolve `DevicePolicy` in one coherent pass (respecting `CELL_SERIES` override).
+/// Load `opluschargeboost.conf` and resolve `DevicePolicy` in one coherent pass (respecting `CELL_SERIES` override).
 pub fn load_config_and_policy(env: &SysEnv) -> (Config, DevicePolicy) {
     let raw = fs::read_to_string(&env.conf_path).unwrap_or_default();
     let series_ov = parse_cell_series_from_str(&raw);
@@ -1052,7 +1160,7 @@ pub fn load_config_and_policy(env: &SysEnv) -> (Config, DevicePolicy) {
     (cfg, policy)
 }
 
-/// Read-only safety validation for `cvchg check-conf` (never modifies `cvchg.conf`).
+/// Read-only safety validation for `opluschargeboost check-conf` (never modifies `opluschargeboost.conf`).
 /// Returns `(0, ok_line)` when clean, `(1, warnings)` when validation/FV safety issues are found,
 /// or `(2, error)` if the config file is missing/unreadable.
 pub fn check_conf_file(env: &SysEnv) -> (i32, String) {
@@ -1140,7 +1248,7 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
     };
 
     format!(
-        "# cvchg 配置（{} / {} / profile={} / 标定 FV={}mV — Rust 统一多机型恒压充电控制器）\n\
+        "# opluschargeboost 配置（{} / {} / profile={} / 标定 FV={}mV — Rust 统一多机型恒压充电控制器）\n\
          # 说明：默认统一接管 UFCS(15)、SVOOC(14) 与 PPS(8) 快充加速与闭环温控：\n\
          #       AP VOOCPHY 机型支持 SVOOC 去阶梯 100mA 恒压；高通 ADSP 机型支持 VOOC_CURR 温控+49.5°C 温区+T_FG 保护。\n\
          # 修改后通常 1~2s 热重载生效（通过 WebUI 保存自动同步）；\n\
@@ -1203,7 +1311,7 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          # FV_MAX 写入值（必须 >= SETPOINT）\n\
          FV_TARGET={fv_target}\n\
          \n\
-         # ---- 内核钩子（需加载 cvchg.ko；仅 ENGAGE 接管期、非高温、非 failsafe 时由控制器热同步置 1）----\n\
+         # ---- 内核钩子（需加载 opluschargeboost.ko；仅 ENGAGE 接管期、非高温、非 failsafe 时由控制器热同步置 1）----\n\
          # 1=接管期拦截内核 CHG_FULL_VOTER/CHG_FULL_COOL_VOTER/CHG_FULL_WARM_VOTER 满充票\n\
          FULL_HOOK_ENABLE={full_hook_enable}\n\
          # 钩子温度安全阀（0.1°C；>=此值立即关钩子，范围 300..{max_t}）\n\
@@ -1244,6 +1352,21 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          # UV_UNLOCK_ENABLE={uv_unlock_enable}\n\
          # UV_TARGET_MV={uv_target_mv}      # 0=自动取本机标称下限，或填写安全范围内的目标单芯 mV\n\
          # UV_NO_SUPER_PS={uv_no_super_ps}    # 1=启用解容时禁止 1% 自动进入超级省电\n\
+         \n\
+         # ---- 温控改写加速（移植自 XiaohaoQvQ/QuickCharge 的温控改写思路；不含刷新率改写）----\n\
+         # 警告：温度伪装会让系统看到的温度低于实际温度，存在过热风险；异常发热请把模式改为 0 并停用。\n\
+         # THERMAL_REWRITE_MODE: 0=关闭 1=仅充电时开启 2=始终开启（默认 1）\n\
+         # 作用：bind 挂载伪装 thermal_zone 温度、power_supply/uevent 温度并覆盖厂商温控配置，\n\
+         #       让 ColorOS 温控/充电策略允许更高充电电流；哨兵电池温区保持真实读数用于安全墙。\n\
+         THERMAL_REWRITE_MODE={thermal_rewrite_mode}\n\
+         # THERMAL_BATT_SPOOF={thermal_batt_spoof}   # 电池温度伪装目标 °C（0=关闭，20..40）\n\
+         # THERMAL_CORE_SPOOF={thermal_core_spoof}   # CPU/核心温区伪装目标 °C（0=关闭，20..45）\n\
+         # THERMAL_NONCORE_SPOOF={thermal_noncore_spoof}   # 其他非核心温区伪装目标 °C（0=关闭，20..60）\n\
+         # THERMAL_REAL_STOP={thermal_real_stop}   # 真实电池温度安全墙 °C（38..50；达到即撤销电池伪装，回落 1°C 恢复）\n\
+         # THERMAL_OVERLAY_ENABLE={thermal_overlay_enable}   # 是否改写厂商温控配置（1=开，0=关）\n\
+         # THERMAL_CURVE_OFFSET={thermal_curve_offset}   # charging_*.txt 曲线偏移（0..300）\n\
+         # SCREEN_FAST_CHARGE={screen_fast_charge}   # 亮屏快充：ignore_screen_state 或 FCC 回写（仅 A17 直连路线生效）\n\
+         # COOL_DOWN_UNLOCK={cool_down_unlock}   # 降流解锁：充电中把 cool_down 写 0 并复查功率（仅 A17 直连路线生效）\n\
          \n\
          # ---- 通用 power_supply 直连限流（非 oplus-votable 平台；仅低于原厂值才生效，绝不升流）----\n\
          # 0=只读监测记录曲线（默认）；300..20000=目标限流 mA（高温/拔线/高SOC/退出自动恢复原厂值）\n\
@@ -1316,6 +1439,15 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         uv_target_mv = cfg.uv_target_mv,
         uv_no_super_ps = cfg.uv_no_super_ps,
         generic_cap_ma = cfg.generic_cap_ma,
+        thermal_rewrite_mode = cfg.thermal_rewrite_mode,
+        thermal_batt_spoof = cfg.thermal_batt_spoof,
+        thermal_core_spoof = cfg.thermal_core_spoof,
+        thermal_noncore_spoof = cfg.thermal_noncore_spoof,
+        thermal_real_stop = cfg.thermal_real_stop,
+        thermal_overlay_enable = cfg.thermal_overlay_enable,
+        thermal_curve_offset = cfg.thermal_curve_offset,
+        screen_fast_charge = cfg.screen_fast_charge,
+        cool_down_unlock = cfg.cool_down_unlock,
     )
 }
 

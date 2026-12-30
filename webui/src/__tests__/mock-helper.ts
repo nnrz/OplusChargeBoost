@@ -21,7 +21,7 @@ export function makeExecutor(statusOverride?: Partial<KvMap>, diagRaw?: string, 
     if (cmd.includes(' webui set_conf')) return { code: 0, out: 'RESULT=ok\nCODE=ok\nREPLUG_REQUIRED=0\n', err: '' };
     if (cmd.includes(' webui csv_prune_empty')) return { code: 0, out: 'RESULT=ok\nDELETED=1\nSKIPPED=0\n', err: '' };
     if (cmd.includes(' webui csv_delete')) return { code: 0, out: 'RESULT=ok\n', err: '' };
-    if (cmd.includes(' webui export')) return { code: 0, out: 'RESULT=ok\nPATH=/sdcard/Download/cvchg/out.zip\n', err: '' };
+    if (cmd.includes(' webui export')) return { code: 0, out: 'RESULT=ok\nPATH=/sdcard/Download/opluschargeboost/out.zip\n', err: '' };
     return { code: 0, out: 'RESULT=ok\n', err: '' };
   };
 }
@@ -29,14 +29,14 @@ export function makeExecutor(statusOverride?: Partial<KvMap>, diagRaw?: string, 
 export function defaultDiag(): string {
   return [
     'RESULT=ok', 'FAV=PPS_CURR|1|8600', 'EFF=PPS_CURR|8500',
-    'CSV=cvchg-run-1767000000.csv|3', 'CSV=cvchg-run-1766990000.csv|1',
+    'CSV=opluschargeboost-run-1767000000.csv|3', 'CSV=opluschargeboost-run-1766990000.csv|1',
     '---BEGIN---', '[12:00:00] ENGAGE start', '[12:01:00] THERMAL_ANCHOR ok',
   ].join('\n');
 }
 
 export function defaultCsvRead(): string {
   return [
-    'RESULT=ok', 'FILE=cvchg-run-1767000000.csv', 'CELL_SERIES=2', 'ROWS=3', 'DURATION_S=20',
+    'RESULT=ok', 'FILE=opluschargeboost-run-1767000000.csv', 'CELL_SERIES=2', 'ROWS=3', 'DURATION_S=20',
     'PEAK_W=76.8', 'PEAK_MA=8800', 'PEAK_T=33.1', 'PROTO=15',
     '---BEGIN---',
     '1767000000,50,4400,-8000,320,18000,15,9000,ENGAGE',

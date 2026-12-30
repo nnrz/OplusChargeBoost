@@ -25,7 +25,7 @@ use crate::netlink::wait_for_charger;
 use crate::session_log::{SessionCsvLogger, SessionSample};
 use crate::sys::{
     chmod_mode, classify_module_argv, clear_all_forces, clear_control_forces, clear_kernel_hooks,
-    cvchg_loaded, find_cmd, find_module_pids, format_ymd_hms, ht_hold_clear, ht_hold_exists,
+    opluschargeboost_loaded, find_cmd, find_module_pids, format_ymd_hms, ht_hold_clear, ht_hold_exists,
     ht_hold_is_active, ht_hold_set, kill_module_procs, loaded_ko_abi, other_service_running,
     pid_alive, read_battery_log, read_proc_argv, read_trimmed, refresh_local_tz_offset,
     shell_temp_inject_clear, sync_plc_force_buck, sync_protocol_disables,
@@ -89,7 +89,7 @@ fn sleep_stop_aware(ms: u64) {
     }
 }
 
-/// Wait for a spawned child process (such as `cvchg wait`) while polling `stop_flag` every 200ms.
+/// Wait for a spawned child process (such as `opluschargeboost wait`) while polling `stop_flag` every 200ms.
 /// When `stop_flag` trips (e.g. `SIGTERM` to service), immediately forwards `SIGTERM` to the child
 /// and reaps it cleanly (with `SIGKILL` fallback after 2s) so daemon shutdown never hangs.
 pub fn wait_child_interruptible(child: &mut std::process::Child, stop_flag: &AtomicBool) -> i32 {
@@ -201,13 +201,13 @@ pub(crate) enum KoLoadPlan {
     },
 }
 
-/// Decide whether to keep, hot-replace (`rmmod` + `insmod`), or fresh-load `cvchg.ko`.
+/// Decide whether to keep, hot-replace (`rmmod` + `insmod`), or fresh-load `opluschargeboost.ko`.
 /// Hot-replace only runs when an older/ABI-mismatched `.ko` is resident (e.g. after soft reboot),
 /// no controller is actively running, a matching `.ko` exists on disk, and the crash-loop guard
 /// has not blocked that candidate.
 pub(crate) fn plan_ko_load(env: &SysEnv, osrel: &str, ctl_running: bool) -> KoLoadPlan {
     let sel = select_ko_for_kernel(&env.mod_dir, osrel);
-    if !cvchg_loaded(env) {
+    if !opluschargeboost_loaded(env) {
         return KoLoadPlan::FreshLoad(sel);
     }
     let loaded = loaded_ko_abi(env);
@@ -242,10 +242,10 @@ pub(crate) fn plan_ko_load(env: &SysEnv, osrel: &str, ctl_running: bool) -> KoLo
     }
 }
 
-fn try_rmmod_cvchg(env: &SysEnv, log_path: &Path) -> bool {
+fn try_rmmod_opluschargeboost(env: &SysEnv, log_path: &Path) -> bool {
     let rmmod_cmd = find_cmd("rmmod");
     for attempt in 0..2 {
-        let out = Command::new(&rmmod_cmd).arg("cvchg").output();
+        let out = Command::new(&rmmod_cmd).arg("opluschargeboost").output();
         match out {
             Ok(o) => {
                 let err = String::from_utf8_lossy(&o.stderr);
@@ -257,14 +257,14 @@ fn try_rmmod_cvchg(env: &SysEnv, log_path: &Path) -> bool {
                 append_log(log_path, &format!("rmmod exec error: {}", e));
             }
         }
-        if !cvchg_loaded(env) {
+        if !opluschargeboost_loaded(env) {
             return true;
         }
         if attempt == 0 {
             thread::sleep(Duration::from_millis(500));
         }
     }
-    !cvchg_loaded(env)
+    !opluschargeboost_loaded(env)
 }
 
 fn sanitize_single_line(raw: &str, max_chars: usize) -> String {
@@ -306,7 +306,7 @@ fn extract_after_token<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
 }
 
 /// Pure classifier mapping `insmod` stderr + kernel `dmesg` tail into `(code, human_reason)`.
-/// Inspects sanitized `cvchg`-related `dmesg` tail lines first, then falls back to `stderr`.
+/// Inspects sanitized `opluschargeboost`-related `dmesg` tail lines first, then falls back to `stderr`.
 pub(crate) fn classify_insmod_error(
     stderr: &str,
     dmesg_tail: &str,
@@ -316,18 +316,18 @@ pub(crate) fn classify_insmod_error(
         .lines()
         .filter(|l| !is_sensitive_dmesg_line(l))
         .collect();
-    let has_cvchg = all_clean
+    let has_opluschargeboost = all_clean
         .iter()
-        .any(|l| l.to_ascii_lowercase().contains("cvchg"));
+        .any(|l| l.to_ascii_lowercase().contains("opluschargeboost"));
     let mut dm_lines: Vec<&str> = Vec::new();
-    if has_cvchg {
+    if has_opluschargeboost {
         for (idx, line) in all_clean.iter().enumerate() {
-            let is_cvchg = line.to_ascii_lowercase().contains("cvchg");
+            let is_opluschargeboost = line.to_ascii_lowercase().contains("opluschargeboost");
             let is_adj_prot = line.contains("Protected symbol:")
-                && ((idx > 0 && all_clean[idx - 1].to_ascii_lowercase().contains("cvchg"))
+                && ((idx > 0 && all_clean[idx - 1].to_ascii_lowercase().contains("opluschargeboost"))
                     || (idx + 1 < all_clean.len()
-                        && all_clean[idx + 1].to_ascii_lowercase().contains("cvchg")));
-            if is_cvchg || is_adj_prot {
+                        && all_clean[idx + 1].to_ascii_lowercase().contains("opluschargeboost")));
+            if is_opluschargeboost || is_adj_prot {
                 dm_lines.push(line);
             }
         }
@@ -453,7 +453,7 @@ pub(crate) fn classify_insmod_error(
     if stderr_low.contains("file exists") {
         return (
             "already_loaded",
-            "cvchg kernel module is already loaded".to_string(),
+            "opluschargeboost kernel module is already loaded".to_string(),
         );
     }
 
@@ -468,7 +468,7 @@ pub(crate) fn classify_insmod_error(
     }
 }
 
-fn read_dmesg_cvchg_tail() -> String {
+fn read_dmesg_opluschargeboost_tail() -> String {
     let dmesg_cmd = find_cmd("dmesg");
     let Ok(out) = Command::new(&dmesg_cmd).output() else {
         return String::new();
@@ -483,12 +483,12 @@ fn read_dmesg_cvchg_tail() -> String {
         if is_sensitive_dmesg_line(line) {
             continue;
         }
-        let is_cvchg = line.to_ascii_lowercase().contains("cvchg");
+        let is_opluschargeboost = line.to_ascii_lowercase().contains("opluschargeboost");
         let is_adj_prot = line.contains("Protected symbol:")
-            && ((idx > 0 && lines[idx - 1].to_ascii_lowercase().contains("cvchg"))
+            && ((idx > 0 && lines[idx - 1].to_ascii_lowercase().contains("opluschargeboost"))
                 || (idx + 1 < lines.len()
-                    && lines[idx + 1].to_ascii_lowercase().contains("cvchg")));
-        if is_cvchg || is_adj_prot {
+                    && lines[idx + 1].to_ascii_lowercase().contains("opluschargeboost")));
+        if is_opluschargeboost || is_adj_prot {
             matched.push(line);
         }
     }
@@ -518,16 +518,16 @@ pub(crate) fn clear_ko_last_err(env: &SysEnv) {
     let _ = fs::remove_file(env.ko_last_err_file());
 }
 
-/// Tighten `/sys/module/cvchg` and `/sys/module/cvchg/parameters` permissions to `0700`
+/// Tighten `/sys/module/opluschargeboost` and `/sys/module/opluschargeboost/parameters` permissions to `0700`
 /// so non-root apps cannot enumerate or stat kernel hook parameters (root daemon & WebUI ksu.exec unaffected).
 pub(crate) fn harden_ko_sysfs_dir(env: &SysEnv) {
     if env.dry_run {
         return;
     }
-    if env.cvchg_param_dir.is_dir() {
-        chmod_mode(&env.cvchg_param_dir, 0o700);
-        if env.cvchg_param_dir.file_name().and_then(|n| n.to_str()) == Some("parameters") {
-            if let Some(mod_dir) = env.cvchg_param_dir.parent() {
+    if env.opluschargeboost_param_dir.is_dir() {
+        chmod_mode(&env.opluschargeboost_param_dir, 0o700);
+        if env.opluschargeboost_param_dir.file_name().and_then(|n| n.to_str()) == Some("parameters") {
+            if let Some(mod_dir) = env.opluschargeboost_param_dir.parent() {
                 if mod_dir.is_dir() {
                     chmod_mode(mod_dir, 0o700);
                 }
@@ -560,7 +560,7 @@ fn run_insmod_with_guard(
             append_log(
                 log_path,
                 &format!(
-                    "skipping insmod cvchg.ko: previous boot did not return from insmod ({}); running in userspace-only mode (delete {} or update module/kernel to retry)",
+                    "skipping insmod opluschargeboost.ko: previous boot did not return from insmod ({}); running in userspace-only mode (delete {} or update module/kernel to retry)",
                     ko_sig,
                     ko_guard.display()
                 ),
@@ -600,14 +600,14 @@ fn run_insmod_with_guard(
             &format!("insmod {} (kmi={}) rc={}", path.display(), k, rc),
         );
     } else {
-        append_log(log_path, &format!("insmod cvchg.ko rc={}", rc));
+        append_log(log_path, &format!("insmod opluschargeboost.ko rc={}", rc));
     }
 
     if rc == 0 {
         clear_ko_last_err(env);
         harden_ko_sysfs_dir(env);
     } else {
-        let dmesg_tail = read_dmesg_cvchg_tail();
+        let dmesg_tail = read_dmesg_opluschargeboost_tail();
         let (code, reason) = classify_insmod_error(&stderr_str, &dmesg_tail, osrel);
         append_log(
             log_path,
@@ -647,7 +647,7 @@ fn insmod_selected_ko(env: &SysEnv, log_path: &Path, osrel: &str, sel: KoSelecti
             append_log(
                 log_path,
                 &format!(
-                    "no matching cvchg ko for kmi={} (osrel={}); userspace-only mode active",
+                    "no matching opluschargeboost ko for kmi={} (osrel={}); userspace-only mode active",
                     kmi.as_deref().unwrap_or("unknown"),
                     osrel
                 ),
@@ -667,7 +667,7 @@ fn controller_running(env: &SysEnv) -> bool {
         return true;
     }
     let md = env.mod_dir.to_string_lossy();
-    let pid_file = env.cvchg_lock_dir().join("pid");
+    let pid_file = env.opluschargeboost_lock_dir().join("pid");
     if let Some(s) = read_trimmed(&pid_file) {
         if let Ok(p) = s.parse::<u32>() {
             if pid_alive(p) {
@@ -685,9 +685,9 @@ fn controller_running(env: &SysEnv) -> bool {
     false
 }
 
-fn clean_stale_cvchg_lock(env: &SysEnv) {
+fn clean_stale_opluschargeboost_lock(env: &SysEnv) {
     if !controller_running(env) {
-        let _ = fs::remove_dir_all(env.cvchg_lock_dir());
+        let _ = fs::remove_dir_all(env.opluschargeboost_lock_dir());
     }
 }
 
@@ -770,11 +770,11 @@ pub(crate) fn sync_svooc_init_cap_for(env: &SysEnv, cfg: &Config, policy: &Devic
     if env.dry_run {
         return true;
     }
-    let p = env.cvchg_param_dir.join("svooc_init_cap_ma");
+    let p = env.opluschargeboost_param_dir.join("svooc_init_cap_ma");
     if !p.exists() {
         return true;
     }
-    if crate::sys::read_num_val(&env.cvchg_param_dir.join("svooc_canary")) != 0 {
+    if crate::sys::read_num_val(&env.opluschargeboost_param_dir.join("svooc_canary")) != 0 {
         return true;
     }
     let caps = PlatformCaps::probe(env);
@@ -831,7 +831,7 @@ pub fn run_service_daemon(env: SysEnv) -> i32 {
         signal(SIGHUP, SIG_IGN);
         signal(SIGPIPE, SIG_IGN);
     }
-    let self_exe = std::env::current_exe().unwrap_or_else(|_| env.mod_dir.join("bin/cvchg"));
+    let self_exe = std::env::current_exe().unwrap_or_else(|_| env.mod_dir.join("bin/opluschargeboost"));
     match Command::new(&self_exe)
         .arg("service")
         .env("MODDIR", &env.mod_dir)
@@ -904,14 +904,14 @@ fn apply_ko_load_plan(env: &SysEnv, log_path: &Path, osrel: &str) {
             let _ = fs::remove_file(&ko_guard);
             clear_ko_last_err(env);
             harden_ko_sysfs_dir(env);
-            append_log(log_path, &format!("cvchg.ko already loaded (abi={})", abi));
+            append_log(log_path, &format!("opluschargeboost.ko already loaded (abi={})", abi));
         }
         KoLoadPlan::KeepStale { loaded_abi, reason } => {
             harden_ko_sysfs_dir(env);
             append_log(
                 log_path,
                 &format!(
-                    "stale cvchg.ko kept (loaded_abi={:?} want={} reason={})",
+                    "stale opluschargeboost.ko kept (loaded_abi={:?} want={} reason={})",
                     loaded_abi, EXPECTED_KO_ABI, reason
                 ),
             );
@@ -921,11 +921,11 @@ fn apply_ko_load_plan(env: &SysEnv, log_path: &Path, osrel: &str) {
             selection,
         } => {
             service_clear_hooks(env);
-            if try_rmmod_cvchg(env, log_path) {
+            if try_rmmod_opluschargeboost(env, log_path) {
                 append_log(
                     log_path,
                     &format!(
-                        "stale cvchg.ko unloaded (loaded_abi={:?} -> want={}); hot-loading replacement",
+                        "stale opluschargeboost.ko unloaded (loaded_abi={:?} -> want={}); hot-loading replacement",
                         loaded_abi, EXPECTED_KO_ABI
                     ),
                 );
@@ -935,7 +935,7 @@ fn apply_ko_load_plan(env: &SysEnv, log_path: &Path, osrel: &str) {
                 append_log(
                     log_path,
                     &format!(
-                        "stale cvchg.ko rmmod failed (loaded_abi={:?} want={}); keeping existing ko (full reboot recommended)",
+                        "stale opluschargeboost.ko rmmod failed (loaded_abi={:?} want={}); keeping existing ko (full reboot recommended)",
                         loaded_abi, EXPECTED_KO_ABI
                     ),
                 );
@@ -1077,12 +1077,14 @@ impl A17FullGuardLease {
 
 /// Android17 direct route: cap-only SVOOC control, never the full voter feedback loop.
 fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -> i32 {
+    let mut thermal_rt = crate::thermal_rewrite::ThermalRewriteRt::default();
+    let mut accel_rt = crate::charge_accel::ChargeAccelRt::default();
     if !env.conf_path.is_file() {
         let ok = conf_write_default_for_policy(env, dev, false);
         append_log(
             log_path,
             &format!(
-                "generated initial cvchg.conf for direct route (model={} fv={:?} ok={})",
+                "generated initial opluschargeboost.conf for direct route (model={} fv={:?} ok={})",
                 dev.model,
                 dev.factory_fv.map(|v| v.0),
                 ok
@@ -1098,6 +1100,8 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
             log_path,
             "A17_DIRECT_HOOK_UNAVAILABLE; exiting without control (a17_stat missing/ok=0 or exact-KMI module missing)",
         );
+        crate::thermal_rewrite::cleanup(env);
+        crate::charge_accel::cleanup(env, &mut accel_rt);
         return 0;
     }
     append_log(
@@ -1129,11 +1133,19 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
                 log_path,
                 "A17_DIRECT_HOOK_LOST (a17_stat missing/ok=0); clearing cap and exiting",
             );
+            crate::thermal_rewrite::cleanup(env);
+            crate::charge_accel::cleanup(env, &mut accel_rt);
             session_log.finish(None);
             return 0;
         }
         let (cfg, policy) = load_config_and_policy(env);
         let batt = read_battery_log(env);
+        let charging = batt
+            .as_ref()
+            .is_some_and(|b| b.wired_online == 1 || b.ibat_raw < -50);
+        let thermal_cfg = crate::thermal_rewrite::ThermalRewriteCfg::from_config(&cfg);
+        crate::thermal_rewrite::tick(env, &thermal_cfg, &mut thermal_rt, charging);
+        crate::charge_accel::tick(env, &cfg, &mut accel_rt, charging);
         let bt = batt.as_ref().map(|b| b.batt_temp);
         let active_ct = batt.as_ref().map(|b| b.charge_type).filter(|&ct| ct > 0);
         let tb = read_effective_temp_bounds(env, &cfg, &policy, active_ct);
@@ -1290,6 +1302,8 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
     });
     session_log.finish(final_sample.as_ref());
     full_lease.clear();
+    crate::thermal_rewrite::cleanup(env);
+    crate::charge_accel::cleanup(env, &mut accel_rt);
     append_log(
         log_path,
         "a17 direct service stopping; svooc_ibus_ma and a17_full_guard restored to 0",
@@ -1298,13 +1312,13 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
 }
 
 /// Generic power_supply route: pure sysfs telemetry + optional lower-only current cap.
-/// Never loads cvchg.ko and never writes Oplus votables or kernel hooks.
+/// Never loads opluschargeboost.ko and never writes Oplus votables or kernel hooks.
 fn run_generic_sysfs(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -> i32 {
     if !env.conf_path.is_file() {
         let ok = conf_write_default_for_policy(env, dev, false);
         append_log(
             log_path,
-            &format!("generated initial cvchg.conf for generic route (ok={})", ok),
+            &format!("generated initial opluschargeboost.conf for generic route (ok={})", ok),
         );
     }
     let initial_caps = discover_generic(env);
@@ -1318,7 +1332,7 @@ fn run_generic_sysfs(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -> i32 {
     append_log(
         log_path,
         &format!(
-            "platform gate ok: route=generic-sysfs batt_dir={} node={} (no cvchg.ko, no oplus voter/hook writes)",
+            "platform gate ok: route=generic-sysfs batt_dir={} node={} (no opluschargeboost.ko, no oplus voter/hook writes)",
             batt_dir_desc, node_desc
         ),
     );
@@ -1330,12 +1344,17 @@ fn run_generic_sysfs(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -> i32 {
     );
     let mut last_online = 0i64;
     let mut last_sample: Option<SessionSample> = None;
+    let mut thermal_rt = crate::thermal_rewrite::ThermalRewriteRt::default();
 
     loop {
         if SVC_STOP.load(Ordering::Relaxed) {
             break;
         }
         let (cfg, policy) = load_config_and_policy(env);
+        let charging = crate::sys::read_battery_log(env)
+            .is_some_and(|b| b.wired_online == 1 || b.ibat_raw < -50);
+        let thermal_cfg = crate::thermal_rewrite::ThermalRewriteCfg::from_config(&cfg);
+        crate::thermal_rewrite::tick(env, &thermal_cfg, &mut thermal_rt, charging);
         let caps_opt = discover_generic(env);
         let t = read_generic_telemetry(env);
         let active_ct = (t.charge_type > 0).then_some(t.charge_type);
@@ -1435,6 +1454,7 @@ fn run_generic_sysfs(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -> i32 {
     });
     session_log.finish(final_sample.as_ref());
     let _ = fs::remove_file(env.thermal_file());
+    crate::thermal_rewrite::cleanup(env);
     append_log(
         log_path,
         "generic sysfs service stopping; stock current restored and state cleaned",
@@ -1475,6 +1495,11 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             &format!("detached from app cgroup -> root ({})", cg),
         );
     }
+
+    migrate_legacy_module(&env, &log_path);
+
+    // Clear any leftover thermal-rewrite mounts/lists from a previous run before re-applying.
+    crate::thermal_rewrite::cleanup(&env);
 
     // Wait for Android boot completion
     let getprop_cmd = find_cmd("getprop");
@@ -1621,13 +1646,13 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         ),
     );
 
-    // Auto-generate device-calibrated cvchg.conf on first boot if missing.
+    // Auto-generate device-calibrated opluschargeboost.conf on first boot if missing.
     if !env.conf_path.is_file() {
         let ok = conf_write_default_for_policy(&env, &dev, false);
         append_log(
             &log_path,
             &format!(
-                "generated initial cvchg.conf (model={} series={} fv={:?} ok={})",
+                "generated initial opluschargeboost.conf (model={} series={} fv={:?} ok={})",
                 dev.model,
                 dev.cell_series.as_str(),
                 dev.factory_fv.map(|v| v.0),
@@ -1638,9 +1663,9 @@ pub fn run_service(mut env: SysEnv) -> i32 {
 
     // Load kernel helper module with multi-KMI routing, stale-ABI hot-replace & crash-loop guard:
     // 1. Prefer `bin/ko/<kmi>.ko` matching running kernel's GKI KMI;
-    // 2. Fallback to legacy `bin/cvchg.ko` only if major.minor matches;
-    // 3. If an older `cvchg.ko` (missing `ko_abi` or mismatched ABI) survived soft-reboot,
-    //    safely clear hooks, `rmmod cvchg`, and `insmod` the new `.ko`;
+    // 2. Fallback to legacy `bin/opluschargeboost.ko` only if major.minor matches;
+    // 3. If an older `opluschargeboost.ko` (missing `ko_abi` or mismatched ABI) survived soft-reboot,
+    //    safely clear hooks, `rmmod opluschargeboost`, and `insmod` the new `.ko`;
     // 4. If a previous boot panicked inside insmod for this exact (size:mtime:osrelease),
     //    skip insmod and degrade safely to userspace-only mode.
     let osrel = read_trimmed(&env.osrelease_file).unwrap_or_default();
@@ -1676,17 +1701,17 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         );
     } else {
         ht_hold_clear(&env);
-        if env.cvchg_param_dir.join("puc_stat").is_file()
-            && env.cvchg_param_dir.join("full_hook").exists()
+        if env.opluschargeboost_param_dir.join("puc_stat").is_file()
+            && env.opluschargeboost_param_dir.join("full_hook").exists()
         {
-            let ps = read_trimmed(&env.cvchg_param_dir.join("puc_stat")).unwrap_or_default();
+            let ps = read_trimmed(&env.opluschargeboost_param_dir.join("puc_stat")).unwrap_or_default();
             let ws =
-                read_trimmed(&env.cvchg_param_dir.join("warm_stat")).unwrap_or_else(|| "NA".into());
+                read_trimmed(&env.opluschargeboost_param_dir.join("warm_stat")).unwrap_or_else(|| "NA".into());
             let pds =
-                read_trimmed(&env.cvchg_param_dir.join("pdo_stat")).unwrap_or_else(|| "NA".into());
-            let svs = read_trimmed(&env.cvchg_param_dir.join("svooc_stat"))
+                read_trimmed(&env.opluschargeboost_param_dir.join("pdo_stat")).unwrap_or_else(|| "NA".into());
+            let svs = read_trimmed(&env.opluschargeboost_param_dir.join("svooc_stat"))
                 .unwrap_or_else(|| "NA".into());
-            let pus = read_trimmed(&env.cvchg_param_dir.join("pps_unlock_stat"))
+            let pus = read_trimmed(&env.opluschargeboost_param_dir.join("pps_unlock_stat"))
                 .unwrap_or_else(|| "NA".into());
             append_log(
                 &log_path,
@@ -1709,7 +1734,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         }
     }
 
-    let self_exe = std::env::current_exe().unwrap_or_else(|_| env.mod_dir.join("bin/cvchg"));
+    let self_exe = std::env::current_exe().unwrap_or_else(|_| env.mod_dir.join("bin/opluschargeboost"));
 
     loop {
         if SVC_STOP.load(Ordering::Relaxed) {
@@ -1718,7 +1743,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         if controller_running(&env) {
             append_log(
                 &log_path,
-                "cvchg already running -> skip wait & pre-start clear",
+                "opluschargeboost already running -> skip wait & pre-start clear",
             );
             sleep_stop_aware(60_000);
             continue;
@@ -1729,7 +1754,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             append_log(&log_path, "usb online, skip netlink wait");
             None
         } else {
-            // Run `cvchg wait` as a child process and record .wait.pid so WebUI can observe CW_PID in O(1).
+            // Run `opluschargeboost wait` as a child process and record .wait.pid so WebUI can observe CW_PID in O(1).
             let wait_err = OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -1783,7 +1808,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         if controller_running(&env) {
             append_log(
                 &log_path,
-                "cvchg already running -> skip pre-start clear & launch",
+                "opluschargeboost already running -> skip pre-start clear & launch",
             );
             sleep_stop_aware(60_000);
             continue;
@@ -1805,7 +1830,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             );
         }
 
-        append_log(&log_path, "charger online -> start cvchg run");
+        append_log(&log_path, "charger online -> start opluschargeboost run");
         let log_out = OpenOptions::new().create(true).append(true).open(&log_path);
         let rc = match log_out {
             Ok(f) => {
@@ -1818,9 +1843,9 @@ pub fn run_service(mut env: SysEnv) -> i32 {
                     .stdin(Stdio::null())
                     .stdout(Stdio::from(f));
                 if let Some(kt) = plug_ktime_s {
-                    cmd.env("CVCHG_PLUG_KTIME_S", format!("{:.3}", kt));
+                    cmd.env("OPLUSCHARGEBOOST_PLUG_KTIME_S", format!("{:.3}", kt));
                 } else {
-                    cmd.env_remove("CVCHG_PLUG_KTIME_S");
+                    cmd.env_remove("OPLUSCHARGEBOOST_PLUG_KTIME_S");
                 }
                 if let Some(ferr) = f2 {
                     cmd.stderr(Stdio::from(ferr));
@@ -1830,6 +1855,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             Err(_) => 1,
         };
         if SVC_STOP.load(Ordering::Relaxed) {
+            crate::thermal_rewrite::cleanup(&env);
             service_clear_hooks(&env);
             let _ = fs::remove_file(env.thermal_file());
             let _ = fs::remove_file(env.state_file());
@@ -1842,7 +1868,7 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         if rc == 42 || controller_running(&env) {
             append_log(
                 &log_path,
-                &format!("cvchg already running (rc={}) -> skip post-exit cleanup", rc),
+                &format!("opluschargeboost already running (rc={}) -> skip post-exit cleanup", rc),
             );
             sleep_stop_aware(60_000);
             continue;
@@ -1851,11 +1877,11 @@ pub fn run_service(mut env: SysEnv) -> i32 {
         service_clear_hooks(&env);
         let _ = fs::remove_file(env.thermal_file());
         let _ = fs::remove_file(env.state_file());
-        append_log(&log_path, &format!("cvchg exited rc={}", rc));
+        append_log(&log_path, &format!("opluschargeboost exited rc={}", rc));
 
         // Preserve FAILSAFE CHG_DISABLE=1 latch until unplug if controller exited abnormally.
         if read_trimmed(&env.usb_online_file).as_deref() == Some("1") && is_failsafe_latched(&env) {
-            clean_stale_cvchg_lock(&env);
+            clean_stale_opluschargeboost_lock(&env);
             let _ = fs::remove_file(env.thermal_file());
             let _ = fs::remove_file(env.state_file());
             service_clear_hooks(&env);
@@ -1892,17 +1918,65 @@ pub fn run_service(mut env: SysEnv) -> i32 {
             sleep_stop_aware(60_000);
         }
     }
+    crate::thermal_rewrite::cleanup(&env);
     let _ = fs::remove_file(env.wait_pid_file());
     append_log(&log_path, "service stopped");
     0
 }
 
+/// Migrate the pre-rename `cvchg` layout: unload the legacy kernel module name if still
+/// loaded, disable the old module directory so its service.sh cannot race the new one,
+/// and copy the old config / CSV session logs into the renamed module directory.
+fn migrate_legacy_module(env: &SysEnv, log_path: &Path) {
+    if crate::sys::read_full(&env.proc_modules)
+        .map(|s| s.lines().any(|l| l.starts_with("cvchg ")))
+        .unwrap_or(false)
+    {
+        let rmmod = find_cmd("rmmod");
+        let _ = Command::new(&rmmod).arg("cvchg").status();
+        append_log(log_path, "legacy cvchg kernel module rmmod attempted after rename");
+    }
+    let old_dir = env.modules_root.join("cvchg");
+    if !old_dir.is_dir() || old_dir == env.mod_dir {
+        return;
+    }
+    let old_prop = fs::read_to_string(old_dir.join("module.prop")).unwrap_or_default();
+    if old_prop.contains("id=cvchg") && !old_dir.join("disable").exists() {
+        let _ = fs::write(old_dir.join("disable"), "");
+        append_log(log_path, "legacy module dir cvchg disabled after rename");
+    }
+    if !env.conf_path.is_file() {
+        let old_conf = old_dir.join("cvchg.conf");
+        if old_conf.is_file() && fs::copy(&old_conf, &env.conf_path).is_ok() {
+            append_log(log_path, "migrated legacy cvchg.conf -> opluschargeboost.conf");
+        }
+    }
+    let old_logs = old_dir.join("logs");
+    if old_logs.is_dir() {
+        let _ = fs::create_dir_all(&env.log_dir);
+        if let Ok(rd) = fs::read_dir(&old_logs) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if let Some(rest) = name.strip_prefix("cvchg-run-") {
+                    let dst = env.log_dir.join(format!("opluschargeboost-run-{}", rest));
+                    if !dst.exists() {
+                        let _ = fs::copy(e.path(), &dst);
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn run_post_fs_data(env: SysEnv) -> i32 {
+    let log_path = env.log_file();
+    migrate_legacy_module(&env, &log_path);
     kill_module_procs(&env, true);
     clear_all_forces(&env, false);
     let _ = sync_plc_force_buck(&env, false);
     clear_kernel_hooks(&env);
     shell_temp_inject_clear(&env);
+    crate::thermal_rewrite::cleanup(&env);
     ht_hold_clear(&env);
     // NOTE: do NOT delete .ko_insmod_pending here; service.rs checks it after reboot!
     cleanup_transient_files(&env, false);
@@ -1913,23 +1987,24 @@ pub fn run_uninstall(env: SysEnv) -> i32 {
     kill_module_procs(&env, true);
     clear_kernel_hooks(&env);
     shell_temp_inject_clear(&env);
-    if cvchg_loaded(&env) {
+    crate::thermal_rewrite::cleanup(&env);
+    if opluschargeboost_loaded(&env) {
         let rmmod_cmd = find_cmd("rmmod");
         let ok = Command::new(&rmmod_cmd)
-            .arg("cvchg")
+            .arg("opluschargeboost")
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
         if !ok {
             thread::sleep(Duration::from_secs(1));
             let ok2 = Command::new(&rmmod_cmd)
-                .arg("cvchg")
+                .arg("opluschargeboost")
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false);
             if !ok2 {
                 eprintln!(
-                    "cvchg uninstall: WARN rmmod cvchg failed (hooks already cleared to 0)"
+                    "opluschargeboost uninstall: WARN rmmod opluschargeboost failed (hooks already cleared to 0)"
                 );
             }
         }
@@ -1944,7 +2019,7 @@ pub fn run_uninstall(env: SysEnv) -> i32 {
 
 fn cleanup_transient_files(env: &SysEnv, include_ko_guard: bool) {
     let logs = env.mod_dir.join("logs");
-    let _ = fs::remove_dir_all(logs.join(".cvchg.lock"));
+    let _ = fs::remove_dir_all(logs.join(".opluschargeboost.lock"));
     let _ = fs::remove_dir_all(logs.join(".service.lock"));
     let _ = fs::remove_dir_all(logs.join(".conf.lock"));
     let _ = fs::remove_dir_all(logs.join(".uv.lock"));

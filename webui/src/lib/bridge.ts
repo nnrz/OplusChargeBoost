@@ -1,5 +1,5 @@
 export interface ExecResult { code: number; out: string; err: string; }
-export const DEFAULT_MODULE_DIR = '/data/adb/modules/cvchg';
+export const DEFAULT_MODULE_DIR = '/data/adb/modules/opluschargeboost';
 export const OP_TIMEOUT_MS = 25000;
 
 type KsuLike = {
@@ -38,12 +38,12 @@ export function shellQuote(value: string): string {
 
 export function buildWebuiCommand(subArgs: string[], moduleDir?: string): string {
   const dir = moduleDir && isSafeDir(moduleDir) ? moduleDir : resolveModuleDir();
-  return 'MODDIR=' + dir + ' ' + dir + '/bin/cvchg webui ' + subArgs.join(' ');
+  return 'MODDIR=' + dir + ' ' + dir + '/bin/opluschargeboost webui ' + subArgs.join(' ');
 }
 
 export function buildBinCommand(subArgs: string[], moduleDir?: string): string {
   const dir = moduleDir && isSafeDir(moduleDir) ? moduleDir : resolveModuleDir();
-  return 'MODDIR=' + dir + ' ' + dir + '/bin/cvchg ' + subArgs.join(' ');
+  return 'MODDIR=' + dir + ' ' + dir + '/bin/opluschargeboost ' + subArgs.join(' ');
 }
 
 export function setConfCommand(pairs: Array<[string, number]>, moduleDir?: string): string {
@@ -69,7 +69,7 @@ function toCode(v: unknown): number {
 }
 function execViaSpawn(ksu: KsuLike, root: Record<string, unknown>, cmd: string, timeoutMs: number): Promise<ExecResult> {
   return new Promise<ExecResult>((resolve) => {
-    const name = '__cvchg_sp_' + (++cbSeq) + '_' + Date.now();
+    const name = '__opluschargeboost_sp_' + (++cbSeq) + '_' + Date.now();
     let done = false;
     const outLines: string[] = [];
     const errLines: string[] = [];
@@ -114,7 +114,7 @@ export function execAsync(cmd: string, timeoutMs = OP_TIMEOUT_MS): Promise<ExecR
   if (typeof ksu.spawn === 'function') return execViaSpawn(ksu, root, cmd, timeoutMs);
 
   return new Promise<ExecResult>((resolve) => {
-    const name = '__cvchg_cb_' + (++cbSeq) + '_' + Date.now();
+    const name = '__opluschargeboost_cb_' + (++cbSeq) + '_' + Date.now();
     let done = false;
     const finish = (code: unknown, out?: unknown, err?: unknown) => {
       if (done) return;

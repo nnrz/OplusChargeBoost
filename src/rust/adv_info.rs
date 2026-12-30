@@ -785,7 +785,7 @@ pub enum AdvCaptureAction {
 
 impl AdvCaptureTracker {
     /// Construct a tracker optionally seeded with the exact `CLOCK_MONOTONIC` plug-in timestamp
-    /// captured by `service.rs` when `cvchg wait` woke up on charger attach.
+    /// captured by `service.rs` when `opluschargeboost wait` woke up on charger attach.
     pub fn with_initial_plug_ktime(plug_ktime_s: Option<f64>) -> Self {
         Self {
             initial_plug_ktime_s: plug_ktime_s,
@@ -1065,7 +1065,7 @@ impl AdvAsyncWorker {
         let persist_lock = Arc::clone(&self.persist_lock);
         let outcome = Arc::clone(&self.outcome);
         let spawn_res = thread::Builder::new()
-            .name("cvchg-adv".to_string())
+            .name("opluschargeboost-adv".to_string())
             .spawn(move || {
                 let _guard = InFlightGuard(in_flight);
                 let raw = read_dmesg_oplus_tail();

@@ -1,5 +1,5 @@
 export type KvMap = Record<string, string>;
-export const CSV_NAME_RE = /^cvchg-run-[0-9]{1,20}\.csv(\.gz)?$/;
+export const CSV_NAME_RE = /^opluschargeboost-run-[0-9]{1,20}\.csv(\.gz)?$/;
 
 export interface ParsedDiag { kv: KvMap; csvLines: string[]; favLines: string[]; effLines: string[]; logText: string; body: string; }
 
@@ -73,7 +73,7 @@ export function parseCsvListLines(input: string | string[]): { all: CsvEntry[]; 
 }
 
 export function csvEpoch(name: string): number {
-  const m = /^cvchg-run-(\d{1,20})/.exec(name);
+  const m = /^opluschargeboost-run-(\d{1,20})/.exec(name);
   return m ? Number(m[1]) : 0;
 }
 
@@ -295,7 +295,7 @@ export function describeUvStatus(d: KvMap): { pill: string; desc: string; tone: 
 }
 
 const ERR_MAP: Record<string, string> = {
-  cvchg_not_loaded: 'cvchg 内核模块未加载', invalid_temp_bounds: '高温退回阈值无效：需满足 30°C ≤ 恢复 < 退回 ≤ 49.5°C',
+  opluschargeboost_not_loaded: 'opluschargeboost 内核模块未加载', invalid_temp_bounds: '高温退回阈值无效：需满足 30°C ≤ 恢复 < 退回 ≤ 49.5°C',
   invalid_value: '参数超出安全校验范围，请检查输入', fv_lt_setpoint: 'FV 节点上限 FV_TARGET 不能小于恒压目标 SETPOINT',
   pps_sp_needs_ladder: '关闭阶梯钩子前，请先将 PPS_SETPOINT 降至安全上限以下', write_failed: '写入配置或节点失败',
   lock_busy: '配置文件正被占用，请稍后重试', not_found: '目标文件不存在', invalid_filename: '无效的记录文件名',

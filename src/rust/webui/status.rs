@@ -28,10 +28,10 @@ fn read_log_phase_flags(log_file: &Path) -> (bool, bool) {
     let mut ht = false;
     if let Some(content) = read_full(log_file) {
         for line in content.lines() {
-            if line.contains("start cvchg")
+            if line.contains("start opluschargeboost")
                 || line.contains("STARTUP_CLEANUP")
                 || line.contains("STOP_AND_CLEAR")
-                || (line.contains("cvchg ") && line.contains(" start"))
+                || (line.contains("opluschargeboost ") && line.contains(" start"))
             {
                 term = false;
                 ht = false;
@@ -57,7 +57,7 @@ fn read_log_phase_flags(log_file: &Path) -> (bool, bool) {
 }
 
 /// Prefer lightweight `.state` file to check controller high-temp phase (avoids scanning
-/// up to 512 KB `cvchg.log` on `set_conf` / `reset_conf`), falling back to log scan only if `.state` is absent.
+/// up to 512 KB `opluschargeboost.log` on `set_conf` / `reset_conf`), falling back to log scan only if `.state` is absent.
 pub(crate) fn read_ht_active_fast(env: &SysEnv, ctl_pid: u32) -> bool {
     if ctl_pid == 0 {
         return false;
@@ -156,17 +156,17 @@ pub(crate) fn status_snapshot(env: &SysEnv, pids: ModulePids) -> String {
     let hook_ld = u8::from(
         proc_modules
             .as_deref()
-            .is_some_and(|s| s.lines().any(|l| l.starts_with("cvchg "))),
+            .is_some_and(|s| s.lines().any(|l| l.starts_with("opluschargeboost "))),
     );
     let ko_last_err = read_trimmed(&env.ko_last_err_file()).unwrap_or_default();
     let read_hook = |name: &str| -> u8 {
         u8::from(parse_kernel_bool(
-            &read_trimmed(&env.cvchg_param_dir.join(name)).unwrap_or_default(),
+            &read_trimmed(&env.opluschargeboost_param_dir.join(name)).unwrap_or_default(),
         ))
     };
     let hook_full = read_hook("full_hook");
     let hook_ladder = crate::control::LadderMode::from_kernel_str(
-        &read_trimmed(&env.cvchg_param_dir.join("ladder_hook")).unwrap_or_default(),
+        &read_trimmed(&env.opluschargeboost_param_dir.join("ladder_hook")).unwrap_or_default(),
     )
     .as_u8();
     let hook_warm = read_hook("warm_hook");
@@ -174,21 +174,21 @@ pub(crate) fn status_snapshot(env: &SysEnv, pids: ModulePids) -> String {
     let hook_pps_unlock = read_hook("pps_unlock_55w");
     let hook_svooc_full = read_hook("svooc_full_hook");
     let hook_svooc_warm = read_hook("svooc_warm_hook");
-    let svooc_ibus_ma = read_num_val(&env.cvchg_param_dir.join("svooc_ibus_ma"));
-    let svooc_init_cap_ma = read_num_val(&env.cvchg_param_dir.join("svooc_init_cap_ma"));
-    let puc_stat = read_trimmed(&env.cvchg_param_dir.join("puc_stat")).unwrap_or_default();
-    let full_stat = read_trimmed(&env.cvchg_param_dir.join("full_stat")).unwrap_or_default();
-    let warm_stat = read_trimmed(&env.cvchg_param_dir.join("warm_stat")).unwrap_or_default();
-    let pdo_stat = read_trimmed(&env.cvchg_param_dir.join("pdo_stat")).unwrap_or_default();
-    let svooc_stat = read_trimmed(&env.cvchg_param_dir.join("svooc_stat")).unwrap_or_default();
-    let tfg_stat = read_trimmed(&env.cvchg_param_dir.join("tfg_stat")).unwrap_or_default();
+    let svooc_ibus_ma = read_num_val(&env.opluschargeboost_param_dir.join("svooc_ibus_ma"));
+    let svooc_init_cap_ma = read_num_val(&env.opluschargeboost_param_dir.join("svooc_init_cap_ma"));
+    let puc_stat = read_trimmed(&env.opluschargeboost_param_dir.join("puc_stat")).unwrap_or_default();
+    let full_stat = read_trimmed(&env.opluschargeboost_param_dir.join("full_stat")).unwrap_or_default();
+    let warm_stat = read_trimmed(&env.opluschargeboost_param_dir.join("warm_stat")).unwrap_or_default();
+    let pdo_stat = read_trimmed(&env.opluschargeboost_param_dir.join("pdo_stat")).unwrap_or_default();
+    let svooc_stat = read_trimmed(&env.opluschargeboost_param_dir.join("svooc_stat")).unwrap_or_default();
+    let tfg_stat = read_trimmed(&env.opluschargeboost_param_dir.join("tfg_stat")).unwrap_or_default();
     let pps_unlock_stat =
-        read_trimmed(&env.cvchg_param_dir.join("pps_unlock_stat")).unwrap_or_default();
-    let a17_stat = read_trimmed(&env.cvchg_param_dir.join("a17_stat")).unwrap_or_default();
+        read_trimmed(&env.opluschargeboost_param_dir.join("pps_unlock_stat")).unwrap_or_default();
+    let a17_stat = read_trimmed(&env.opluschargeboost_param_dir.join("a17_stat")).unwrap_or_default();
     let a17_full_guard =
-        read_trimmed(&env.cvchg_param_dir.join("a17_full_guard")).unwrap_or_default();
+        read_trimmed(&env.opluschargeboost_param_dir.join("a17_full_guard")).unwrap_or_default();
     let a17_full_stat =
-        read_trimmed(&env.cvchg_param_dir.join("a17_full_stat")).unwrap_or_default();
+        read_trimmed(&env.opluschargeboost_param_dir.join("a17_full_stat")).unwrap_or_default();
 
     let mut puc_patched: u64 = 0;
     let mut puc_skipped: u64 = 0;
@@ -740,6 +740,36 @@ pub(crate) fn status_snapshot(env: &SysEnv, pids: ModulePids) -> String {
     out.push_str(&format!("SHELL_INJECT_GATE_TEMP={}\n", sh_gate_temp));
     out.push_str(&format!("PLC_FORCE_BUCK_NODE_OK={}\n", plc_buck_ok));
     out.push_str(&format!("PLC_FORCE_BUCK_ACTIVE={}\n", plc_buck_act));
+    let thermal_cfg = crate::thermal_rewrite::ThermalRewriteCfg::from_config(&cfg);
+    let tr_st = crate::thermal_rewrite::status(env, &thermal_cfg);
+    let ca_st = crate::charge_accel::status(env);
+    out.push_str(&format!("THERMAL_REWRITE_MODE={}\n", tr_st.mode));
+    out.push_str(&format!("THERMAL_SPOOF_ACTIVE={}\n", u8::from(tr_st.spoof_active)));
+    out.push_str(&format!("THERMAL_SPOOF_SCOPES={}\n", tr_st.scopes));
+    out.push_str(&format!("THERMAL_SPOOF_TARGET_BATT={}\n", tr_st.batt_target_c));
+    out.push_str(&format!(
+        "THERMAL_SPOOF_REAL_BATT={}\n",
+        tr_st.real_batt_c.map_or_else(String::new, |v| v.to_string())
+    ));
+    out.push_str(&format!("THERMAL_SPOOF_BATT_ON={}\n", u8::from(tr_st.batt_on)));
+    out.push_str(&format!("THERMAL_REAL_STOP={}\n", thermal_cfg.real_stop_c));
+    out.push_str(&format!("THERMAL_WALL_LATCHED={}\n", u8::from(tr_st.wall_latched)));
+    out.push_str(&format!("THERMAL_OVERLAY_STATE={}\n", tr_st.overlay_state));
+    out.push_str(&format!("THERMAL_OVERLAY_COUNT={}\n", tr_st.overlay_total));
+    out.push_str(&format!("THERMAL_OVERLAY_MOUNTED={}\n", tr_st.overlay_mounted));
+    out.push_str(&format!("SCREEN_ON={}\n", u8::from(ca_st.screen_on)));
+    out.push_str(&format!("SCREEN_FAST_CHARGE={}\n", cfg.screen_fast_charge));
+    out.push_str(&format!("SCREEN_FC_WAY={}\n", ca_st.scr_way));
+    out.push_str(&format!(
+        "SCREEN_FC_TARGET_MA={}\n",
+        ca_st.fcc_target_ma.map_or_else(String::new, |v| v.to_string())
+    ));
+    out.push_str(&format!("COOL_DOWN_UNLOCK={}\n", cfg.cool_down_unlock));
+    out.push_str(&format!(
+        "COOL_DOWN={}\n",
+        ca_st.cool_down.map_or_else(String::new, |v| v.to_string())
+    ));
+    out.push_str(&format!("COOL_DOWN_APPLIED={}\n", u8::from(ca_st.cool_unlocked)));
     out.push_str(&cfg.emit_cfg_kv());
     out.push_str(&format!("POLICY_FV_DEFAULT={}\n", policy.fv_default.0));
     out.push_str(&format!(

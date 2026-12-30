@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * cvchg 内核辅助模块 —— 欧加系多机型多协议恒压充电（ko_abi=11）
+ * opluschargeboost 内核辅助模块 —— 欧加系多机型多协议恒压充电（ko_abi=11）
  *
  * 七套运行期可逆机制（都在厂商驱动 oplus_chg_v2.ko 内，零硬编码偏移、零新增 GKI 符号、停用/卸载原子还原）：
  *
@@ -94,12 +94,12 @@ static int int_str(char *buf, int v)
 static void puc_restore_all(void);
 
 /* 单调递增 ABI 版本号：钩子/参数契约变更时递增，须与 src/rust/sys.rs EXPECTED_KO_ABI 一致，
- * 供守护进程在软重启/热升级后识别并自动 rmmod + insmod 替换驻留的旧版 cvchg.ko。 */
-#define CVCHG_KO_ABI 11
+ * 供守护进程在软重启/热升级后识别并自动 rmmod + insmod 替换驻留的旧版 opluschargeboost.ko。 */
+#define OPLUSCHARGEBOOST_KO_ABI 11
 
 static int ko_abi_get(char *buf, const struct kernel_param *kp)
 {
-	int n = int_str(buf, CVCHG_KO_ABI);
+	int n = int_str(buf, OPLUSCHARGEBOOST_KO_ABI);
 
 	buf[n++] = '\n';
 	return n;
@@ -136,9 +136,9 @@ MODULE_PARM_DESC(ko_abi, "read: monotonic kernel hook ABI version for stale-ko h
  *     （IBAT_OVER/BATT_TEMP/BTB_TEMP/CP_OFFLINE/NO_DATA/TIMEOUT…）全部保持原样。
  *
  * fail-safe：
- *   - 默认 full_hook=0，仅由用户态 bin/cvchg 在 ENGAGE 接管期显式置 1；
+ *   - 默认 full_hook=0，仅由用户态 bin/opluschargeboost 在 ENGAGE 接管期显式置 1；
  *   - 若指针不合法（NULL / 非内核空间 / ERR_PTR），只累加 full_seen、不修改任何寄存器；
- *   - 真正的电压收口与温度保护由用户态 bin/cvchg 负责（FAILSAFE 及 FULL_HOOK_MAX_TEMP 默认 49.5℃、
+ *   - 真正的电压收口与温度保护由用户态 bin/opluschargeboost 负责（FAILSAFE 及 FULL_HOOK_MAX_TEMP 默认 49.5℃、
  *     切协议/释放/退出时均立即将 full_hook 置 0 交还内核）。
  * ==========================================================================*/
 static bool full_hook;
@@ -233,9 +233,9 @@ static bool vote_target_vooc_votable(unsigned long votable)
 	       kname_eq(name, "VOOC_NOT_ALLOW", 15);
 }
 
-#ifdef CVCHG_ENABLE_UFCS_PROBE
+#ifdef OPLUSCHARGEBOOST_ENABLE_UFCS_PROBE
 /* ============================================================================
- * 调试专用只读探针（默认编译宏关闭，需显式 -DCVCHG_ENABLE_UFCS_PROBE 启用）：
+ * 调试专用只读探针（默认编译宏关闭，需显式 -DOPLUSCHARGEBOOST_ENABLE_UFCS_PROBE 启用）：
  * 确认 UFCS 电流上限的三处落点关系：
  *   chip+0xf1c  = votable MIN 聚合结果（oplus_ufcs_curr_vote_callback 写入）
  *   chip+0xbd4  = MAX_VOTER 的初值来源（本机 9100，来自 DT）
@@ -275,11 +275,11 @@ static void ufcs_probe_vote(unsigned long votable, const char *client, u32 en, u
 	WRITE_ONCE(ufcs_lpdo, pdo);
 	if (atomic_inc_return(&ufcs_dumps) > 400)
 		return;
-	pr_info("cvchg: UFCS_CURR vote cli=%s en=%u val=%u | f1c=%u bd4=%u pdo=%u\n",
+	pr_info("opluschargeboost: UFCS_CURR vote cli=%s en=%u val=%u | f1c=%u bd4=%u pdo=%u\n",
 		kaddr_valid((unsigned long)client) ? client : "?",
 		en, val, f1c, bd4, pdo);
 }
-#endif /* CVCHG_ENABLE_UFCS_PROBE */
+#endif /* OPLUSCHARGEBOOST_ENABLE_UFCS_PROBE */
 
 static int cv_register_kprobe_mod(struct kprobe *kp, const char *mod_sym, const char *plain_sym);
 
@@ -290,7 +290,7 @@ static int vote_pre(struct kprobe *kp, struct pt_regs *regs)
 	bool fh = READ_ONCE(full_hook);
 	bool sfh = READ_ONCE(svooc_full_hook);
 
-#ifdef CVCHG_ENABLE_UFCS_PROBE
+#ifdef OPLUSCHARGEBOOST_ENABLE_UFCS_PROBE
 	if (READ_ONCE(ufcs_probe))
 		ufcs_probe_vote(votable, client, (u32)regs->regs[2], (u32)regs->regs[3]);
 #endif
@@ -312,7 +312,7 @@ static int vote_pre(struct kprobe *kp, struct pt_regs *regs)
 				regs->regs[3] = 0;	/* COOL/WARM 同步清 val=0，防锁死 NOT_ALLOW */
 			atomic_inc(&full_blocked);
 			if (READ_ONCE(full_debug))
-				pr_info("cvchg: block %s (en->0%s)\n",
+				pr_info("opluschargeboost: block %s (en->0%s)\n",
 					client, is_cw ? " val->0" : "");
 			return 0;
 		}
@@ -327,7 +327,7 @@ static int vote_pre(struct kprobe *kp, struct pt_regs *regs)
 			regs->regs[3] = 0;
 			atomic_inc(&svooc_full_blocked);
 			if (READ_ONCE(full_debug))
-				pr_info("cvchg: block SVOOC %s (en->0 val->0)\n", client);
+				pr_info("opluschargeboost: block SVOOC %s (en->0 val->0)\n", client);
 		}
 	}
 	return 0;
@@ -579,19 +579,19 @@ static int cv_resolve_puc(void)
 
 	if (cv_register_kprobe_mod(&anchor, "oplus_chg_v2:puc2_strategy_register",
 				   "puc2_strategy_register")) {
-		pr_err("cvchg: anchor puc2_strategy_register 不可解析\n");
+		pr_err("opluschargeboost: anchor puc2_strategy_register 不可解析\n");
 		return -ENOENT;
 	}
 	an = (unsigned long)anchor.addr;
 	unregister_kprobe(&anchor);
 
 	if (!kaddr_valid(an) || (an & 3)) {
-		pr_err("cvchg: anchor 地址非法 %#lx\n", an);
+		pr_err("opluschargeboost: anchor 地址非法 %#lx\n", an);
 		return -EINVAL;
 	}
 	desc = cv_anchor_desc(an);
 	if (!kaddr_valid(desc) || (desc & 7)) {
-		pr_err("cvchg: anchor desc 解码失败 %#lx\n", desc);
+		pr_err("opluschargeboost: anchor desc 解码失败 %#lx\n", desc);
 		return -EINVAL;
 	}
 	for (i = 0; i < (int)ARRAY_SIZE(gd_offs); i++) {
@@ -612,13 +612,13 @@ static int cv_resolve_puc(void)
 		break;
 	}
 	if (!gd) {
-		pr_err("cvchg: anchor get_data/指纹未匹配 (desc=%#lx)\n", desc);
+		pr_err("opluschargeboost: anchor get_data/指纹未匹配 (desc=%#lx)\n", desc);
 		return -EINVAL;
 	}
 	g_puc_addr = gd;
 	g_desc_off = doff;
 	g_ladder_src = 1;
-	pr_info("cvchg: anchor ok get_data=%px (desc+%#lx) desc_off=%#x\n",
+	pr_info("opluschargeboost: anchor ok get_data=%px (desc+%#lx) desc_off=%#x\n",
 		(void *)gd, matched_off, g_desc_off);
 	return 0;
 }
@@ -662,7 +662,7 @@ static bool puc_skip_logged;
 static void puc_poison(const char *why)
 {
 	if (atomic_xchg(&puc_poisoned, 1) == 0)
-		pr_err("cvchg: puc disabled (%s) -> 停写；调试可写 ladder_force=1\n", why);
+		pr_err("opluschargeboost: puc disabled (%s) -> 停写；调试可写 ladder_force=1\n", why);
 }
 
 /* 运行期"这条曲线不符合预期" -> 跳过本次改写，不停写。首次打印具体原因与数值。*/
@@ -672,7 +672,7 @@ static int puc_skip(int reason, const char *why, u32 num, u32 extra)
 	atomic_set(&puc_skip_reason, reason);
 	if (!READ_ONCE(puc_skip_logged)) {
 		WRITE_ONCE(puc_skip_logged, true);
-		pr_info("cvchg: puc skip curve (%s) num=%u extra=%u -> 本次不改写\n",
+		pr_info("opluschargeboost: puc skip curve (%s) num=%u extra=%u -> 本次不改写\n",
 			why, num, extra);
 	}
 	return 0;
@@ -687,7 +687,7 @@ static int ladder_reset_set(const char *val, const struct kernel_param *kp)
 		return ret;
 	if (v) {
 		atomic_set(&puc_poisoned, 0);
-		pr_info("cvchg: puc poison cleared by user\n");
+		pr_info("opluschargeboost: puc poison cleared by user\n");
 	}
 	return 0;
 }
@@ -785,10 +785,10 @@ static void puc_restore_all_locked(int *restored, int *skipped, unsigned long *f
 static void puc_restore_log(int done, int skip, unsigned long first_skip)
 {
 	if (skip)
-		pr_warn("cvchg: restore skipped %d row(s) (value changed, first=%px)\n",
+		pr_warn("opluschargeboost: restore skipped %d row(s) (value changed, first=%px)\n",
 			skip, (void *)first_skip);
 	if (done)
-		pr_info("cvchg: ladder table restored (%d rows)\n", done);
+		pr_info("opluschargeboost: ladder table restored (%d rows)\n", done);
 }
 
 static void puc_restore_all(void)
@@ -896,7 +896,7 @@ static int puc_pre(struct kprobe *kp, struct pt_regs *regs)
 		atomic_set(&puc_orig_last_vbat, (int)row[1]);
 
 	if (READ_ONCE(ladder_probe) && (atomic_read(&puc_calls) % 50) == 0)
-		pr_info("cvchg: puc num=%u mode=%d last=[%u %u %u %u]\n",
+		pr_info("opluschargeboost: puc num=%u mode=%d last=[%u %u %u %u]\n",
 			num, mode, row[0], row[1], row[2], row[3]);
 
 	/* target_vbat 改写（模式 1 仅改末档；模式 2 改全表 >=4000mV 行以解除 UFCS PR vbat_target_by_ibus 锁压；
@@ -953,7 +953,7 @@ static int puc_pre(struct kprobe *kp, struct pt_regs *regs)
 			puc_poison("save table full");
 		if (patched_now > 0) {
 			atomic_add(patched_now, &puc_patch);
-			pr_info("cvchg: puc %s vbat %u -> %d (rows=%d/%u mode=%d)\n",
+			pr_info("opluschargeboost: puc %s vbat %u -> %d (rows=%d/%u mode=%d)\n",
 				cur_mode == 2 ? "all-row" : "last-row",
 				first_orig, want, patched_now, num, cur_mode);
 		}
@@ -1097,7 +1097,7 @@ static atomic_t warm_skipped = ATOMIC_INIT(0);
 static inline void warm_lock(unsigned long *flags)  { cv_irq_lock(&warm_lockv, flags); }
 static inline void warm_unlock(unsigned long flags) { cv_irq_unlock(&warm_lockv, flags); }
 
-static int warm_hook;   /* 0/1，默认 0，由 bin/cvchg 控制 */
+static int warm_hook;   /* 0/1，默认 0，由 bin/opluschargeboost 控制 */
 static int warm_hook_set(const char *val, const struct kernel_param *kp);
 static int warm_hook_get(char *buf, const struct kernel_param *kp);
 static const struct kernel_param_ops warm_hook_ops = {
@@ -1900,9 +1900,9 @@ static void warm_restore_all_locked(int *restored, int *skipped)
 static void warm_restore_log(int done, int skip)
 {
 	if (skip)
-		pr_warn("cvchg: warm restore skipped %d slot(s) (value changed)\n", skip);
+		pr_warn("opluschargeboost: warm restore skipped %d slot(s) (value changed)\n", skip);
 	if (done)
-		pr_info("cvchg: warm threshold restored (%d slot(s))\n", done);
+		pr_info("opluschargeboost: warm threshold restored (%d slot(s))\n", done);
 }
 
 static void warm_restore_all(void)
@@ -1962,21 +1962,21 @@ static void warm_handle_gated(int slot_idx, unsigned long base, int nh_off, int 
 
 	if (rc > 0) {
 		atomic_inc(&warm_patched);
-		pr_info("cvchg: warm %s patched %d -> %d (lo=%d hi=%d def=%px nh=%px)\n",
+		pr_info("opluschargeboost: warm %s patched %d -> %d (lo=%d hi=%d def=%px nh=%px)\n",
 			s->tag, v_def, v_tgt, v_lo, v_hi,
 			(void *)def_a, (void *)nh_a);
 	} else if (rc == -3) {
 		atomic_inc(&warm_skipped);
 		if (!READ_ONCE(s->canary_logged)) {
 			WRITE_ONCE(s->canary_logged, true);
-			pr_warn("cvchg: warm %s canary tripped (def=%d nh=%d hi=%d exp_orig=%d exp_tgt=%d exp_hi=%d) -> disabled\n",
+			pr_warn("opluschargeboost: warm %s canary tripped (def=%d nh=%d hi=%d exp_orig=%d exp_tgt=%d exp_hi=%d) -> disabled\n",
 				s->tag, v_def, v_lo, v_hi,
 				READ_ONCE(s->orig_def), v_tgt, READ_ONCE(s->over_high));
 		}
 	} else if (rc < 0) {
 		atomic_inc(&warm_skipped);
 		if (READ_ONCE(warm_debug))
-			pr_warn("cvchg: warm %s fingerprint skip rc=%d\n", s->tag, rc);
+			pr_warn("opluschargeboost: warm %s fingerprint skip rc=%d\n", s->tag, rc);
 	}
 }
 
@@ -2065,7 +2065,7 @@ static int warm_hook_set_range(const char *val, int *gate, int start, int end)
 			atomic_add(reapplied, &warm_patched);
 			for (i = start; i < end; i++) {
 				if (reapplied_slot[i])
-					pr_info("cvchg: warm %s re-applied -> %d\n",
+					pr_info("opluschargeboost: warm %s re-applied -> %d\n",
 						warm_slots[i].tag, reapplied_tgt[i]);
 			}
 		}
@@ -2187,7 +2187,7 @@ static void __init warm_init_hooks(void)
 					   "oplus_chg_v2:oplus_ufcs_monitor_work",
 					   "oplus_ufcs_monitor_work") == 0) {
 			warm_ufcs_mon_ok = true;
-			pr_info("cvchg: warm ufcs_mon @ %px (nh=%#x def=%#x delta=%#x)\n",
+			pr_info("opluschargeboost: warm ufcs_mon @ %px (nh=%#x def=%#x delta=%#x)\n",
 				warm_ufcs_mon_kp.addr, g_ufcs_mon_nh, g_ufcs_mon_def, delta);
 		}
 		fn_aux = warm_sym_addr_mod("oplus_chg_v2:oplus_ufcs_gauge_update_work",
@@ -2198,7 +2198,7 @@ static void __init warm_init_hooks(void)
 						   "oplus_chg_v2:oplus_ufcs_gauge_update_work",
 						   "oplus_ufcs_gauge_update_work") == 0) {
 				warm_ufcs_gw_ok = true;
-				pr_info("cvchg: warm ufcs_gw  @ %px (nh=%#x def=%#x)\n",
+				pr_info("opluschargeboost: warm ufcs_gw  @ %px (nh=%#x def=%#x)\n",
 					warm_ufcs_gw_kp.addr, g_ufcs_gw_nh, g_ufcs_gw_def);
 			}
 		}
@@ -2228,7 +2228,7 @@ static void __init warm_init_hooks(void)
 							   "oplus_chg_v2:oplus_ufcs_monitor_work",
 							   "oplus_ufcs_monitor_work") == 0) {
 					warm_ufcs_mon_ok = true;
-					pr_info("cvchg: warm ufcs_mon(30x) @ %px (nh=%#x def=%#x woff=%#x delta=%#x)\n",
+					pr_info("opluschargeboost: warm ufcs_mon(30x) @ %px (nh=%#x def=%#x woff=%#x delta=%#x)\n",
 						warm_ufcs_mon_kp.addr, g_ufcs_mon_nh, g_ufcs_mon_def, woff, delta);
 				}
 			} else {
@@ -2238,7 +2238,7 @@ static void __init warm_init_hooks(void)
 							   "oplus_chg_v2:oplus_ufcs_set_current_temp_normal_range",
 							   "oplus_ufcs_set_current_temp_normal_range") == 0) {
 					warm_ufcs_mon_ok = true;
-					pr_info("cvchg: warm ufcs_norm(30x) @ %px (nh=%#x def=%#x delta=%#x)\n",
+					pr_info("opluschargeboost: warm ufcs_norm(30x) @ %px (nh=%#x def=%#x delta=%#x)\n",
 						warm_ufcs_mon_kp.addr, g_ufcs_mon_nh, g_ufcs_mon_def, delta);
 				}
 			}
@@ -2250,12 +2250,12 @@ static void __init warm_init_hooks(void)
 							   "oplus_chg_v2:oplus_ufcs_gauge_update_work",
 							   "oplus_ufcs_gauge_update_work") == 0) {
 					warm_ufcs_gw_ok = true;
-					pr_info("cvchg: warm ufcs_gw(30x) @ %px (nh=%#x def=%#x)\n",
+					pr_info("opluschargeboost: warm ufcs_gw(30x) @ %px (nh=%#x def=%#x)\n",
 						warm_ufcs_gw_kp.addr, g_ufcs_gw_nh, g_ufcs_gw_def);
 				}
 			}
 		} else {
-			pr_warn("cvchg: warm ufcs 跨版本指纹未匹配，跳过 UFCS WARM 钩子\n");
+			pr_warn("opluschargeboost: warm ufcs 跨版本指纹未匹配，跳过 UFCS WARM 钩子\n");
 		}
 	}
 
@@ -2269,7 +2269,7 @@ static void __init warm_init_hooks(void)
 					   "oplus_pps_monitor_work") == 0) {
 			warm_pps_mon_ok = true;
 			warm_pps_on_monitor_work = true;
-			pr_info("cvchg: warm pps_mon  @ %px (nh=%#x def=%#x delta=%#x)\n",
+			pr_info("opluschargeboost: warm pps_mon  @ %px (nh=%#x def=%#x delta=%#x)\n",
 				warm_pps_mon_kp.addr, g_pps_mon_nh, g_pps_mon_def, delta);
 		}
 		fn_aux = warm_sym_addr_mod("oplus_chg_v2:oplus_pps_charge_allow_check",
@@ -2280,7 +2280,7 @@ static void __init warm_init_hooks(void)
 						   "oplus_chg_v2:oplus_pps_charge_allow_check",
 						   "oplus_pps_charge_allow_check") == 0) {
 				warm_pps_ac_ok = true;
-				pr_info("cvchg: warm pps_ac   @ %px (nh=%#x def=%#x)\n",
+				pr_info("opluschargeboost: warm pps_ac   @ %px (nh=%#x def=%#x)\n",
 					warm_pps_ac_kp.addr, g_pps_ac_nh, g_pps_ac_def);
 			}
 		}
@@ -2313,7 +2313,7 @@ static void __init warm_init_hooks(void)
 							   "oplus_pps_monitor_work") == 0) {
 					warm_pps_mon_ok = true;
 					warm_pps_on_monitor_work = true;
-					pr_info("cvchg: warm pps_mon(30x) @ %px (nh=%#x def=%#x woff=%#x delta=%#x)\n",
+					pr_info("opluschargeboost: warm pps_mon(30x) @ %px (nh=%#x def=%#x woff=%#x delta=%#x)\n",
 						warm_pps_mon_kp.addr, g_pps_mon_nh, g_pps_mon_def,
 						woff, delta);
 				}
@@ -2324,7 +2324,7 @@ static void __init warm_init_hooks(void)
 							   "oplus_chg_v2:oplus_pps_set_current_temp_normal_range",
 							   "oplus_pps_set_current_temp_normal_range") == 0) {
 					warm_pps_mon_ok = true;
-					pr_info("cvchg: warm pps_norm(30x) @ %px (nh=%#x def=%#x delta=%#x)\n",
+					pr_info("opluschargeboost: warm pps_norm(30x) @ %px (nh=%#x def=%#x delta=%#x)\n",
 						warm_pps_mon_kp.addr, g_pps_mon_nh, g_pps_mon_def, delta);
 				}
 			}
@@ -2334,11 +2334,11 @@ static void __init warm_init_hooks(void)
 						   "oplus_chg_v2:oplus_pps_charge_allow_check",
 						   "oplus_pps_charge_allow_check") == 0) {
 				warm_pps_ac_ok = true;
-				pr_info("cvchg: warm pps_ac(30x) @ %px (nh=%#x def=%#x)\n",
+				pr_info("opluschargeboost: warm pps_ac(30x) @ %px (nh=%#x def=%#x)\n",
 					warm_pps_ac_kp.addr, g_pps_ac_nh, g_pps_ac_def);
 			}
 		} else {
-			pr_warn("cvchg: warm pps 跨版本指纹未匹配，跳过 PPS WARM 钩子\n");
+			pr_warn("opluschargeboost: warm pps 跨版本指纹未匹配，跳过 PPS WARM 钩子\n");
 		}
 	}
 }
@@ -2613,7 +2613,7 @@ static int pdo_err_pre(struct kprobe *kp, struct pt_regs *regs)
 	WRITE_ONCE(*(u8 *)ready_addr, 1);
 	rec = atomic_inc_return(&pdo_recovered);
 	if (rec <= 10 || (rec % 10) == 0 || READ_ONCE(pdo_debug))
-		pr_info("cvchg: ufcs_power_ready timeout recovered (#%d, online=%u)\n",
+		pr_info("opluschargeboost: ufcs_power_ready timeout recovered (#%d, online=%u)\n",
 			rec, online_val);
 	return 0;
 }
@@ -2659,7 +2659,7 @@ static void __init pdo_init_hook(void)
 	int ret;
 
 	if (!fn || !pdo_scan_adsp_ufcs_pdo_set(fn)) {
-		pr_warn("cvchg: pdo 跨版本指纹未匹配，跳过 ufcs_power_ready 自愈钩子\n");
+		pr_warn("opluschargeboost: pdo 跨版本指纹未匹配，跳过 ufcs_power_ready 自愈钩子\n");
 		return;
 	}
 	pdo_err_kp.symbol_name = NULL;
@@ -2669,18 +2669,18 @@ static void __init pdo_init_hook(void)
 	if (ret == 0) {
 		if ((u32)pdo_err_kp.opcode != A64_MOV_W0_NEG1) {
 			unregister_kprobe(&pdo_err_kp);
-			pr_warn("cvchg: pdo err opcode mismatch (%#x), unregistered\n",
+			pr_warn("opluschargeboost: pdo err opcode mismatch (%#x), unregistered\n",
 				(u32)pdo_err_kp.opcode);
 			return;
 		}
 		pdo_kp_ok = true;
-		pr_info("cvchg: pdo kprobe @ %px (+%#x, ready=x%d+%#x online=x%d+%#x exit=%d)\n",
+		pr_info("opluschargeboost: pdo kprobe @ %px (+%#x, ready=x%d+%#x online=x%d+%#x exit=%d)\n",
 			pdo_err_kp.addr, g_pdo_err_off,
 			g_pdo_ready_rn, g_pdo_ready_imm,
 			g_pdo_online_rn, g_pdo_online_off,
 			g_pdo_has_exit ? g_pdo_exit_imm : -1);
 	} else {
-		pr_warn("cvchg: register_kprobe(pdo) -> %d\n", ret);
+		pr_warn("opluschargeboost: register_kprobe(pdo) -> %d\n", ret);
 	}
 }
 
@@ -2755,7 +2755,7 @@ static void svooc_canary_trip(const char *why, u32 cur_max, u32 cur_ap,
 			      u32 cur_temp, u8 pcc_en, u32 cur_fcl, u32 cur_pcc)
 {
 	if (atomic_xchg(&svooc_poisoned, 1) == 0)
-		pr_err("cvchg: svooc canary tripped (%s: max=%u ap=%u temp=%u pcc_en=%u fcl=%u pcc=%u off=%#x/%#x/%#x/%#x/%#x/%#x) -> disabled\n",
+		pr_err("opluschargeboost: svooc canary tripped (%s: max=%u ap=%u temp=%u pcc_en=%u fcl=%u pcc=%u off=%#x/%#x/%#x/%#x/%#x/%#x) -> disabled\n",
 		       why, cur_max, cur_ap, cur_temp, pcc_en, cur_fcl, cur_pcc,
 		       g_sv_off_max, g_sv_off_ap, g_sv_off_temp,
 		       g_sv_off_pcc_en, g_sv_off_fcl, g_sv_off_pcc);
@@ -3617,7 +3617,7 @@ static int svooc_notify_pre(struct kprobe *kp, struct pt_regs *regs)
 	regs->regs[1] = 0x58u;
 	cnt = atomic_inc_return(&svooc_full_blocked);
 	if ((cnt <= 3 || (cnt % 20) == 0) && READ_ONCE(svooc_debug))
-		pr_info("cvchg: svooc suppress FAST_NOTIFY_FULL (0x5a->0x58, cnt=%d)\n", cnt);
+		pr_info("opluschargeboost: svooc suppress FAST_NOTIFY_FULL (0x5a->0x58, cnt=%d)\n", cnt);
 	return 0;
 }
 
@@ -3669,7 +3669,7 @@ static int svooc_txbuff_pre(struct kprobe *kp, struct pt_regs *regs)
 		}
 		svooc_unlock(flags);
 		if (armed_rb && READ_ONCE(svooc_debug))
-			pr_info("cvchg: svooc init handshake rollback armed (adjust_curr=5)\n");
+			pr_info("opluschargeboost: svooc init handshake rollback armed (adjust_curr=5)\n");
 		return 0;
 	}
 
@@ -3755,7 +3755,7 @@ static int svooc_txbuff_pre(struct kprobe *kp, struct pt_regs *regs)
 		g_sv_init_sent = true;
 		svooc_unlock(flags);
 		if (READ_ONCE(svooc_debug))
-			pr_info("cvchg: svooc init handshake unlocked %u -> %u (max stays %u, proto_rb=%d)\n",
+			pr_info("opluschargeboost: svooc init handshake unlocked %u -> %u (max stays %u, proto_rb=%d)\n",
 				cur_exp, tgt_lvl, cur_max, g_sv_off_adjust_curr > 0 ? 1 : 0);
 		return 0;
 	}
@@ -3929,7 +3929,7 @@ static void __init svooc_init_hooks(void)
 	fn = warm_sym_addr_mod("oplus_chg_v2:oplus_voocphy_ap_event_handle",
 			       "oplus_voocphy_ap_event_handle");
 	if (fn && svooc_scan_ap_adjust_curr(fn, &g_sv_off_adjust_curr))
-		pr_info("cvchg: svooc adjust_curr=%#x\n", g_sv_off_adjust_curr);
+		pr_info("opluschargeboost: svooc adjust_curr=%#x\n", g_sv_off_adjust_curr);
 
 	fn = warm_sym_addr_mod("oplus_chg_v2:oplus_voocphy_set_fastchg_current",
 			       "oplus_voocphy_set_fastchg_current");
@@ -3942,7 +3942,7 @@ static void __init svooc_init_hooks(void)
 						   "oplus_chg_v2:oplus_voocphy_set_fastchg_current",
 						   "oplus_voocphy_set_fastchg_current") == 0) {
 				svooc_curr_kp_ok = true;
-				pr_info("cvchg: svooc curr @ %px (exp=%#x max=%#x ap=%#x temp=%#x fcl=%#x pcc=%#x pcc_en=%#x atype=%#x)\n",
+				pr_info("opluschargeboost: svooc curr @ %px (exp=%#x max=%#x ap=%#x temp=%#x fcl=%#x pcc=%#x pcc_en=%#x atype=%#x)\n",
 					svooc_curr_kp.addr, g_sv_off_expect, g_sv_off_max,
 					g_sv_off_ap, g_sv_off_temp, g_sv_off_fcl,
 					g_sv_off_pcc, g_sv_off_pcc_en,
@@ -3970,7 +3970,7 @@ static void __init svooc_init_hooks(void)
 						   "oplus_chg_v2:oplus_voocphy_set_txbuff",
 						   "oplus_voocphy_set_txbuff") == 0) {
 				svooc_txbuff_kp_ok = true;
-				pr_info("cvchg: svooc txbuff @ %px (tx=%#x cmd=%#x atype=%#x def=%#x adj=%#x)\n",
+				pr_info("opluschargeboost: svooc txbuff @ %px (tx=%#x cmd=%#x atype=%#x def=%#x adj=%#x)\n",
 					svooc_txbuff_kp.addr, g_sv_off_txbuff,
 					g_sv_off_ask_cmd, g_sv_off_adapter_type,
 					g_sv_off_expect - 4, g_sv_off_adjust_curr);
@@ -3985,7 +3985,7 @@ static void __init svooc_init_hooks(void)
 					   "oplus_chg_v2:oplus_voocphy_set_status_and_notify_ap",
 					   "oplus_voocphy_set_status_and_notify_ap") == 0) {
 			svooc_notify_kp_ok = true;
-			pr_info("cvchg: svooc notify @ %px (safe=%px..%px)\n",
+			pr_info("opluschargeboost: svooc notify @ %px (safe=%px..%px)\n",
 				svooc_notify_kp.addr, (void *)g_sv_safe_s, (void *)g_sv_safe_e);
 		}
 	}
@@ -4021,11 +4021,11 @@ static void __init svooc_init_hooks(void)
 						   "oplus_chg_v2:oplus_vooc_check_temp_range",
 						   "oplus_vooc_check_temp_range") == 0) {
 				svooc_warm_kp_ok = true;
-				pr_info("cvchg: svooc warm(check) @ %px (nh=%#x def=%#x)\n",
+				pr_info("opluschargeboost: svooc warm(check) @ %px (nh=%#x def=%#x)\n",
 					svooc_warm_kp.addr, g_vooc_qtr_nh, g_vooc_qtr_def);
 			} else if (cv_register_kprobe_mod(&svooc_warm_kp, scan_mod, scan_plain) == 0) {
 				svooc_warm_kp_ok = true;
-				pr_info("cvchg: svooc warm(%s) @ %px (nh=%#x def=%#x)\n",
+				pr_info("opluschargeboost: svooc warm(%s) @ %px (nh=%#x def=%#x)\n",
 					scan_plain, svooc_warm_kp.addr,
 					g_vooc_qtr_nh, g_vooc_qtr_def);
 			}
@@ -4035,7 +4035,7 @@ static void __init svooc_init_hooks(void)
 						   "oplus_chg_v2:oplus_vooc_is_allow_fast_chg",
 						   "oplus_vooc_is_allow_fast_chg") == 0) {
 				svooc_allow_warm_kp_ok = true;
-				pr_info("cvchg: svooc warm(allow) @ %px (nh=%#x def=%#x)\n",
+				pr_info("opluschargeboost: svooc warm(allow) @ %px (nh=%#x def=%#x)\n",
 					svooc_allow_warm_kp.addr, g_vooc_qtr_nh, g_vooc_qtr_def);
 			}
 		}
@@ -4049,7 +4049,7 @@ static void __init svooc_init_hooks(void)
 					   "oplus_chg_v2:oplus_voocphy_check_fastchg_real_allow",
 					   "oplus_voocphy_check_fastchg_real_allow") == 0) {
 			svooc_vphy_warm_kp_ok = true;
-			pr_info("cvchg: svooc vphy_warm @ %px (nh=%#x hi=%#x)\n",
+			pr_info("opluschargeboost: svooc vphy_warm @ %px (nh=%#x hi=%#x)\n",
 				svooc_vphy_warm_kp.addr, g_vphy_ra_nh, g_vphy_ra_hi);
 		}
 	}
@@ -4145,7 +4145,7 @@ static void __init tfg_init_hook(void)
 	int ret;
 
 	if (!fn || !tfg_scan_real_temp(fn)) {
-		pr_warn("cvchg: tfg 跨版本指纹未匹配，跳过只读 T_FG 监测\n");
+		pr_warn("opluschargeboost: tfg 跨版本指纹未匹配，跳过只读 T_FG 监测\n");
 		return;
 	}
 	tfg_kp.symbol_name = NULL;
@@ -4155,15 +4155,15 @@ static void __init tfg_init_hook(void)
 	if (ret == 0) {
 		if ((u32)tfg_kp.opcode != g_tfg_expect_insn) {
 			unregister_kprobe(&tfg_kp);
-			pr_warn("cvchg: tfg opcode mismatch (%#x != %#x), unregistered\n",
+			pr_warn("opluschargeboost: tfg opcode mismatch (%#x != %#x), unregistered\n",
 				(u32)tfg_kp.opcode, g_tfg_expect_insn);
 			return;
 		}
 		tfg_kp_ok = true;
-		pr_info("cvchg: tfg readonly kprobe @ %px (+%#x, w%u)\n",
+		pr_info("opluschargeboost: tfg readonly kprobe @ %px (+%#x, w%u)\n",
 			tfg_kp.addr, g_tfg_str_off, g_tfg_reg);
 	} else {
-		pr_warn("cvchg: register_kprobe(tfg) -> %d\n", ret);
+		pr_warn("opluschargeboost: register_kprobe(tfg) -> %d\n", ret);
 	}
 }
 
@@ -4463,9 +4463,9 @@ static void pps_ibat_restore(void)
 	pps_ibat_unlock(flags);
 
 	if (skip)
-		pr_warn("cvchg: pps_ibat restore skipped (value changed)\n");
+		pr_warn("opluschargeboost: pps_ibat restore skipped (value changed)\n");
 	if (done)
-		pr_info("cvchg: pps_ibat threshold restored -> %d mA\n",
+		pr_info("opluschargeboost: pps_ibat threshold restored -> %d mA\n",
 			READ_ONCE(pps_ibat.orig_third));
 }
 
@@ -4543,7 +4543,7 @@ static void pps_ibat_handle(unsigned long work_base)
 			pps_ibat_unlock(flags);
 			if (!READ_ONCE(pps_ibat.canary_logged)) {
 				WRITE_ONCE(pps_ibat.canary_logged, true);
-				pr_warn("cvchg: pps_ibat canary tripped (cur=%d oplus=%d orig=%d exp=%d) -> disabled\n",
+				pr_warn("opluschargeboost: pps_ibat canary tripped (cur=%d oplus=%d orig=%d exp=%d) -> disabled\n",
 					log_cur, log_oplus, log_orig, log_tgt);
 			}
 			return;
@@ -4575,10 +4575,10 @@ static void pps_ibat_handle(unsigned long work_base)
 
 	if (rc == 1) {
 		atomic_inc(&pps_ibat_patched);
-		pr_info("cvchg: pps_ibat_over_third raised %d -> %d mA (oplus=%d mA)\n",
+		pr_info("opluschargeboost: pps_ibat_over_third raised %d -> %d mA (oplus=%d mA)\n",
 			log_orig, log_tgt, READ_ONCE(pps_ibat.orig_oplus));
 	} else if (rc == 2) {
-		pr_info("cvchg: pps_ibat_over captured third=%d oplus=%d mA (off=%#x/%#x)\n",
+		pr_info("opluschargeboost: pps_ibat_over captured third=%d oplus=%d mA (off=%#x/%#x)\n",
 			log_orig, log_oplus, g_pps_ibat_third_off, g_pps_ibat_oplus_off);
 	}
 }
@@ -4633,7 +4633,7 @@ static int pps_unlock_55w_set(const char *val, const struct kernel_param *kp)
 		pps_ibat_unlock(flags);
 		if (applied) {
 			atomic_inc(&pps_ibat_patched);
-			pr_info("cvchg: pps_ibat_over_third re-applied %d -> %d mA\n",
+			pr_info("opluschargeboost: pps_ibat_over_third re-applied %d -> %d mA\n",
 				log_orig, log_tgt);
 		}
 	} else {
@@ -4642,9 +4642,9 @@ static int pps_unlock_55w_set(const char *val, const struct kernel_param *kp)
 		pps_ibat_restore_locked(&done, &skip);
 		pps_ibat_unlock(flags);
 		if (skip)
-			pr_warn("cvchg: pps_ibat restore skipped (value changed)\n");
+			pr_warn("opluschargeboost: pps_ibat restore skipped (value changed)\n");
 		if (done)
-			pr_info("cvchg: pps_ibat threshold restored -> %d mA\n",
+			pr_info("opluschargeboost: pps_ibat threshold restored -> %d mA\n",
 				READ_ONCE(pps_ibat.orig_third));
 	}
 	return 0;
@@ -4706,12 +4706,12 @@ static int pps_ibat_target_ma_set(const char *val, const struct kernel_param *kp
 	pps_ibat_unlock(flags);
 	if (applied) {
 		atomic_inc(&pps_ibat_patched);
-		pr_info("cvchg: pps_ibat_over_third raised %d -> %d mA\n", log_orig, log_tgt);
+		pr_info("opluschargeboost: pps_ibat_over_third raised %d -> %d mA\n", log_orig, log_tgt);
 	}
 	if (skip)
-		pr_warn("cvchg: pps_ibat restore skipped (value changed)\n");
+		pr_warn("opluschargeboost: pps_ibat restore skipped (value changed)\n");
 	if (done)
-		pr_info("cvchg: pps_ibat threshold restored -> %d mA\n",
+		pr_info("opluschargeboost: pps_ibat threshold restored -> %d mA\n",
 			READ_ONCE(pps_ibat.orig_third));
 	return 0;
 }
@@ -4779,12 +4779,12 @@ static void __init pps_ibat_init_hook(void)
 					     "oplus_pps_monitor_work");
 
 	if (!fn || !pps_ibat_scan_monitor_work(fn, &g_pps_ibat_third_off, &g_pps_ibat_oplus_off)) {
-		pr_warn("cvchg: pps_ibat 跨版本指纹未匹配，跳过 55W PPS 过流对齐钩子\n");
+		pr_warn("opluschargeboost: pps_ibat 跨版本指纹未匹配，跳过 55W PPS 过流对齐钩子\n");
 		return;
 	}
 	if (warm_pps_on_monitor_work) {
 		smp_store_release(&pps_ibat_scan_ok, true);
-		pr_info("cvchg: pps_ibat shared warm_pps_mon @ %px (third=%#x oplus=%#x)\n",
+		pr_info("opluschargeboost: pps_ibat shared warm_pps_mon @ %px (third=%#x oplus=%#x)\n",
 			warm_pps_mon_kp.addr, g_pps_ibat_third_off, g_pps_ibat_oplus_off);
 		return;
 	}
@@ -4793,10 +4793,10 @@ static void __init pps_ibat_init_hook(void)
 				   "oplus_pps_monitor_work") == 0) {
 		pps_ibat_kp_ok = true;
 		smp_store_release(&pps_ibat_scan_ok, true);
-		pr_info("cvchg: pps_ibat dedicated kprobe @ %px (third=%#x oplus=%#x)\n",
+		pr_info("opluschargeboost: pps_ibat dedicated kprobe @ %px (third=%#x oplus=%#x)\n",
 			pps_ibat_mon_kp.addr, g_pps_ibat_third_off, g_pps_ibat_oplus_off);
 	} else {
-		pr_warn("cvchg: register_kprobe(pps_ibat) failed\n");
+		pr_warn("opluschargeboost: register_kprobe(pps_ibat) failed\n");
 	}
 }
 
@@ -4872,7 +4872,7 @@ static int a17_curr_pre(struct kprobe *kp, struct pt_regs *regs)
 		regs->regs[3] = req_lvl;
 		cnt = atomic_inc_return(&a17_curr_capped);
 		if ((cnt <= 3 || (cnt % 100) == 0) && READ_ONCE(svooc_debug))
-			pr_info("cvchg: a17 svooc cap %u -> %u (cnt=%d)\n", cur, req_lvl, cnt);
+			pr_info("opluschargeboost: a17 svooc cap %u -> %u (cnt=%d)\n", cur, req_lvl, cnt);
 	}
 	return 0;
 }
@@ -4907,7 +4907,7 @@ static unsigned long __init a17_sym_addr_named(const char *qualified,
 	probe.symbol_name = qualified;
 	*err = register_kprobe(&probe);
 	if (*err) {
-		pr_info("cvchg: a17 qualified symbol register rc=%d, retry plain\n", *err);
+		pr_info("opluschargeboost: a17 qualified symbol register rc=%d, retry plain\n", *err);
 		probe.addr = NULL;
 		probe.symbol_name = plain;
 		*err = register_kprobe(&probe);
@@ -5024,7 +5024,7 @@ static int a17_full_pre(struct kprobe *kp, struct pt_regs *regs)
  regs->pc = lr;
  cnt = atomic_inc_return(&a17_full_suppressed);
  if ((cnt <= 3 || (cnt % 100) == 0) && READ_ONCE(svooc_debug))
-  pr_info("cvchg: a17 full guard suppressed (cnt=%d)\n", cnt);
+  pr_info("opluschargeboost: a17 full guard suppressed (cnt=%d)\n", cnt);
  return 1;
 }
 
@@ -5103,18 +5103,18 @@ static void __init a17_init_full_guard(void)
  notify_fn = a17_sym_addr_named("oplus_chg:oplus_voocphy_set_status_and_notify_ap",
 				"oplus_voocphy_set_status_and_notify_ap", &err);
  if (!notify_fn) {
-  pr_warn("cvchg: a17 full guard notify symbol resolve failed rc=%d\n", err);
+  pr_warn("opluschargeboost: a17 full guard notify symbol resolve failed rc=%d\n", err);
   return;
  }
  err = 0;
  curr_fn = a17_sym_addr_named("oplus_chg:oplus_voocphy_curr_event_handle",
 			       "oplus_voocphy_curr_event_handle", &err);
  if (!curr_fn) {
-  pr_warn("cvchg: a17 full guard curr symbol resolve failed rc=%d\n", err);
+  pr_warn("opluschargeboost: a17 full guard curr symbol resolve failed rc=%d\n", err);
   return;
  }
  if (!a17_scan_full_notify(notify_fn) || !a17_scan_full_curr(curr_fn)) {
-  pr_warn("cvchg: a17 full guard fingerprint mismatch notify=%px curr=%px\n",
+  pr_warn("opluschargeboost: a17 full guard fingerprint mismatch notify=%px curr=%px\n",
 	 (void *)notify_fn, (void *)curr_fn);
   return;
  }
@@ -5127,17 +5127,17 @@ static void __init a17_init_full_guard(void)
  a17_full_kp.addr = (kprobe_opcode_t *)notify_fn;
  ret = register_kprobe(&a17_full_kp);
  if (ret != 0) {
-  pr_warn("cvchg: register_kprobe(a17_full) -> %d\n", ret);
+  pr_warn("opluschargeboost: register_kprobe(a17_full) -> %d\n", ret);
   return;
  }
  if ((u32)a17_full_kp.opcode != 0xd503233fu) {
   unregister_kprobe(&a17_full_kp);
-  pr_warn("cvchg: a17 full guard opcode mismatch (%#x), unregistered\n",
+  pr_warn("opluschargeboost: a17 full guard opcode mismatch (%#x), unregistered\n",
 	 (u32)a17_full_kp.opcode);
   return;
  }
  a17_full_kp_ok = true;
- pr_info("cvchg: a17 full guard kprobe ready (notify entry, LR offsets +%#lx/+%#lx)\n",
+ pr_info("opluschargeboost: a17 full guard kprobe ready (notify entry, LR offsets +%#lx/+%#lx)\n",
 	 (unsigned long)A17_FULL_LR1_OFF, (unsigned long)A17_FULL_LR2_OFF);
 }
 
@@ -5151,11 +5151,11 @@ static void __init a17_init_hooks(void)
 		return;
 	fn = a17_sym_addr(&err);
 	if (!fn) {
-		pr_warn("cvchg: a17 svooc 符号解析/kprobe 地址获取失败 rc=%d，跳过直连电流钩子\n", err);
+		pr_warn("opluschargeboost: a17 svooc 符号解析/kprobe 地址获取失败 rc=%d，跳过直连电流钩子\n", err);
 		return;
 	}
 	if (!a17_scan_fastchg(fn)) {
-		pr_warn("cvchg: a17 svooc 指纹未匹配 fn=%px words=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
+		pr_warn("opluschargeboost: a17 svooc 指纹未匹配 fn=%px words=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x\n",
 			(void *)fn, cv_rd32(fn), cv_rd32(fn + 0x28),
 			cv_rd32(fn + 0x2c), cv_rd32(fn + 0x38),
 			cv_rd32(fn + 0x3c), cv_rd32(fn + 0x80),
@@ -5167,28 +5167,28 @@ static void __init a17_init_hooks(void)
 	a17_curr_kp.addr = (kprobe_opcode_t *)(fn + A17_FASTCHG_HOOK_OFF);
 	ret = register_kprobe(&a17_curr_kp);
 	if (ret != 0) {
-		pr_warn("cvchg: register_kprobe(a17_curr) -> %d\n", ret);
+		pr_warn("opluschargeboost: register_kprobe(a17_curr) -> %d\n", ret);
 		return;
 	}
 	if (((u32)a17_curr_kp.opcode & A17_FASTCHG_HOOK_MASK) !=
 	    A17_FASTCHG_HOOK_WORD) {
 		unregister_kprobe(&a17_curr_kp);
-		pr_warn("cvchg: a17 opcode mismatch (%#x), unregistered\n",
+		pr_warn("opluschargeboost: a17 opcode mismatch (%#x), unregistered\n",
 			(u32)a17_curr_kp.opcode);
 		return;
 	}
 	a17_curr_kp_ok = true;
-	pr_info("cvchg: a17 svooc cap-only kprobe @ %px (+%#lx)\n",
+	pr_info("opluschargeboost: a17 svooc cap-only kprobe @ %px (+%#lx)\n",
 		a17_curr_kp.addr, (unsigned long)A17_FASTCHG_HOOK_OFF);
 	a17_init_full_guard();
 }
 
-static int __init cvchg_init(void)
+static int __init opluschargeboost_init(void)
 {
 	int ret;
 
 	if (ladder_dup_delta < 0) {
-		pr_err("cvchg: ladder_dup_delta=%d 非法（不得为负），拒绝加载\n",
+		pr_err("opluschargeboost: ladder_dup_delta=%d 非法（不得为负），拒绝加载\n",
 		       ladder_dup_delta);
 		return -EINVAL;
 	}
@@ -5197,7 +5197,7 @@ static int __init cvchg_init(void)
 	if (LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)) {
 		/* 5.10 等早期内核尚未完成钩子指令指纹标定：拒绝加载内核钩子，
 		 * 由用户态 voter（oplus-votable）或通用 sysfs 路线安全接管。 */
-		pr_warn("cvchg: kernel < 5.15 not calibrated for kprobes; refusing hook load (use userspace voter/sysfs)\n");
+		pr_warn("opluschargeboost: kernel < 5.15 not calibrated for kprobes; refusing hook load (use userspace voter/sysfs)\n");
 		return -EOPNOTSUPP;
 	}
 	if (LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)) {
@@ -5205,7 +5205,7 @@ static int __init cvchg_init(void)
 	if (ladder_dup_delta > 0) {
 		puc_kp.offset = (unsigned int)ladder_dup_delta;
 		g_ladder_src = 2;
-		pr_warn("cvchg: 使用手工 delta %#x\n", ladder_dup_delta);
+		pr_warn("opluschargeboost: 使用手工 delta %#x\n", ladder_dup_delta);
 		ret = cv_register_kprobe_mod(&puc_kp, "oplus_chg_v2:puc_strategy_get_data",
 					     "puc_strategy_get_data");
 	} else if (cv_resolve_puc() == 0 && g_puc_addr) {
@@ -5214,7 +5214,7 @@ static int __init cvchg_init(void)
 		puc_kp.addr = (kprobe_opcode_t *)g_puc_addr;
 		ret = register_kprobe(&puc_kp);
 	} else {
-		pr_err("cvchg: 跨版本锚点解析失败，puc 阶梯改写不启用（fail-closed）\n");
+		pr_err("opluschargeboost: 跨版本锚点解析失败，puc 阶梯改写不启用（fail-closed）\n");
 		goto puc_skip;
 	}
 
@@ -5222,10 +5222,10 @@ static int __init cvchg_init(void)
 		puc_kp_ok = true;
 		if (!puc_entry_ok((u32)puc_kp.opcode))
 			puc_poison("entry prologue mismatch");
-		pr_info("cvchg: puc kprobe @ %px (src=%d desc_off=%#x, hook=%d vbat=%d)\n",
+		pr_info("opluschargeboost: puc kprobe @ %px (src=%d desc_off=%#x, hook=%d vbat=%d)\n",
 			puc_kp.addr, g_ladder_src, g_desc_off, ladder_hook, ladder_vbat);
 	} else {
-		pr_warn("cvchg: register_kprobe(puc) -> %d\n", ret);
+		pr_warn("opluschargeboost: register_kprobe(puc) -> %d\n", ret);
 	}
 puc_skip:;
 
@@ -5237,20 +5237,20 @@ puc_skip:;
 	if (ret == 0) {
 		g_mod_sym_supported = true;
 	} else if (!g_mod_sym_supported) {
-		pr_warn("cvchg: oplus_chg_v2:vote failed (%d), falling back to unqualified \"vote\"\n",
+		pr_warn("opluschargeboost: oplus_chg_v2:vote failed (%d), falling back to unqualified \"vote\"\n",
 			ret);
 		vote_kp.addr = NULL;
 		vote_kp.symbol_name = "vote";
 		ret = register_kprobe(&vote_kp);
 	} else {
-		pr_warn("cvchg: oplus_chg_v2:vote failed (%d) while mod:sym is supported; refuse bare \"vote\" fallback\n",
+		pr_warn("opluschargeboost: oplus_chg_v2:vote failed (%d) while mod:sym is supported; refuse bare \"vote\" fallback\n",
 			ret);
 	}
 	if (!ret) {
 		vote_kp_ok = true;
-		pr_info("cvchg: vote kprobe @ %px (full_hook=%d)\n", vote_kp.addr, full_hook);
+		pr_info("opluschargeboost: vote kprobe @ %px (full_hook=%d)\n", vote_kp.addr, full_hook);
 	} else {
-		pr_warn("cvchg: register_kprobe(vote) -> %d (full_hook 不可用)\n", ret);
+		pr_warn("opluschargeboost: register_kprobe(vote) -> %d (full_hook 不可用)\n", ret);
 	}
 
 	/* 钩子 C：WARM 温区 44.0->49.5℃ 运行期可逆改写（UFCS + PPS） */
@@ -5278,12 +5278,12 @@ puc_skip:;
 	    !pdo_kp_ok && !svooc_curr_kp_ok && !svooc_notify_kp_ok && !svooc_txbuff_kp_ok &&
 	    !svooc_warm_kp_ok && !svooc_allow_warm_kp_ok && !svooc_vphy_warm_kp_ok &&
 	    !tfg_kp_ok && !pps_ibat_kp_ok && !a17_curr_kp_ok) {
-		pr_err("cvchg: 所有钩子都未注册成功，拒绝加载\n");
+		pr_err("opluschargeboost: 所有钩子都未注册成功，拒绝加载\n");
 		return -ENOENT;
 	}
 
-	pr_info("cvchg: ready (abi=%d puc=%d vote=%d warm_ufcs=%d/%d warm_pps=%d/%d pdo=%d svooc=%d/%d/%d+%d/%d+tx=%d tfg=%d pps55=%d a17=%d) —— 默认全关\n",
-		CVCHG_KO_ABI,
+	pr_info("opluschargeboost: ready (abi=%d puc=%d vote=%d warm_ufcs=%d/%d warm_pps=%d/%d pdo=%d svooc=%d/%d/%d+%d/%d+tx=%d tfg=%d pps55=%d a17=%d) —— 默认全关\n",
+		OPLUSCHARGEBOOST_KO_ABI,
 		puc_kp_ok ? 1 : 0, vote_kp_ok ? 1 : 0,
 		warm_ufcs_mon_ok ? 1 : 0, warm_ufcs_gw_ok ? 1 : 0,
 		warm_pps_mon_ok ? 1 : 0, warm_pps_ac_ok ? 1 : 0,
@@ -5295,7 +5295,7 @@ puc_skip:;
 	return 0;
 }
 
-static void __exit cvchg_exit(void)
+static void __exit opluschargeboost_exit(void)
 {
 	unsigned long sv_flags;
 
@@ -5395,7 +5395,7 @@ static void __exit cvchg_exit(void)
 		unregister_kprobe(&vote_kp);
 		vote_kp_ok = false;
 	}
-	pr_info("cvchg: unloaded (full=%d/%d puc=%d/%d warm=%d/%d pdo=%d/%d svooc=%d/%d)\n",
+	pr_info("opluschargeboost: unloaded (full=%d/%d puc=%d/%d warm=%d/%d pdo=%d/%d svooc=%d/%d)\n",
 		atomic_read(&full_seen), atomic_read(&full_blocked),
 		atomic_read(&puc_calls), atomic_read(&puc_patch),
 		atomic_read(&warm_calls), atomic_read(&warm_patched),
@@ -5403,7 +5403,7 @@ static void __exit cvchg_exit(void)
 		atomic_read(&svooc_curr_patched), atomic_read(&svooc_full_blocked));
 }
 
-module_init(cvchg_init);
-module_exit(cvchg_exit);
+module_init(opluschargeboost_init);
+module_exit(opluschargeboost_exit);
 MODULE_LICENSE("GPL");
 MODULE_DESCRIPTION("Oplus CV charge helper: UFCS/PPS/SVOOC un-stepping + full-vote block + WARM 49.5C rewrite + UFCS PDO recovery + readonly T_FG");

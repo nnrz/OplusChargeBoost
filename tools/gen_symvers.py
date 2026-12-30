@@ -7,7 +7,7 @@ Supports:
   - Direct path to libabigail abi_gki_aarch64.xml (GKI 5.15 and OKI 5.10)
   - Kernel source tree directory (auto-detects gki/aarch64/abi.stg,
     android/abi_gki_aarch64.stg or android/abi_gki_aarch64.xml)
-  - Optional --override <symvers_file> (e.g. 11-symbol CRC list extracted by `cvchg recon`)
+  - Optional --override <symvers_file> (e.g. 11-symbol CRC list extracted by `opluschargeboost recon`)
 
 Usage:
   python3 tools/gen_symvers.py <kernel_tree_or_abi> <out/Module.symvers> [--override <extra.symvers>]
@@ -134,7 +134,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument(
         "--override",
         default="",
-        help="Optional symvers override file (e.g. 11 CRCs collected via `cvchg recon`)",
+        help="Optional symvers override file (e.g. 11 CRCs collected via `opluschargeboost recon`)",
     )
     args = ap.parse_args(argv)
 

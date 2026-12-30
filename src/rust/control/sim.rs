@@ -380,7 +380,7 @@ struct SimScenario {
     cell_capacity_mah: f64,
     gauge_period_ms: u64,
     duration_s: f64,
-    cvchg_loaded: bool,
+    opluschargeboost_loaded: bool,
     warm_stat: Option<WarmStat>,
     svooc_stat: Option<SvoocStat>,
     /// Simulated stock `pps_ibat_over_third` (mA) for runtime 55W PPS unlock hook (`None` = disabled/not simulated).
@@ -418,7 +418,7 @@ impl SimScenario {
             cell_capacity_mah: 3000.0, // 2S 6000mAh pack -> 3000mAh per cell
             gauge_period_ms: 1000,
             duration_s: 600.0,
-            cvchg_loaded: true,
+            opluschargeboost_loaded: true,
             warm_stat: None,
             svooc_stat: None,
             pps_unlock_orig_ma: None,
@@ -1024,14 +1024,14 @@ impl SimPlant {
 fn run_closed_loop_sim(sc: &SimScenario) -> SimReport {
     let (policy, default_cfg, caps) = policy_and_config_for_model(sc.model);
     let cfg = sc.cfg_override.clone().unwrap_or(default_cfg);
-    let (mut engine, _logs) = ControlEngine::new(cfg, policy.clone(), caps, sc.cvchg_loaded);
+    let (mut engine, _logs) = ControlEngine::new(cfg, policy.clone(), caps, sc.opluschargeboost_loaded);
     let mut plant = SimPlant::new(sc, &policy);
 
     let mut now_ms: u64 = 10_000;
     let (init_hw, _) = engine.init_session(&StartupObs {
         now_ms,
         dry_run: false,
-        cvchg_loaded: sc.cvchg_loaded,
+        opluschargeboost_loaded: sc.opluschargeboost_loaded,
         init_temp: Some(sc.start_temp_01c.round() as i64),
         ht_hold_exists: false,
         plc_on: false,
@@ -1128,7 +1128,7 @@ fn run_closed_loop_sim(sc: &SimScenario) -> SimReport {
             svooc_stat: sc.svooc_stat,
             tfg_stat,
             pps_unlock_stat,
-            cvchg_loaded: sc.cvchg_loaded,
+            opluschargeboost_loaded: sc.opluschargeboost_loaded,
             plc_on,
             plc_status: plc_st,
             ht_hold_exists: ht_hold_file,
@@ -1355,7 +1355,7 @@ fn run_closed_loop_sim(sc: &SimScenario) -> SimReport {
                 true,
                 tr_dur_ms,
                 (tr_dur_ms / 1000) as u32,
-                sc.cvchg_loaded,
+                sc.opluschargeboost_loaded,
             );
             let _ = record_sim_events(&done_ev, &mut rep, &mut engage_start_s, sim_s);
             prev_dt_ms = 500;

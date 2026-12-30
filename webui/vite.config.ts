@@ -24,7 +24,7 @@ function postProcessHtml(html: string): string {
 
 function classicIifeHtml(): Plugin {
   return {
-    name: 'cvchg-classic-iife-html',
+    name: 'opluschargeboost-classic-iife-html',
     enforce: 'post',
     transformIndexHtml: {
       order: 'post',
@@ -44,7 +44,7 @@ export default defineConfig({
   plugins: [react(), classicIifeHtml()],
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   build: {
-    outDir: '../产物/cvchg/webroot',
+    outDir: '../产物/opluschargeboost/webroot',
     emptyOutDir: true,
     assetsDir: 'assets',
     sourcemap: false,

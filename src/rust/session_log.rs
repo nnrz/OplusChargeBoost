@@ -48,9 +48,9 @@ fn compress_old_csvs(log_dir: &Path, current_csv: &Path, protected_csv: &str) {
         }
         // Only compress sessions whose epoch filename is more than 30s old AND
         // whose mtime is also not actively being appended to right now.
-        if p != current_csv && p.is_file() && name.starts_with("cvchg-run-") && name.ends_with(".csv") {
+        if p != current_csv && p.is_file() && name.starts_with("opluschargeboost-run-") && name.ends_with(".csv") {
             let epoch_old = name
-                .strip_prefix("cvchg-run-")
+                .strip_prefix("opluschargeboost-run-")
                 .and_then(|s| s.strip_suffix(".csv"))
                 .and_then(|s| s.parse::<i64>().ok())
                 .map_or(true, |ep| now_secs - ep > 30);
@@ -84,7 +84,7 @@ impl SessionCsvLogger {
     pub fn new(env: &SysEnv, series: CellSeries) -> Self {
         let _ = fs::create_dir_all(&env.log_dir);
         let protected = crate::webui::state_file_csv_name(env);
-        let csv_path = env.log_dir.join(format!("cvchg-run-{}.csv", epoch_secs()));
+        let csv_path = env.log_dir.join(format!("opluschargeboost-run-{}.csv", epoch_secs()));
         compress_old_csvs(&env.log_dir, &csv_path, &protected);
         let series_name = series.as_str().to_string();
         let mut s = Self {

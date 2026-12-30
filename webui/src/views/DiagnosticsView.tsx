@@ -8,7 +8,7 @@ import SegmentedControl from '@/components/arc/segmented-control/segmented-contr
 import { Dialog, DialogContent } from '@/components/arc/dialog/dialog';
 import DeviceIdentityCard from '@/components/DeviceIdentityCard';
 import { useApp } from '@/app-context';
-import { filterLogLines, parseKV, parseA17Stat, parseA17FullStat, num } from '@/lib/parsers';
+import { filterLogLines, parseKV, parseA17Stat, parseA17FullStat, num, type KvMap } from '@/lib/parsers';
 
 function parseStatInts(raw: string | undefined, labels: string[]): Array<{ label: string; value: string }> {
   const parts = String(raw || '').trim().split(/\s+/).filter(Boolean);
@@ -110,6 +110,24 @@ function CsvSummaryCard() {
   );
 }
 
+
+function ThermalDiagCard({ d }: { d: KvMap }) {
+  const modeText = d.THERMAL_REWRITE_MODE === '2' ? '始终开启' : d.THERMAL_REWRITE_MODE === '0' ? '关闭' : '仅充电';
+  return (
+    <Card title="温控改写与充电加速诊断" action={<Badge tone={d.THERMAL_REWRITE_MODE === '0' ? 'neutral' : d.THERMAL_WALL_LATCHED === '1' ? 'warning' : 'success'} pill>{modeText}</Badge>}>
+      <div className="kvList">
+        <div className="kvLine"><span>温控改写模式 THERMAL_REWRITE_MODE</span><strong>{d.THERMAL_REWRITE_MODE || '—'}</strong></div>
+        <div className="kvLine"><span>伪装生效 / 作用域</span><strong>{d.THERMAL_SPOOF_ACTIVE || '0'} / {d.THERMAL_SPOOF_SCOPES || '—'}</strong></div>
+        <div className="kvLine"><span>真实电池温度 / 安全墙</span><strong>{d.THERMAL_SPOOF_REAL_BATT ? (num(d.THERMAL_SPOOF_REAL_BATT, 0) / 10).toFixed(1) + ' °C' : '—'} / {d.THERMAL_REAL_STOP || '—'} °C{d.THERMAL_WALL_LATCHED === '1' ? '（已触发）' : ''}</strong></div>
+        <div className="kvLine"><span>电池伪装目标 / 状态</span><strong>{d.THERMAL_SPOOF_TARGET_BATT || '—'} °C / {d.THERMAL_SPOOF_BATT_ON === '1' ? '已伪装' : '未伪装'}</strong></div>
+        <div className="kvLine"><span>覆盖层状态 / 挂载 / 文件数</span><strong>{d.THERMAL_OVERLAY_STATE || 'none'} / {d.THERMAL_OVERLAY_MOUNTED || '0'} / {d.THERMAL_OVERLAY_COUNT || '0'}</strong></div>
+        <div className="kvLine"><span>亮屏状态 / 亮屏快充方式</span><strong>{d.SCREEN_ON === '1' ? '亮屏' : '息屏'} / {d.SCREEN_FC_WAY || '未接管'}（目标 {d.SCREEN_FC_TARGET_MA || '—'} mA）</strong></div>
+        <div className="kvLine"><span>降流解锁 cool_down / 状态</span><strong>{d.COOL_DOWN || '—'} / {d.COOL_DOWN_APPLIED === '1' ? '已写入 0' : '未触发'}</strong></div>
+      </div>
+    </Card>
+  );
+}
+
 function DiagnosticsContent() {
   const app = useApp();
   const { route, status: d, diag, nodesRaw, loadNodes, nodesLoading, advRaw, loadAdv, advLoading } = app;
@@ -141,6 +159,7 @@ function DiagnosticsContent() {
             <div className="kvLine"><span>租约 armed / seen / suppressed / passed</span><strong>{fg.armed} / {fg.seen} / {fg.suppressed} / {fg.passed}</strong></div>
           </div>
         </Card>
+        <ThermalDiagCard d={d} />
         <CsvSummaryCard />
         <ToolsCard />
         <LogsCard />
@@ -160,6 +179,7 @@ function DiagnosticsContent() {
             <div className="kvLine"><span>CTL_PHASE / SVC_PID</span><strong>{d.CTL_PHASE || '—'} / {d.SVC_PID || '0'}</strong></div>
           </div>
         </Card>
+        <ThermalDiagCard d={d} />
         <CsvSummaryCard />
         <ToolsCard />
         <LogsCard />
@@ -182,6 +202,8 @@ function DiagnosticsContent() {
           })}
         </div>
       </Card>
+
+      <ThermalDiagCard d={d} />
 
       <Card title="内核钩子统计" action={<Badge tone={d.HOOK_LOADED === '1' ? 'success' : 'warning'} pill>{d.HOOK_LOADED === '1' ? 'HOOK_LOADED=1' : '钩子未加载'}</Badge>}>
         <div className="kvList">

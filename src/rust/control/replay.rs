@@ -121,11 +121,11 @@ fn scan_companion_logs(csv_path: &Path) -> CompanionMeta {
     let Some(dir) = csv_path.parent() else {
         return meta;
     };
-    let mut log_candidates = vec![dir.join("cvchg.log"), dir.join("cvchg.log.1")];
+    let mut log_candidates = vec![dir.join("opluschargeboost.log"), dir.join("opluschargeboost.log.1")];
     if dir.file_name().and_then(|n| n.to_str()) == Some("csv") {
         if let Some(bundle_root) = dir.parent() {
-            log_candidates.push(bundle_root.join("logs/cvchg.log"));
-            log_candidates.push(bundle_root.join("logs/cvchg.log.1"));
+            log_candidates.push(bundle_root.join("logs/opluschargeboost.log"));
+            log_candidates.push(bundle_root.join("logs/opluschargeboost.log.1"));
             if let Ok(mf) = fs::read_to_string(bundle_root.join("manifest.txt")) {
                 for line in mf.lines() {
                     if meta.model.is_none() {
@@ -203,7 +203,7 @@ fn infer_power_mw(rows: &[CsvRecord], proto: i64, meta: &CompanionMeta, cap_max_
     if proto == 15 {
         if let Some(mw) = meta.ufcs_power_mw {
             // Only reuse companion log CAP when it matches this CSV's recorded current envelope
-            // (a single cvchg.log may span both 33W and 100W UFCS sessions in the same directory).
+            // (a single opluschargeboost.log may span both 33W and 100W UFCS sessions in the same directory).
             if mw / 11 + 500 >= max_ma {
                 return mw;
             }
@@ -510,7 +510,7 @@ fn replay_csv_records(
     let _ = engine.init_session(&StartupObs {
         now_ms: 1000,
         dry_run: false,
-        cvchg_loaded: false,
+        opluschargeboost_loaded: false,
         init_temp: Some(parsed.rows[0].temp01),
         ht_hold_exists: false,
         plc_on: false,
@@ -572,7 +572,7 @@ fn replay_csv_records(
             svooc_stat,
             tfg_stat: None,
             pps_unlock_stat: None,
-            cvchg_loaded: true,
+            opluschargeboost_loaded: true,
             plc_on: row.note == "PLC_BYPASS",
             plc_status: if row.note == "PLC_BYPASS" {
                 "2".to_string()
@@ -729,7 +729,7 @@ fn replay_csv_counterfactual(
     let (init_hw, _) = engine.init_session(&StartupObs {
         now_ms: 1000,
         dry_run: false,
-        cvchg_loaded: false,
+        opluschargeboost_loaded: false,
         init_temp: Some(parsed.rows[0].temp01),
         ht_hold_exists: false,
         plc_on: false,
@@ -892,7 +892,7 @@ fn replay_csv_counterfactual(
             svooc_stat,
             tfg_stat: None,
             pps_unlock_stat: None,
-            cvchg_loaded: true,
+            opluschargeboost_loaded: true,
             plc_on: row.note == "PLC_BYPASS",
             plc_status: if row.note == "PLC_BYPASS" {
                 "2".to_string()
@@ -1282,7 +1282,7 @@ fn replay_local_issue_corpus_when_present() {
                 );
             }
             // Verify high-load 55W PPS screen-on replay (`led_on=true`) avoids 1200mA stall!
-            if rel.ends_with("cvchg-run-1797779940.csv.gz") {
+            if rel.ends_with("opluschargeboost-run-1797779940.csv.gz") {
                 let rep_screen = replay_csv_records(&parsed, model, &meta, true);
                 let cf_screen = replay_csv_counterfactual(&parsed, model, &meta, true);
                 assert_eq!(rep_screen.failsafe_events, 0);

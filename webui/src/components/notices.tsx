@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useMemo, useState, type ReactNo
 import { Alert } from '@/components/arc/alert/alert';
 import { Button } from '@/components/arc/button/button';
 
-const PREFIX = 'cvchg_notice_';
+const PREFIX = 'opluschargeboost_notice_';
 
 export function noticeFingerprint(id: string, title: string, body: string): string {
   const str = id + '|' + title + '|' + body;
