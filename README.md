@@ -7,7 +7,7 @@
 - **仓库与反馈**：[nnrz/OplusChargeBoost](https://github.com/nnrz/OplusChargeBoost) ｜ [Releases 下载](https://github.com/nnrz/OplusChargeBoost/releases) ｜ [Issues](https://github.com/nnrz/OplusChargeBoost/issues)
 - **上游与引用**：[枫落1911 / aapplle/op13-cvchg](https://github.com/aapplle/op13-cvchg)（原作者项目，GPL-2.0-only）· [XiaohaoQvQ/QuickCharge](https://github.com/XiaohaoQvQ/QuickCharge)（温控改写与充电加速，MITNC-1.0）· [ItosEO/COUI-Kit](https://github.com/ItosEO/COUI-Kit)（COUI 设计语言，MPL-2.0）
 - **许可**：项目整体 MPL-2.0，上游 GPL-2.0-only 文件与 MITNC-1.0 组件按文件级保留，详见 [LICENSE](./LICENSE) 与 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
-- **当前版本**：`v2.0.0`（`versionCode=2`，tag `v2`）
+- **当前版本**：`v1.0.0`（`versionCode=1000`，tag `v1.0.0`）
 - **模块简介**：全平台通用充电控制——支持 `oplus-votable` 恒压温控加速、5.15 内核 SVOOC 直连限流与标准 `power_supply` 限流/只读监控；搭载 Arc 全新界面、底层机型标识展示、充电曲线记录与多重安全保护。
 
 ## 平台自动路由
