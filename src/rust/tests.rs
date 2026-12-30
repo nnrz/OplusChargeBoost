@@ -643,6 +643,7 @@ fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
         export_dir,
         ps_batt_dir,
         oplus_mms_gauge_dir: base.join("oplus_mms_gauge"),
+        oplus_chg_dev: base.join("oplus_chg_dev"),
         dt_root,
         osrelease_file,
         policy_xml: base.join("policy.xml"),
@@ -2258,6 +2259,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
         "BATT_SOC=62\n",
         "BATT_TEMP=385\n",
         "SHELL_TEMP=372\n",
+        "SUB_BATT_TEMP=\n",
         "WIRED_ONLINE=1\n",
         "CHARGE_TYPE=15\n",
         "VBUS_MV=10800\n",
@@ -13702,4 +13704,37 @@ fn test_kmi_keys_5_10_and_5_15_android14_parsing_and_routing() {
     assert_eq!(crate::device::a17_direct_candidate(&env), None);
 
     let _ = fs::remove_dir_all(&base);
+}
+
+
+#[test]
+fn test_sub_batt_temp_parser_and_dual_cell_status_gate() {
+    use crate::sys::{parse_oplus_chg_sub_temp, read_sub_batt_temp};
+
+    // Parse sub_temperature from OPLUS /dev/oplus_chg read; reject invalid sentinels.
+    assert_eq!(
+        parse_oplus_chg_sub_temp("sub_current=120\nsub_voltage=3900\nsub_soc=61\nsub_temperature=336\n"),
+        Some(336)
+    );
+    assert_eq!(parse_oplus_chg_sub_temp("sub_temperature=-2740\n"), None);
+    assert_eq!(parse_oplus_chg_sub_temp("sub_temperature=-400\n"), None);
+    assert_eq!(parse_oplus_chg_sub_temp("sub_current=1\n"), None);
+
+    let (base, env) = make_temp_env("sub_batt_temp");
+    // Default mock hardware (OP13_HW) is a dual-cell 2S device.
+    fs::write(&env.oplus_chg_dev, "sub_current=10\nsub_temperature=337\n").unwrap();
+    assert_eq!(read_sub_batt_temp(&env), Some(337));
+
+    let (_rc, st) = dispatch_webui(&env, &["status".into()]);
+    assert!(st.contains("CELL_SERIES=2\n"), "{}", st);
+    assert!(st.contains("SUB_BATT_TEMP=337\n"), "{}", st);
+
+    // 1S single-cell devices must never expose the sub battery temperature.
+    let (rc_set1, out1) = dispatch_webui(&env, &["set_conf".into(), "CELL_SERIES=1".into()]);
+    assert_eq!(rc_set1, 0, "{}", out1);
+    let (_rc1, st1) = dispatch_webui(&env, &["status".into()]);
+    assert!(st1.contains("CELL_SERIES=1\n"), "{}", st1);
+    assert!(!st1.contains("SUB_BATT_TEMP="), "1S must not expose SUB_BATT_TEMP: {}", st1);
+
+    let _ = fs::remove_dir_all(base);
 }

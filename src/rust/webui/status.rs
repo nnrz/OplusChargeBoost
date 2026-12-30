@@ -274,6 +274,13 @@ pub(crate) fn status_snapshot(env: &SysEnv, pids: ModulePids) -> String {
         .filter(|&v| v >= 0);
     let deep_dischg_str = deep_dischg_counts.map_or_else(String::new, |v| v.to_string());
 
+    let is_dual_cell = policy.cell_series.as_u8() == 2;
+    let sub_batt_temp = if is_dual_cell {
+        crate::sys::read_sub_batt_temp(env)
+    } else {
+        None
+    };
+
     let adp_pw = match gt.as_ref() {
         Some(g) => g.adp_power_mw,
         None => read_num_val(&env.adp_file),
@@ -695,6 +702,12 @@ pub(crate) fn status_snapshot(env: &SysEnv, pids: ModulePids) -> String {
     out.push_str(&format!("BATT_SOC={}\n", batt_soc));
     out.push_str(&format!("BATT_TEMP={}\n", batt_temp));
     out.push_str(&format!("SHELL_TEMP={}\n", shell_temp));
+    if is_dual_cell {
+        out.push_str(&format!(
+            "SUB_BATT_TEMP={}\n",
+            sub_batt_temp.map_or_else(String::new, |v| v.to_string())
+        ));
+    }
     out.push_str(&format!("WIRED_ONLINE={}\n", online));
     out.push_str(&format!("CHARGE_TYPE={}\n", chgtype));
     out.push_str(&format!("VBUS_MV={}\n", vbus_mv));

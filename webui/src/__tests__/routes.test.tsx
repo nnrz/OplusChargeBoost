@@ -80,6 +80,21 @@ describe('platform route rendering', () => {
     expect(screen.queryByText('启动缓冲')).toBeNull();
   });
 
+  it('shows main and sub battery temperatures only on dual-cell (2S) devices', async () => {
+    const dual = createMockStatus('voter');
+    const { unmount } = render(<App initialStatus={dual} initialDiag="RESULT=ok\n" executor={makeExecutor(dual)} pollIntervalMs={0} />);
+    expect(await screen.findByText('主电池温度')).toBeTruthy();
+    expect(screen.getByText('副电池温度')).toBeTruthy();
+    expect(screen.getByText('33.6 °C')).toBeTruthy();
+    unmount();
+
+    const single = { ...createMockStatus('voter'), CELL_SERIES: '1' };
+    render(<App initialStatus={single} initialDiag="RESULT=ok\n" executor={makeExecutor(single)} pollIntervalMs={0} />);
+    expect(await screen.findByText('电池温度')).toBeTruthy();
+    expect(screen.queryByText('主电池温度')).toBeNull();
+    expect(screen.queryByText('副电池温度')).toBeNull();
+  });
+
   it('non-KSU browser preview renders mock data and non-dismissible preview warning', async () => {
     delete (window as unknown as Record<string, unknown>).ksu;
     render(<App pollIntervalMs={0} />);

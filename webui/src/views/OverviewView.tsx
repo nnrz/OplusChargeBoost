@@ -32,6 +32,9 @@ function OverviewContent() {
   const vbatV = num(d.VBAT_MV, 0) / 1000;
   const battT = (num(d.BATT_TEMP, 0) / 10).toFixed(1);
   const shellT = (num(d.SHELL_TEMP, 0) / 10).toFixed(1);
+  const dualCell = d.CELL_SERIES === '2';
+  const subBattT = d.SUB_BATT_TEMP ? (num(d.SUB_BATT_TEMP, 0) / 10).toFixed(1) : '';
+  const subBattText = subBattT ? subBattT + ' °C' : '—';
   const adpW = (num(d.ADAPTER_POWER, 0) / 1000).toFixed(1);
   const uiSoc = num(d.UI_SOC, num(d.BATT_SOC, 0));
 
@@ -90,7 +93,13 @@ function OverviewContent() {
           {grid3([
             { label: 'VBAT 电池电压', value: vbatV.toFixed(3) + ' V', sub: (d.VBAT_MV || '—') + ' mV' },
             { label: 'IBAT 电流', value: (Math.abs(ibatRaw) / 1000).toFixed(2) + ' A', sub: ibatRaw < 0 ? '充电中' : '放电/静置' },
-            { label: '电池 / 壳温', value: battT + ' / ' + shellT + ' °C' },
+            ...(dualCell ? [
+              { label: '主电池温度', value: battT + ' °C', sub: 'BATT_TEMP' },
+              { label: '副电池温度', value: subBattText, sub: 'SUB_BATT_TEMP' },
+              { label: '壳体温度', value: shellT + ' °C' },
+            ] : [
+              { label: '电池 / 壳温', value: battT + ' / ' + shellT + ' °C' },
+            ]),
             { label: 'UI / 电池 SOC', value: (d.UI_SOC || '—') + '% / ' + (d.BATT_SOC || '—') + '%' },
             { label: 'VBUS 电压', value: (num(d.VBUS_MV, 0) / 1000).toFixed(2) + ' V' },
             { label: '适配器功率', value: adpW + ' W' },
@@ -126,7 +135,12 @@ function OverviewContent() {
             { label: 'IBAT 电流', value: Math.abs(ibatRaw) + ' mA', sub: ibatRaw < 0 ? '充电中' : '放电/静置' },
             { label: 'PACK 功率', value: powerW.toFixed(1) + ' W' },
             { label: 'UI / 电池 SOC', value: (d.UI_SOC || '—') + '% / ' + (d.BATT_SOC || '—') + '%' },
-            { label: '电池温度', value: battT + ' °C' },
+            ...(dualCell ? [
+              { label: '主电池温度', value: battT + ' °C', sub: 'BATT_TEMP' },
+              { label: '副电池温度', value: subBattText, sub: 'SUB_BATT_TEMP' },
+            ] : [
+              { label: '电池温度', value: battT + ' °C' },
+            ]),
             { label: 'VBUS / 在线', value: (num(d.VBUS_MV, 0) / 1000).toFixed(2) + ' V · ' + (d.WIRED_ONLINE === '1' ? '已接入' : '未接入') },
           ])}
           <p className="monoFoot">CTL_PHASE={d.CTL_PHASE || '—'} · CHARGE_TYPE={d.CHARGE_TYPE || '—'} · WIRED_ONLINE={d.WIRED_ONLINE || '—'}</p>
@@ -163,7 +177,8 @@ function OverviewContent() {
           { label: 'VBAT 电压', value: vbatV.toFixed(3) + ' V', sub: (d.VBAT_MV || '—') + ' mV' },
           { label: 'IBAT 电流', value: Math.abs(ibatRaw) + ' mA', sub: ibatRaw < 0 ? '充电中 (负值充电)' : '放电/静置' },
           { label: '适配器功率', value: adpW + ' W', sub: 'ADAPTER_POWER' },
-          { label: '电池温度', value: battT + ' °C', sub: 'BATT_TEMP' },
+          { label: dualCell ? '主电池温度' : '电池温度', value: battT + ' °C', sub: 'BATT_TEMP' },
+          ...(dualCell ? [{ label: '副电池温度', value: subBattText, sub: 'SUB_BATT_TEMP' }] : []),
           { label: '壳体温度', value: shellT + ' °C', sub: 'SHELL_TEMP' },
           { label: 'SOC (UI / 电芯)', value: (d.UI_SOC || '—') + '% / ' + (d.BATT_SOC || '—') + '%' },
         ])}

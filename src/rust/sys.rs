@@ -147,6 +147,7 @@ pub struct SysEnv {
     pub export_dir: PathBuf,
     pub ps_batt_dir: PathBuf,
     pub oplus_mms_gauge_dir: PathBuf,
+    pub oplus_chg_dev: PathBuf,
     pub dt_root: PathBuf,
     pub osrelease_file: PathBuf,
     pub policy_xml: PathBuf,
@@ -246,6 +247,7 @@ impl SysEnv {
             "OPLUS_MMS_GAUGE_DIR",
             "/sys/devices/virtual/oplus_mms/gauge",
         );
+        let oplus_chg_dev = env_path("OPLUS_CHG_DEV", "/dev/oplus_chg");
         let (dt_root, dt_root_ov) = env_path_candidates_tracked("DT_ROOT", DT_ROOT_CANDIDATES);
         let osrelease_file = env_path("OSRELEASE_FILE", "/proc/sys/kernel/osrelease");
         let policy_xml = env_path(
@@ -287,6 +289,7 @@ impl SysEnv {
             export_dir,
             ps_batt_dir,
             oplus_mms_gauge_dir,
+            oplus_chg_dev,
             dt_root,
             osrelease_file,
             policy_xml,
@@ -1759,6 +1762,36 @@ pub fn read_device_power_w(env: &SysEnv) -> i64 {
         }
     }
     0
+}
+
+/// Parse `sub_temperature=NNN` (0.1 °C) from the OPLUS charger misc device
+/// (`/dev/oplus_chg`). Invalid sentinel values (-2740 / FG_I2C_ERROR) are rejected.
+pub fn parse_oplus_chg_sub_temp(text: &str) -> Option<i64> {
+    for line in text.lines() {
+        if let Some(v) = line.trim().strip_prefix("sub_temperature=") {
+            let n = parse_i64_strict(v)?;
+            if (-200..=1000).contains(&n) {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+/// Read the secondary (sub) battery temperature in 0.1 °C for dual-cell (2S)
+/// devices. Tries OPLUS sysfs battery attributes first, then the OPLUS charger
+/// misc device (`/dev/oplus_chg`, read returns `sub_temperature=NNN`).
+pub fn read_sub_batt_temp(env: &SysEnv) -> Option<i64> {
+    for name in ["sub_batt_temp", "sub_temp", "sub_temperature"] {
+        let p = Path::new("/sys/class/oplus_chg/battery").join(name);
+        if let Some(v) = read_trimmed(&p).and_then(|s| parse_i64_strict(&s)) {
+            if (-200..=1000).contains(&v) {
+                return Some(v);
+            }
+        }
+    }
+    let text = read_full(&env.oplus_chg_dev)?;
+    parse_oplus_chg_sub_temp(&text)
 }
 
 pub fn read_battery_log(env: &SysEnv) -> Option<BatteryLog> {
