@@ -78,7 +78,7 @@ function ThermalRewriteCard({ showAccel }: { showAccel: boolean }) {
         <>
           <DraftSwitch field="SCREEN_FAST_CHARGE" label="亮屏快充 (SCREEN_FAST_CHARGE)" description="亮屏时通过 ignore_screen_state 或 FCC 回写恢复高电流（仅 A17 直连路线生效）" badge={status.SCREEN_FC_WAY ? '方式: ' + status.SCREEN_FC_WAY : undefined} badgeTone="info" />
           <DraftSwitch field="COOL_DOWN_UNLOCK" label="降流解锁 (COOL_DOWN_UNLOCK)" description="充电中把 cool_down 写 0 并复查功率，无提升自动恢复并退避（仅 A17 直连路线生效）" badge={status.COOL_DOWN ? 'cool_down=' + status.COOL_DOWN : undefined} badgeTone="info" />
-          <DraftSwitch field="A17_SCREEN_BOOST" label="A17 亮屏 AP 电流覆盖（实验） (A17_SCREEN_BOOST)" description="通过 kretprobe 将亮屏 ap_current 提升到 svooc_ibus_ma 上限；保留 max_curr/temp_curr 等原厂限制，默认关闭，仅 A17 直连路线生效" badge={draft.A17_SCREEN_BOOST === 1 ? '已开启' : '已关闭'} badgeTone={draft.A17_SCREEN_BOOST === 1 ? 'warning' : 'neutral'} />
+          <DraftSwitch field="A17_SCREEN_BOOST" label="A17 亮屏 AP 电流覆盖 (A17_SCREEN_BOOST)" description="通过 kretprobe 将亮屏 ap_current 提升到 svooc_ibus_ma 上限；保留 max_curr/temp_curr 等原厂限制，默认开启，仅 A17 直连路线生效" badge={draft.A17_SCREEN_BOOST === 1 ? '已开启' : '已关闭'} badgeTone={draft.A17_SCREEN_BOOST === 1 ? 'success' : 'neutral'} />
         </>
       )}
     </Card>

@@ -36,14 +36,14 @@ const CFG_DEFAULTS: Record<string, string> = {
   THERMAL_REWRITE_MODE: '1', THERMAL_BATT_SPOOF: '30', THERMAL_CORE_SPOOF: '36', THERMAL_NONCORE_SPOOF: '40',
   THERMAL_REAL_STOP: '44', THERMAL_OVERLAY_ENABLE: '1', THERMAL_CURVE_OFFSET: '120',
   SCREEN_FAST_CHARGE: '1', COOL_DOWN_UNLOCK: '1',
-  CSV_RETENTION_COUNT: '30', CHARGE_ACCEL_ENABLE: '1', A17_SCREEN_BOOST: '0',
+  CSV_RETENTION_COUNT: '30', CHARGE_ACCEL_ENABLE: '1', A17_SCREEN_BOOST: '1',
 };
 
 export function createMockStatus(route: PreviewRoute = 'voter'): KvMap {
   const d: KvMap = { RESULT: 'ok' };
   for (const k of CFG_KEYS) d['CFG_' + k] = CFG_DEFAULTS[k];
   const base: KvMap = {
-    MOD_VERSION: 'v1.1.0', DEVICE_MODEL: 'PJZ110', DEVICE_PRODUCT: 'OP5943L1', CELL_SERIES: '2',
+    MOD_VERSION: 'v1.2.0', DEVICE_MODEL: 'PJZ110', DEVICE_PRODUCT: 'OP5943L1', CELL_SERIES: '2',
     SVC_PID: '2184', ZW_PID: '2210', CW_PID: '2214', MOD_DISABLED: '0',
     CTL_PHASE: route === 'a17' ? 'a17_direct' : route === 'generic' ? 'generic_cap' : 'engaged',
     ACTIVE_CSV: 'opluschargeboost-run-1767000000.csv', HOOK_LOADED: '1', FULL_HOOK: '1', LADDER_HOOK: '1',

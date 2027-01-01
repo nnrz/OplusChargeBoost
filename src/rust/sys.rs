@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::device::{PlatformCaps, ProtoDisableMode};
 use crate::vot::{self, VoterSelection};
 
-pub const MODULE_VERSION: &str = "v1.1.0";
+pub const MODULE_VERSION: &str = "v1.2.0";
 /// Monotonic kernel module ABI version; must match `OPLUSCHARGEBOOST_KO_ABI` in `src/opluschargeboost.c`.
 /// Bumped whenever hooks/params change so soft-reboot/in-place upgrades hot-replace stale `opluschargeboost.ko`.
 pub const EXPECTED_KO_ABI: i64 = 11;
@@ -1857,32 +1857,76 @@ pub fn read_battery_log(env: &SysEnv) -> Option<BatteryLog> {
     let head_line = head.lines().find(|l| !l.trim().is_empty())?;
     let data_line = content.lines().find(|l| !l.trim().is_empty())?;
 
-    let mut cols: HashMap<&str, usize> = HashMap::new();
-    for (idx, name) in head_line.split(',').enumerate() {
+    // Single-pass zip over header and data columns: avoids per-tick HashMap and
+    // Vec allocations on the 2s control loop / WebUI status hot path.
+    let parse_id = |v: &str| -> Option<u64> {
+        v.strip_prefix("0x")
+            .or_else(|| v.strip_prefix("0X"))
+            .and_then(|h| u64::from_str_radix(h, 16).ok())
+            .or_else(|| parse_u64_strict(v))
+            .filter(|&n| n != 0)
+    };
+    let mut vbat_mv = None;
+    let mut ibat_raw = None;
+    let mut ui_soc = None;
+    let mut batt_soc = None;
+    let mut batt_temp = None;
+    let mut shell_temp = None;
+    let mut wired_online = None;
+    let mut charge_type = None;
+    let mut wired_vbus_mv = None;
+    let mut vbus_mv = None;
+    let mut batt_rm = None;
+    let mut led_on = None;
+    let mut fv_mv = None;
+    let mut batt_fcc = None;
+    let mut batt_soh = None;
+    let mut chg_cycle = None;
+    let mut vooc_started = None;
+    let mut vooc_charging = None;
+    let mut vooc_online_keep = None;
+    let mut vooc_sid = None;
+    let mut adapter_id = None;
+
+    for (name, value) in head_line.split(',').zip(data_line.split(',')) {
         let k = name.trim();
-        if !k.is_empty() {
-            cols.insert(k, idx);
+        let v = value.trim();
+        match k {
+            "vbat_mv" => vbat_mv = parse_i64_strict(v),
+            "ibat_ma" => ibat_raw = parse_i64_strict(v),
+            "ui_soc" => ui_soc = parse_i64_strict(v),
+            "batt_soc" => batt_soc = parse_i64_strict(v),
+            "batt_temp" => batt_temp = parse_i64_strict(v),
+            "shell_temp" => shell_temp = parse_i64_strict(v),
+            "wired_online" => wired_online = parse_i64_strict(v),
+            "charge_type" => charge_type = parse_i64_strict(v),
+            "wired_vbus_mv" => wired_vbus_mv = parse_i64_strict(v),
+            "vbus_mv" => vbus_mv = parse_i64_strict(v),
+            "batt_rm" => batt_rm = parse_i64_strict(v),
+            "led_on" => led_on = parse_i64_strict(v),
+            "fv_mv" => fv_mv = parse_i64_strict(v),
+            "batt_fcc" => batt_fcc = parse_i64_strict(v),
+            "batt_soh" => batt_soh = parse_i64_strict(v),
+            "chg_cycle" => chg_cycle = parse_i64_strict(v),
+            "vooc_started" => vooc_started = parse_i64_strict(v).map(|n| n != 0),
+            "vooc_charging" => vooc_charging = parse_i64_strict(v).map(|n| n != 0),
+            "vooc_online_keep" => vooc_online_keep = parse_i64_strict(v).map(|n| n != 0),
+            "vooc_sid" => vooc_sid = parse_id(v),
+            "adapter_id" => adapter_id = parse_id(v),
+            _ => {}
         }
     }
-    let vals: Vec<&str> = data_line.split(',').map(|s| s.trim()).collect();
-    let get = |name: &str| -> &str {
-        cols.get(name)
-            .and_then(|&i| vals.get(i))
-            .copied()
-            .unwrap_or("")
-    };
 
-    let vbat_mv = parse_i64_strict(get("vbat_mv"))?;
-    let ibat_raw = parse_i64_strict(get("ibat_ma"))?;
-    let ui_soc = parse_i64_strict(get("ui_soc"))?;
-    let batt_soc = parse_i64_strict(get("batt_soc")).unwrap_or(ui_soc);
-    let batt_temp = parse_i64_strict(get("batt_temp"))?;
-    let shell_temp = parse_i64_strict(get("shell_temp")).unwrap_or(batt_temp);
-    let wired_online = parse_i64_strict(get("wired_online"))?;
-    let charge_type = parse_i64_strict(get("charge_type"))?;
+    let vbat_mv = vbat_mv?;
+    let ibat_raw = ibat_raw?;
+    let ui_soc = ui_soc?;
+    let batt_soc = batt_soc.unwrap_or(ui_soc);
+    let batt_temp = batt_temp?;
+    let shell_temp = shell_temp.unwrap_or(batt_temp);
+    let wired_online = wired_online?;
+    let charge_type = charge_type?;
     // Some Android 17 5.15 battery_log layouts use `vbus_mv` instead of `wired_vbus_mv`.
-    let wired_vbus_mv = parse_i64_strict(get("wired_vbus_mv"))
-        .or_else(|| parse_i64_strict(get("vbus_mv")))?;
+    let wired_vbus_mv = wired_vbus_mv.or(vbus_mv)?;
 
     // OPLUS battery_log polarity: ibat_ma < 0 means charging, > 50 means net discharging.
     let (ibat_ma, discharging) = if ibat_raw < 0 {
@@ -1893,8 +1937,7 @@ pub fn read_battery_log(env: &SysEnv) -> Option<BatteryLog> {
         (0, false)
     };
 
-    let batt_rm = parse_i64_strict(get("batt_rm")).filter(|&v| v >= 0).unwrap_or(0);
-    let opt_bool = |name: &str| -> Option<bool> { parse_i64_strict(get(name)).map(|v| v != 0) };
+    let batt_rm = batt_rm.filter(|&v| v >= 0).unwrap_or(0);
 
     Some(BatteryLog {
         vbat_mv,
@@ -1908,31 +1951,17 @@ pub fn read_battery_log(env: &SysEnv) -> Option<BatteryLog> {
         wired_online,
         charge_type,
         wired_vbus_mv,
-        led_on: parse_i64_strict(get("led_on")).unwrap_or(0) != 0,
-        fv_mv: parse_i64_strict(get("fv_mv")).unwrap_or(0),
+        led_on: led_on.unwrap_or(0) != 0,
+        fv_mv: fv_mv.unwrap_or(0),
         batt_rm,
-        batt_fcc: parse_i64_strict(get("batt_fcc")).unwrap_or(0),
-        batt_soh: parse_i64_strict(get("batt_soh")).unwrap_or(0),
-        chg_cycle: parse_i64_strict(get("chg_cycle")).filter(|&v| v >= 0),
-        vooc_started: opt_bool("vooc_started"),
-        vooc_charging: opt_bool("vooc_charging"),
-        vooc_online_keep: opt_bool("vooc_online_keep"),
-        vooc_sid: {
-            let v = get("vooc_sid");
-            v.strip_prefix("0x")
-                .or_else(|| v.strip_prefix("0X"))
-                .and_then(|h| u64::from_str_radix(h, 16).ok())
-                .or_else(|| parse_u64_strict(v))
-                .filter(|&n| n != 0)
-        },
-        adapter_id: {
-            let v = get("adapter_id");
-            v.strip_prefix("0x")
-                .or_else(|| v.strip_prefix("0X"))
-                .and_then(|h| u64::from_str_radix(h, 16).ok())
-                .or_else(|| parse_u64_strict(v))
-                .filter(|&n| n != 0)
-        },
+        batt_fcc: batt_fcc.unwrap_or(0),
+        batt_soh: batt_soh.unwrap_or(0),
+        chg_cycle: chg_cycle.filter(|&v| v >= 0),
+        vooc_started,
+        vooc_charging,
+        vooc_online_keep,
+        vooc_sid,
+        adapter_id,
     })
 }
 

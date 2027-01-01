@@ -30,11 +30,11 @@ webui/node_modules/
 /.dedup-trash/
 
 # 打包产物与本地调试日志（构建时生成，不入库）
-产物/*.zip
-/产物/opluschargeboost.ko
-/产物/opluschargeboost/bin/opluschargeboost
-/产物/opluschargeboost/bin/opluschargeboost.ko
-/产物/opluschargeboost/bin/ko/*.ko
-/产物/opluschargeboost/logs/
+dist/*.zip
+/dist/opluschargeboost.ko
+/dist/opluschargeboost/bin/opluschargeboost
+/dist/opluschargeboost/bin/opluschargeboost.ko
+/dist/opluschargeboost/bin/ko/*.ko
+/dist/opluschargeboost/logs/
 /issue/
 /.local/

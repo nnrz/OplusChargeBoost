@@ -234,7 +234,7 @@ pub fn select_voter(env: &mut SysEnv) {
     let candidates = env.voter.candidates.clone();
     let mut selected = None;
     for candidate in &candidates {
-        if !candidate.is_ready() {
+        if !candidate.is_ready() || candidate.uv_only {
             continue;
         }
         if PlatformCaps::probe_at(env, &candidate.path).is_supported() {
@@ -249,11 +249,20 @@ pub fn select_voter(env: &mut SysEnv) {
     if let Some(root) = selected {
         env.vot_dir = root.path;
     } else if !env.voter.explicit {
-        // Keep the diagnostic path deterministic: procfs first, then mountinfo order.
-        env.vot_dir = env.voter.candidates.first().map_or_else(
-            || PathBuf::from(vot::PROC_VOTABLE),
-            |candidate| candidate.path.clone(),
-        );
+        // Keep the diagnostic path deterministic. When the full voter backend
+        // is unavailable (A17 5.15), fall back to a writable debugfs root that
+        // exposes the shutdown-voltage nodes so Mode A1 UV unlock still works.
+        env.vot_dir = env
+            .voter
+            .candidates
+            .iter()
+            .find(|c| c.is_ready() && c.path.join("GAUGE_SHUTDOWN_VOLTAGE").is_dir())
+            .or_else(|| env.voter.candidates.iter().find(|c| c.is_ready()))
+            .or_else(|| env.voter.candidates.first())
+            .map_or_else(
+                || PathBuf::from(vot::PROC_VOTABLE),
+                |candidate| candidate.path.clone(),
+            );
     }
 }
 
@@ -290,6 +299,9 @@ pub fn voter_failure_reason(env: &SysEnv, caps: &PlatformCaps) -> String {
     }
     let mut details = Vec::new();
     for candidate in &selection.candidates {
+        if candidate.uv_only {
+            continue;
+        }
         if candidate.is_ready() {
             let local = PlatformCaps::probe_votables_at(&candidate.path);
             let mut missing = Vec::new();

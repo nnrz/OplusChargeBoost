@@ -143,7 +143,7 @@ fn test_multi_kmi_ko_routing_and_cross_major_guard() {
     );
 
     // If real built 6.6 opluschargeboost.ko is present in repo, verify cross-major rejection on 6.12
-    let repo_ko = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("产物/cvchg/bin/opluschargeboost.ko");
+    let repo_ko = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("dist/cvchg/bin/opluschargeboost.ko");
     if repo_ko.is_file() {
         fs::copy(&repo_ko, env.mod_dir.join("bin/opluschargeboost.ko")).unwrap();
         let sel = select_ko_for_kernel(&env.mod_dir, "6.12.69-android16-5-gdef-4k");
@@ -598,7 +598,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_COOL_DOWN_UNLOCK=1\n",
             "CFG_CSV_RETENTION_COUNT=30\n",
             "CFG_CHARGE_ACCEL_ENABLE=1\n",
-            "CFG_A17_SCREEN_BOOST=0\n",
+            "CFG_A17_SCREEN_BOOST=1\n",
         )
     );
 

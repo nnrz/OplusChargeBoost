@@ -3,21 +3,21 @@
 # build.sh —— 编译 opluschargeboost.ko（单机或多 KMI）与 Rust 静态主控 bin/opluschargeboost、校验门禁并可选打包
 #
 #   用法：
-#     ./src/build.sh                   # 编译 opluschargeboost.ko 并同步到 产物/opluschargeboost/bin/opluschargeboost.ko (0644)
+#     ./src/build.sh                   # 编译 opluschargeboost.ko 并同步到 dist/opluschargeboost/bin/opluschargeboost.ko (0644)
 #     ./src/build.sh --rust            # 跑 cargo test/clippy + 交叉编译静态 bin/opluschargeboost
 #     ./src/build.sh --all             # 同时编译 opluschargeboost.ko 与静态 Rust bin/opluschargeboost
 #     ./src/build.sh --pack            # 编译 opluschargeboost.ko（并校验 bin/opluschargeboost）后打包 zip
 #     ./src/build.sh --all --pack      # 全量编译（Rust + ko）+ 全部门禁 + 打包 zip
 #     ./src/build.sh --pack-only       # 仅校验产物门禁（bin/opluschargeboost + ko + 脚本/JS）后打包
-#     ./src/build.sh --webui-build     # 使用 pnpm/Vite 构建 React+Arc WebUI 到 产物/opluschargeboost/webroot
+#     ./src/build.sh --webui-build     # 使用 pnpm/Vite 构建 React+Arc WebUI 到 dist/opluschargeboost/webroot
 #     ./src/build.sh --webui-check     # 校验 WebUI 构建产物、JS 语法与 Vitest 单测
 #     ./src/build.sh --release-check   # 仅校验发版前门禁（版本/ABI/versionCode/release-notes）
-#     ./src/build.sh mymod.c [--pack]  # 编译同目录其它内核模块 .c（输出 产物/<mod>.ko）
+#     ./src/build.sh mymod.c [--pack]  # 编译同目录其它内核模块 .c（输出 dist/<mod>.ko）
 #
 #   环境变量：
 #     KT=/path/to/kernel_tree          # 编译 opluschargeboost.ko 时必填（或通过 KB 指定上级内核树目录）
 #     KB=/path/to/kernel_build_root    # 可选：未设 KT 时默认拼出 $KB/android_kernel_common_...
-#     KO_OUT_NAME=6.12-android16-6-4k  # 可选：多 KMI 模式下输出至 产物/opluschargeboost/bin/ko/<name>.ko
+#     KO_OUT_NAME=6.12-android16-6-4k  # 可选：多 KMI 模式下输出至 dist/opluschargeboost/bin/ko/<name>.ko
 #     EXPECTED_TM_SIZE=0x600           # 可选：期望 this_module 节大小（6.6=0x600, 6.12=0x640, 0=仅非零）
 #     EXPECTED_INIT_OFF=0x188          # 可选：期望 init_module 在 this_module 中重定位偏移
 #     EXPECTED_EXIT_OFF=0x5f8          # 可选：期望 cleanup_module 在 this_module 中重定位偏移
@@ -41,7 +41,7 @@ if [ -z "${KT:-}" ] && [ -n "$KB" ]; then
     KT="$KB/android_kernel_common_oneplus_sm8750-oneplus-sm8750_b_16.0.0_oneplus_13"
 fi
 : "${KT:=}"
-: "${OUT:=$REPO_ROOT/产物}"
+: "${OUT:=$REPO_ROOT/dist}"
 : "${MODPKG:=$OUT/opluschargeboost}"
 : "${RUST_TARGET:=aarch64-unknown-linux-musl}"
 : "${KO_OUT_NAME:=}"
@@ -294,6 +294,10 @@ verify_version_consistency() {
         echo "错误: 版本号不一致! Cargo.toml=$cargo_ver  src/rust/sys.rs=$sys_ver  module.prop=$prop_ver" >&2
         exit 1
     fi
+    if [[ ! "$prop_ver" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "错误: 版本号必须符合 MAJOR.MINOR.PATCH（vX.Y.Z）规则: $prop_ver" >&2
+        exit 1
+    fi
     c_abi="$(awk '/^#define[[:space:]]+OPLUSCHARGEBOOST_KO_ABI[[:space:]]+/{print $3; exit}' "$REPO_ROOT/src/opluschargeboost.c" 2>/dev/null | tr -d '\r[:space:]')"
     rust_abi="$(awk '/pub const EXPECTED_KO_ABI/{gsub(/;/, "", $NF); print $NF; exit}' "$REPO_ROOT/src/rust/sys.rs" 2>/dev/null | tr -d '\r[:space:]')"
     if [ -z "$c_abi" ] || [ -z "$rust_abi" ] || [ "$c_abi" != "$rust_abi" ]; then
@@ -505,7 +509,7 @@ build_rust_bin() {
     mkdir -p "$MODPKG/bin"
     cp -f "$built" "$MODPKG/bin/opluschargeboost"
     chmod 0755 "$MODPKG/bin/opluschargeboost"
-    echo "   产物   : $MODPKG/bin/opluschargeboost ($(stat -c%s "$MODPKG/bin/opluschargeboost") B)"
+    echo "   dist   : $MODPKG/bin/opluschargeboost ($(stat -c%s "$MODPKG/bin/opluschargeboost") B)"
     md5sum "$MODPKG/bin/opluschargeboost"
 }
 
@@ -611,12 +615,12 @@ if [ "$DO_PACK" = "1" ]; then
         exp_tm="$(infer_tm_size_from_ko "$MODPKG/bin/opluschargeboost.ko")"
         verify_ko_elf "$MODPKG/bin/opluschargeboost.ko" "$exp_tm" "" ""
         if [ -f "$OUT/opluschargeboost.ko" ]; then
-            cmp -s "$OUT/opluschargeboost.ko" "$MODPKG/bin/opluschargeboost.ko" || { echo "错误: 产物/opluschargeboost.ko 与 产物/opluschargeboost/bin/opluschargeboost.ko 不一致，拒绝打包" >&2; exit 1; }
+            cmp -s "$OUT/opluschargeboost.ko" "$MODPKG/bin/opluschargeboost.ko" || { echo "错误: dist/opluschargeboost.ko 与 dist/opluschargeboost/bin/opluschargeboost.ko 不一致，拒绝打包" >&2; exit 1; }
         fi
         KO_VERIFIED=$((KO_VERIFIED + 1))
     fi
     if [ "$KO_VERIFIED" -eq 0 ]; then
-        echo "门禁缺失: 既无 产物/opluschargeboost/bin/ko/*.ko 也无 产物/opluschargeboost/bin/opluschargeboost.ko，拒绝打包" >&2
+        echo "门禁缺失: 既无 dist/opluschargeboost/bin/ko/*.ko 也无 dist/opluschargeboost/bin/opluschargeboost.ko，拒绝打包" >&2
         exit 1
     fi
 

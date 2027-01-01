@@ -527,6 +527,7 @@ fn make_temp_env(name: &str) -> (PathBuf, SysEnv) {
                 mount_read_only: false,
                 mount_known: true,
                 state: crate::vot::CandidateState::Ready,
+                uv_only: false,
             }],
             debugfs_mounts: Vec::new(),
             mountinfo_error: None,
