@@ -12,8 +12,14 @@ use std::collections::VecDeque;
 
 use crate::config::Config;
 use crate::control::arbiter::VoteSource;
-use crate::control::engine::{
-    ControlEngine, ControlOut, StartupObs, TickEvent, TickObs, FAILSAFE_MAX_TRIPS,
+use crate::control::contract::{ControlOut, StartupObs, TickEvent, TickObs};
+use crate::control::engine::{ControlEngine, FAILSAFE_MAX_TRIPS};
+use crate::control::oem_plant::{
+    oem_ap_voocphy_truncate_100ma, oem_ufcs_pr0_volt_step_mv, oem_ufcs_wire_quantize,
+    oem_vooc_curr_ceiling_quantize, CoprocFault, CoprocOcp2Rule, OemCoprocAndBtbModel,
+    OemPpsKernelModel,
+    PpsBranch, PpsKernelEvent, OEM_COPROC_AP_POLL_MS, OEM_COPROC_MOS_TIMEOUT_MS,
+    OEM_PPS_MONITOR_MS, OEM_UFCS_FLOOR_MA, OEM_UFCS_STEADY_MS, OEM_UFCS_STEP_MS,
 };
 use crate::control::proto::FastProto;
 use crate::control::thresholds::{
@@ -55,11 +61,11 @@ fn ocv_curve_mv(soc_pct: f64, ocv_offset_mv: f64) -> f64 {
 /// ohmic `r0` + fast charge-transfer (`r1`, `tau1_s`) + slow solid-phase diffusion (`r2`, `tau2_s`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Rc2Params {
-    pub r0_mohm: f64,
-    pub r1_mohm: f64,
-    pub tau1_s: f64,
-    pub r2_mohm: f64,
-    pub tau2_s: f64,
+    pub(super) r0_mohm: f64,
+    pub(super) r1_mohm: f64,
+    pub(super) tau1_s: f64,
+    pub(super) r2_mohm: f64,
+    pub(super) tau2_s: f64,
 }
 
 impl Rc2Params {
@@ -85,8 +91,8 @@ impl Rc2Params {
 /// Exact exponential-integrator state for a 2RC impedance network (unconditionally stable for any `dt_s`).
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Rc2State {
-    pub v1_mv: f64,
-    pub v2_mv: f64,
+    pub(super) v1_mv: f64,
+    pub(super) v2_mv: f64,
 }
 
 impl Rc2State {
@@ -134,14 +140,23 @@ fn triangular_noise(state: &mut u64) -> f64 {
 
 /// Build a synthetic `DevicePolicy` + default `Config` + full `PlatformCaps` for simulation fixtures.
 pub(crate) fn policy_and_config_for_model(model: &str) -> (DevicePolicy, Config, PlatformCaps) {
+    policy_and_config_for_model_with_pr(model, None)
+}
+
+/// Variant supporting explicit UFCS `PR=0`/`PR=1` override for mixed-DTBO models (`PMH110`, `PMB110`).
+pub(crate) fn policy_and_config_for_model_with_pr(
+    model: &str,
+    ufcs_pr_override: Option<bool>,
+) -> (DevicePolicy, Config, PlatformCaps) {
     let policy = test_fixture_policy(model, "6.6-android15-8-4k")
         .unwrap_or_else(|| panic!("missing test fixture for {}", model));
     let cfg = Config::default_for(&policy);
     let is_adsp = matches!(
         model,
-        "PJZ110" | "PJD110" | "PHY110" | "PLK110" | "RMX3888" | "RMX5010"
+        "PJZ110" | "PJD110" | "PHY110" | "PLK110" | "RMX3888" | "RMX5010" | "RMX5200"
     );
-    let is_ufcs_pr = matches!(
+    // PYB110 is 2S Non-ADSP (PR=1); PMH110/PMB110 have mixed PR=0/PR=1 DTBOs (overrideable).
+    let is_ufcs_pr = ufcs_pr_override.unwrap_or(matches!(
         model,
         "PLG110"
             | "PLG120"
@@ -159,7 +174,7 @@ pub(crate) fn policy_and_config_for_model(model: &str) -> (DevicePolicy, Config,
             | "PNA110"
             | "PYB110"
             | "PYF110"
-    );
+    ));
     let caps = PlatformCaps {
         has_ufcs_curr: true,
         has_pps_curr: true,
@@ -352,6 +367,8 @@ enum DisturbanceKind {
     /// Simulated CP/adapter open-circuit 11V rail spike (first 1.0s) + brief collapse without 5V drop
     /// (models GT7Pro 2S UFCS row 959..965 where VBUS jumps to 10.945V then drops to ~7V & ~0A).
     CpSpikeTransient { spike_vbus_mv: f64, collapse_vbus_mv: f64 },
+    /// Transient charger current sag (e.g. PLC110 R3 1s 710mA dip at SOC=100% or QCOM PPS 0mA stall).
+    ChargerCurrentCap { cap_bus_ma: f64 },
     /// Physical USB unplug.
     Unplug,
 }
@@ -364,6 +381,15 @@ struct SimScenario {
     /// Optional separate CPA power ceiling (e.g. 33_000 mW on 33W-DTBO SKUs while `power_mw` = 55_000 mW).
     cpa_power_mw: Option<i64>,
     ufcs_base_max: i64,
+    /// Optional explicit UFCS PR override (tests mixed-DTBO `PMH110`/`PMB110` in both `PR=0` and `PR=1`).
+    ufcs_pr_override: Option<bool>,
+    /// Optional DT `vbus_ov_thr_mv` override (e.g. `10_500` for 10.5V DTBO `PKB110[07]`/`PLF110[03]`).
+    vbus_ov_thr_override: Option<i64>,
+    /// Optional OEM `oplus_third_pps_target_voltage_check` dual-branch closed-loop plant model.
+    oem_pps_branch: Option<PpsBranch>,
+    /// Enable independent hardware discrete quantization (AP-SVOOC 100mA truncation, UFCS 10mA wire,
+    /// Coproc SVOOC ceiling lookup) inside `SimPlant`.
+    oem_hw_quantize: bool,
     start_soc: f64,
     start_temp_01c: f64,
     ambient_temp_01c: f64,
@@ -407,6 +433,10 @@ impl SimScenario {
             power_mw,
             cpa_power_mw: None,
             ufcs_base_max: 0,
+            ufcs_pr_override: None,
+            vbus_ov_thr_override: None,
+            oem_pps_branch: None,
+            oem_hw_quantize: false,
             start_soc: 45.0,
             start_temp_01c: 320.0,
             ambient_temp_01c: 260.0,
@@ -486,6 +516,9 @@ struct SimReport {
     saw_svooc_safety_release: bool,
     saw_cap_invalid_release: bool,
     natural_uvlo_trips: usize,
+    oem_pps_vbus_min_exits: usize,
+    pps_mos_wd_guard_events: usize,
+    drop_count: i64,
     csv_total_rows: usize,
     adsp_release_events: usize,
     terminate_csv_events: usize,
@@ -518,6 +551,11 @@ struct SimPlant {
     cmd_queue: VecDeque<(u64, f64)>,
     cmd_overshoot_ma: f64,
     cmd_changed_ms: u64,
+    pps_kernel: OemPpsKernelModel,
+    pps_step_curr_ma: f64,
+    next_pps_monitor_ms: u64,
+    vooc_table_type: u32,
+    is_adsp: bool,
     actual_bus_ma: f64,
     actual_vbus_mv: f64,
     uvlo_until_ms: u64,
@@ -539,7 +577,7 @@ struct SimPlant {
 }
 
 impl SimPlant {
-    fn new(sc: &SimScenario, policy: &DevicePolicy) -> Self {
+    fn new(sc: &SimScenario, policy: &DevicePolicy, caps: &PlatformCaps) -> Self {
         let ocv_offset_mv = (policy.fv_default.0 - 4560) as f64;
         let init_bus = (sc.power_mw / 11).min(1800) as f64;
         let series = policy.cell_series;
@@ -559,6 +597,7 @@ impl SimPlant {
             + rc2.v1_mv
             + rc2.v2_mv;
         let vbus0 = (2.0 * v0 + 150.0).clamp(8000.0, 9400.0);
+        let branch = sc.oem_pps_branch.unwrap_or(PpsBranch::Bb0NonZero);
         Self {
             series,
             fv_default_mv: policy.fv_default.0 as f64,
@@ -581,6 +620,16 @@ impl SimPlant {
             cmd_queue: VecDeque::new(),
             cmd_overshoot_ma: 0.0,
             cmd_changed_ms: 0,
+            pps_kernel: OemPpsKernelModel::new(
+                branch,
+                series,
+                init_bus.round() as i64,
+                vbus0.round() as i64,
+            ),
+            pps_step_curr_ma: init_bus,
+            next_pps_monitor_ms: 10_000 + OEM_PPS_MONITOR_MS,
+            vooc_table_type: policy.vooc_curr_table_type.unwrap_or(if series == CellSeries::S2 { 2 } else { 3 }),
+            is_adsp: caps.ap_voocphy_known_adsp,
             actual_bus_ma: init_bus,
             actual_vbus_mv: vbus0,
             uvlo_until_ms: 0,
@@ -601,7 +650,20 @@ impl SimPlant {
         }
     }
 
-    fn enqueue_cmd(&mut self, now_ms: u64, bus_ma: f64, sc: &SimScenario) {
+    fn enqueue_cmd(&mut self, now_ms: u64, raw_bus_ma: f64, sc: &SimScenario) {
+        let bus_ma = if sc.oem_hw_quantize {
+            match self.proto {
+                14 if self.is_adsp => {
+                    oem_vooc_curr_ceiling_quantize(raw_bus_ma.round() as i64, self.vooc_table_type)
+                        as f64
+                }
+                14 => oem_ap_voocphy_truncate_100ma(raw_bus_ma.round() as i64) as f64,
+                15 => oem_ufcs_wire_quantize(raw_bus_ma.round() as i64) as f64,
+                _ => raw_bus_ma,
+            }
+        } else {
+            raw_bus_ma
+        };
         if (bus_ma - self.cmd_bus_ma).abs() > 0.5 {
             self.cmd_changed_ms = now_ms;
             self.cmd_bus_ma = bus_ma;
@@ -750,6 +812,9 @@ impl SimPlant {
                                 cp_spike_override = Some((collapse_vbus_mv, false));
                             }
                         }
+                        DisturbanceKind::ChargerCurrentCap { cap_bus_ma } => {
+                            throttle_cap = Some(throttle_cap.map_or(cap_bus_ma, |p| p.min(cap_bus_ma)));
+                        }
                         DisturbanceKind::Unplug => unplugged = true,
                     }
                 }
@@ -827,23 +892,60 @@ impl SimPlant {
                 let alpha_5v = 1.0 - (-dt_s / 0.35).exp();
                 self.actual_bus_ma += (desired_bus.min(cap_5v) - self.actual_bus_ma) * alpha_5v;
             } else if self.proto == 8 {
-                // PPS plant: honors kernel `now_curr == target_curr` +40mV/500ms VBUS step gate
-                let quiet_ms = cur_ms.saturating_sub(self.cmd_changed_ms);
-                if desired_bus < self.actual_bus_ma {
+                // Binary-verified OEM `oplus_pps_monitor_work` (500 ms across ALL models, replacing
+                // legacy falsified `quiet_ms >= 450` gate): steps ±500/±300/±100/±50 mA every 500 ms,
+                // and executes `oplus_third_pps_target_voltage_check` once `prev_curr == target_curr`.
+                self.pps_kernel.vote_pps_curr(desired_bus.round() as i64);
+                let mut vbus_min_exit = false;
+                if cur_ms >= self.next_pps_monitor_ms {
+                    while self.next_pps_monitor_ms <= cur_ms {
+                        self.next_pps_monitor_ms =
+                            self.next_pps_monitor_ms.saturating_add(OEM_PPS_MONITOR_MS);
+                    }
+                    let cp_r = if self.series == CellSeries::S1 { 2.0 } else { 1.0 };
+                    let cur_cell = (self.actual_bus_ma * cp_r - i_sys_cell_ma).max(0.0).round() as i64;
+                    let cur_vbat = (ocv_now + cur_cell as f64 * r_eff / 1000.0).round() as i64;
+                    let kev = self.pps_kernel.step_500ms(cur_vbat, cur_cell);
+                    self.pps_step_curr_ma = self.pps_kernel.prev_curr_ma as f64;
+                    if sc.oem_pps_branch.is_some()
+                        && matches!(
+                            kev,
+                            PpsKernelEvent::IbatOverVbusMinUnrecoverable
+                                | PpsKernelEvent::IbatOver500MaExit
+                        )
+                    {
+                        vbus_min_exit = true;
+                    }
+                }
+                let pps_goal = if sc.oem_pps_branch.is_some() {
+                    self.pps_step_curr_ma.min(desired_bus)
+                } else {
+                    desired_bus
+                };
+                if pps_goal < self.actual_bus_ma {
                     let max_drop = sc.adapter.fall_slew_ma_s * dt_s;
-                    self.actual_bus_ma = (self.actual_bus_ma - max_drop).max(desired_bus);
-                } else if quiet_ms >= 450 || desired_bus <= self.actual_bus_ma + 50.0 {
+                    self.actual_bus_ma = (self.actual_bus_ma - max_drop).max(pps_goal);
+                } else {
                     let max_rise = sc.adapter.rise_slew_ma_s * dt_s;
-                    self.actual_bus_ma = (self.actual_bus_ma + max_rise).min(desired_bus);
+                    self.actual_bus_ma = (self.actual_bus_ma + max_rise).min(pps_goal);
                 }
                 let i_cell_est =
                     self.actual_bus_ma * (if self.series == CellSeries::S1 { 2.0 } else { 1.0 });
                 let vbat_est = ocv_now + i_cell_est * r_eff / 1000.0;
                 let cp_ext_drop = self.actual_bus_ma * sc.cp_ext_r_mohm / 1000.0;
                 let cable_drop = self.actual_bus_ma * sc.adapter.cable_r_mohm / 1000.0;
-                let v_src_target =
+                let v_src_target = if sc.oem_pps_branch.is_some() {
+                    let min_floor = match self.pps_kernel.branch {
+                        PpsBranch::Bb0Zero => 2.0 * vbat_est,
+                        PpsBranch::Bb0NonZero => 2.0 * vbat_est + 100.0,
+                    };
+                    (self.pps_kernel.req_vbus_mv as f64)
+                        .max(min_floor)
+                        .clamp(8000.0, sc.adapter.vbus_max_mv)
+                } else {
                     (2.0 * vbat_est + 0.03 * self.actual_bus_ma + cp_ext_drop + cable_drop)
-                        .clamp(8000.0, sc.adapter.vbus_max_mv);
+                        .clamp(8000.0, sc.adapter.vbus_max_mv)
+                };
                 let target_vbus = (v_src_target - cable_drop).max(5000.0);
                 let max_dv = 80.0 * dt_s; // 40mV / 500ms
                 let diff = target_vbus - self.actual_vbus_mv;
@@ -852,7 +954,11 @@ impl SimPlant {
                     self.actual_vbus_mv =
                         (self.actual_vbus_mv / sc.adapter.vbus_step_mv).round() * sc.adapter.vbus_step_mv;
                 }
-                if sc.adapter.natural_uvlo_drop
+                if vbus_min_exit {
+                    self.actual_vbus_mv = 5000.0;
+                    self.actual_bus_ma = 0.0;
+                    high_v = false;
+                } else if sc.adapter.natural_uvlo_drop
                     && self.actual_bus_ma > 2000.0
                     && self.actual_vbus_mv < 2.0 * vbat_est - 250.0
                 {
@@ -1022,10 +1128,14 @@ impl SimPlant {
 }
 
 fn run_closed_loop_sim(sc: &SimScenario) -> SimReport {
-    let (policy, default_cfg, caps) = policy_and_config_for_model(sc.model);
+    let (mut policy, default_cfg, caps) =
+        policy_and_config_for_model_with_pr(sc.model, sc.ufcs_pr_override);
+    if let Some(ov) = sc.vbus_ov_thr_override {
+        policy.vbus_ov_thr_mv = ov;
+    }
     let cfg = sc.cfg_override.clone().unwrap_or(default_cfg);
     let (mut engine, _logs) = ControlEngine::new(cfg, policy.clone(), caps, sc.opluschargeboost_loaded);
-    let mut plant = SimPlant::new(sc, &policy);
+    let mut plant = SimPlant::new(sc, &policy, &caps);
 
     let mut now_ms: u64 = 10_000;
     let (init_hw, _) = engine.init_session(&StartupObs {
@@ -1294,6 +1404,8 @@ fn run_closed_loop_sim(sc: &SimScenario) -> SimReport {
                             rep.tr_verify_ok_events += 1;
                         } else if msg.starts_with("TR_LATCH ") {
                             rep.tr_latch_events += 1;
+                        } else if msg.contains("PPS_MOS_WD_GUARD") {
+                            rep.pps_mos_wd_guard_events += 1;
                         }
                     }
                     TickEvent::TimerReset(_) => {
@@ -1312,10 +1424,10 @@ fn run_closed_loop_sim(sc: &SimScenario) -> SimReport {
             if a.last_win_voter == Some(VoteSource::KernelSafety) {
                 rep.saw_kernel_safety_win = true;
             }
-            if a.pid.dcir.high_r_mode {
+            if a.cv.dcir.high_r_mode {
                 rep.high_r_latched = true;
             }
-            if a.pid.ratchet.locked {
+            if a.cv.ov_episodes >= 2 {
                 rep.soft_cap_locked = true;
             }
             let ibus = engine.ibat_ibus().0;
@@ -1385,6 +1497,8 @@ fn run_closed_loop_sim(sc: &SimScenario) -> SimReport {
     }
 
     rep.natural_uvlo_trips = plant.uvlo_trips;
+    rep.oem_pps_vbus_min_exits = usize::from(plant.pps_kernel.exited_unrecoverable);
+    rep.drop_count = engine.state_snapshot().drop_count;
     rep.cp_ovp_trips = plant.cp_ovp_trips;
     rep.final_phase = engine.phase_name();
     rep
@@ -2188,7 +2302,7 @@ fn sim_22_svooc_zoh_500ms_2000ms_and_kernel_safety_hard_stop() {
 fn sim_23_150w_ufcs_tfg_readonly_soft_derate_prevents_80c_cutoff() {
     // OnePlus 13 (PJZ110) + 150W UFCS (13636mA): simulates the real protection-board T_FG I²R spike
     // while batt_temp stays ~38-43°C. Read-only T_FG monitoring must smoothly pull back around
-    // 74-76°C so T_FG never hits OEM's 80.0°C TFG_VOTER 6-tick hard-disconnect cutoff.
+    // 72–78.5°C so T_FG never hits OEM's 80.0°C TFG_VOTER 6-tick hard-disconnect cutoff.
     let (_pol, mut cfg, _caps) = policy_and_config_for_model("PJZ110");
     cfg.ufcs_cap_max = 13_700;
     cfg.thermal_target = 480; // high batt_temp target so only T_FG protects the protection board
@@ -2277,8 +2391,8 @@ fn sim_24_1s_aging_high_path_r_svooc_cp_headroom_and_hw_trip_convergence() {
     assert!(rep_a.end_soc >= 42, "must sustain smooth ~50W charging, got {}%", rep_a.end_soc);
 
     // Part B: Unknown / tighter CP hardware OVP at 9.65V (below proactive 9.85V vbus_soft_max).
-    // HwTripDetector must catch the 11V rail spike + 0V collapse, derate immediately via SoftRatchet,
-    // and converge cleanly within <= 2 hardware trips instead of oscillating 24 times!
+    // HwTripDetector must catch the 11V rail spike + 0V collapse, derate immediately via recovering
+    // ov_soft_cap + bounded calm window, and converge cleanly within <= 2 hardware trips instead of oscillating 24 times!
     let mut sc_b = sc_a;
     sc_b.cp_vbus_ovp_mv = 9650.0;
     let rep_b = run_closed_loop_sim(&sc_b);
@@ -2299,8 +2413,8 @@ fn sim_24_1s_aging_high_path_r_svooc_cp_headroom_and_hw_trip_convergence() {
 #[test]
 fn sim_25_2s_ufcs_11v_spike_collapse_derates_without_secondary_failsafe() {
     // Models GT7Pro 2S UFCS cold/high-R 11V open-circuit rail spike + partial collapse (~7V, ~0A):
-    // HwTripDetector must catch the spike+collapse, derate immediately, and keep ir_drop_hold active
-    // so recovery does not blindly overshoot into FAILSAFE.
+    // HwTripDetector must catch the spike+collapse, derate immediately, and keep recovering
+    // ov_soft_cap + bounded calm window active so recovery does not blindly overshoot into FAILSAFE.
     let mut sc = SimScenario::base_op13(15, 100_000);
     sc.start_soc = 56.0;
     sc.start_temp_01c = 200.0;
@@ -2323,7 +2437,7 @@ fn sim_25_2s_ufcs_11v_spike_collapse_derates_without_secondary_failsafe() {
     );
     assert_eq!(
         rep.failsafe_events, 0,
-        "HwTrip derate + ir_drop_hold must prevent secondary FAILSAFE overshoot, rep={:?}",
+        "HwTrip derate + ov_soft_cap/calm window must prevent secondary FAILSAFE overshoot, rep={:?}",
         rep
     );
     assert_eq!(rep.failsafe_latches, 0);
@@ -2562,7 +2676,6 @@ fn sim_31_pms110_ufcs_pr_full_table_ladder_and_boundaries() {
     //    even when user lowers SETPOINT to 4540mV (<= pps/ufcs no-ladder clamp 4550mV).
     let (pol, mut cfg_low_sp, _) = policy_and_config_for_model("PMS110");
     cfg_low_sp.setpoint = 4540;
-    cfg_low_sp.vbat_cv_only = 4540;
     cfg_low_sp.volt_max = 4545;
     cfg_low_sp.hard_red = 4550;
     cfg_low_sp.failsafe = 4555;
@@ -2964,4 +3077,492 @@ fn sim_35_issue16_csv_tail_continuity_all_protocols_and_pure_pd_clean() {
         );
         assert_eq!(rep_pure.stock_tail_events, 0);
     }
+}
+
+#[test]
+fn sim_36_cat_a_plc110_r4_transient_failsafe_ir_drop_recovers_no_910ma_lock() {
+    // Reproduces PLC110 R4 / GH #21 closed-loop:
+    // 2S MTK PLC110 100W UFCS ramping past 5A, hits a 1.5s transient OVP spike (>= failsafe=4575mV,
+    // < fs_instant=4585mV) near SOC=84.8% (crossing 85% right after the IR drop!), with real 1000ms ZOH gauge.
+    // Must perform graded pullback (NOT cliff-slam to 910mA) and recover smoothly > 3000mA within 30s!
+    let mut sc = SimScenario::base_op13(15, 100_000);
+    sc.model = "PLC110";
+    sc.start_soc = 83.5;
+    sc.start_temp_01c = 370.0;
+    sc.base_r_mohm = 52.0;
+    sc.cell_capacity_mah = 2500.0;
+    sc.gauge_period_ms = 1000;
+    sc.duration_s = 120.0;
+    sc.oem_hw_quantize = true;
+    // Inject brief 1.2s OVP surge (+22mV) at t=25s so cell transiently crosses pre-latch failsafe
+    // (4575..4584mV, below fs_instant=4585mV) and then immediately drops when surge ends.
+    sc.disturbances.push(SimDisturbance {
+        start_s: 25.0,
+        end_s: 26.2,
+        kind: DisturbanceKind::OvpSurge { extra_mv: 22.0 },
+    });
+
+    let rep = run_closed_loop_sim(&sc);
+    assert_eq!(rep.failsafe_latches, 0, "brief 1.2s spike must NOT latch CHG_DISABLE: {:?}", rep);
+    assert!(
+        rep.min_engaged_target_ma > 1200,
+        "Cat A: graded tick-1 FAILSAFE must NEVER cliff-slam to 910mA floor, got min_target={}mA ({:?})",
+        rep.min_engaged_target_ma,
+        rep
+    );
+    assert!(
+        rep.peak_bus_ma >= 3000,
+        "Cat A: session must deliver >=3000mA and never deadlock at 910mA, got peak={}mA ({:?})",
+        rep.peak_bus_ma,
+        rep
+    );
+    assert!(rep.end_soc >= 86, "must continue charging cleanly past SOC=85% ({:?})", rep);
+}
+
+#[test]
+fn sim_37_cat_b_pkr110_pps_dual_branch_floor_rmx6688_emerg_and_pkg110_cold_tail() {
+    // Part A: PKR110 (33W-DTBO) with PPS_55W_UNLOCK=1 at high SOC=94% tested against BOTH
+    // OEM `oplus_third_pps_target_voltage_check` branches (`Bb0Zero` AND `Bb0NonZero` +100mV floor!).
+    // Zero `active_mut()` mutation; verifies 55W unlock stays active, target never winds down to 300mA,
+    // and OEM's 6th-tick `IBAT_OVER_VOTER` VBUS-floor exit NEVER trips!
+    for branch in [PpsBranch::Bb0Zero, PpsBranch::Bb0NonZero] {
+        let (_, mut cfg, _) = policy_and_config_for_model("PKR110");
+        cfg.pps_55w_unlock = 1;
+        cfg.pps_cap_max = 5000;
+        let mut sc = SimScenario::base_op13(8, 55_000);
+        sc.model = "PKR110";
+        sc.cpa_power_mw = Some(33_000);
+        sc.pps_unlock_orig_ma = Some(4400);
+        sc.oem_pps_branch = Some(branch);
+        sc.start_soc = 92.0;
+        sc.start_temp_01c = 340.0;
+        sc.base_r_mohm = 68.0;
+        sc.duration_s = 180.0;
+        sc.cfg_override = Some(cfg);
+        let rep = run_closed_loop_sim(&sc);
+        assert!(rep.saw_pps_unlock_on, "55W unlock must engage on PKR110 ({:?})", branch);
+        assert_eq!(
+            rep.oem_pps_vbus_min_exits, 0,
+            "PKR110 PPS branch {:?} must NEVER trip 6th-tick vbus_min IBAT_OVER_VOTER exit: {:?}",
+            branch, rep
+        );
+        assert_eq!(rep.failsafe_latches, 0, "branch {:?}: {:?}", branch, rep);
+        assert!(
+            rep.min_engaged_target_ma > 500,
+            "Cat B ({:?}): target must NOT wind down to 300mA on VBUS floor, got min={}mA",
+            branch,
+            rep.min_engaged_target_ma
+        );
+    }
+
+    // Part B: RMX6688 (1S MTK AP-SVOOC) post-EMERG recovery at SOC=93% under real 1000ms ZOH gauge
+    // (ZERO `active_mut()` mutation — proves `algo`'s `freeze_raise` [warn, sp-35] deadlock is gone!).
+    let mut sc_rmx = SimScenario::base_op13(14, 100_000);
+    sc_rmx.model = "RMX6688";
+    sc_rmx.start_soc = 91.0;
+    sc_rmx.start_temp_01c = 360.0;
+    sc_rmx.base_r_mohm = 55.0;
+    sc_rmx.cell_capacity_mah = 6000.0;
+    sc_rmx.gauge_period_ms = 1000;
+    sc_rmx.duration_s = 120.0;
+    sc_rmx.oem_hw_quantize = true;
+    sc_rmx.svooc_stat =
+        crate::control::parse_svooc_stat("1 1 1 20 73 0 10 0 1 1 435 495 500 0 1 1 80 1");
+    let (_, mut cfg_rmx, _) = policy_and_config_for_model("RMX6688");
+    cfg_rmx.svooc_cv_enable = 1;
+    sc_rmx.cfg_override = Some(cfg_rmx);
+    // Transient 2s EMERG voltage surge (+8mV -> 4558mV, inside (volt_max=4555, hard_red=4560))
+    // at t=15s -> cuts current -> must NOT stay stuck at 588mA!
+    sc_rmx.disturbances.push(SimDisturbance {
+        start_s: 15.0,
+        end_s: 17.0,
+        kind: DisturbanceKind::OvpSurge { extra_mv: 8.0 },
+    });
+    let rep_rmx = run_closed_loop_sim(&sc_rmx);
+    assert_eq!(rep_rmx.failsafe_latches, 0, "RMX6688: {:?}", rep_rmx);
+    assert!(
+        rep_rmx.min_engaged_target_ma >= 600,
+        "RMX6688 1S SVOOC must stay cleanly regulated without 588mA deadlock: {:?}",
+        rep_rmx
+    );
+
+    // Part C: PKG110 17°C cold tail 1S AP-SVOOC with real 100mA `ASK_CURRENT_LEVEL` hardware truncation:
+    // zero `598->500mA` cliff lock, zero `FAILSAFE` latch, clean cold SOC progress.
+    let mut sc_pkg = SimScenario::base_op13(14, 80_000);
+    sc_pkg.model = "PKG110";
+    sc_pkg.start_soc = 86.0;
+    sc_pkg.start_temp_01c = 175.0; // 17.5°C cold tail
+    sc_pkg.ambient_temp_01c = 170.0;
+    sc_pkg.base_r_mohm = 52.0;
+    sc_pkg.cell_capacity_mah = 6000.0;
+    sc_pkg.duration_s = 240.0;
+    sc_pkg.oem_hw_quantize = true;
+    sc_pkg.svooc_stat =
+        crate::control::parse_svooc_stat("1 1 1 20 73 0 10 0 1 1 435 495 500 0 1 1 80 1");
+    let (_, mut cfg_pkg, _) = policy_and_config_for_model("PKG110");
+    cfg_pkg.svooc_cv_enable = 1;
+    sc_pkg.cfg_override = Some(cfg_pkg);
+    let rep_pkg = run_closed_loop_sim(&sc_pkg);
+    assert_eq!(rep_pkg.failsafe_latches, 0, "PKG110 cold tail: {:?}", rep_pkg);
+    assert!(rep_pkg.end_soc > rep_pkg.start_soc, "PKG110 cold tail must gain SOC: {:?}", rep_pkg);
+}
+
+#[test]
+fn sim_38_cat_e_5hz_cv_1hz_zoh_transient_dip_no_04s_false_terminate() {
+    // Reproduces PLC110 R1/R3: 5Hz (200ms) CV polling + 1000ms ZOH fuel gauge at SOC=99.8->100%:
+    // A 1.0s transient dip to 710mA (below TERM_CURR=1100mA) at t=12..13s lasts 5 consecutive 200ms ticks
+    // on ONE stale gauge sample -> MUST produce ZERO false `TERMINATE`!
+    let mut sc_dip = SimScenario::base_op13(15, 100_000);
+    sc_dip.model = "PLC110";
+    sc_dip.start_soc = 99.8;
+    sc_dip.cell_capacity_mah = 8000.0; // steady CV stays ~1900mA >> TERM_CURR=1100mA during short 25s run
+    sc_dip.base_r_mohm = 18.0;
+    sc_dip.gauge_period_ms = 1000;
+    sc_dip.duration_s = 25.0;
+    sc_dip.disturbances.push(SimDisturbance {
+        start_s: 12.0,
+        end_s: 13.0,
+        kind: DisturbanceKind::ChargerCurrentCap { cap_bus_ma: 710.0 },
+    });
+    let rep_dip = run_closed_loop_sim(&sc_dip);
+    assert!(
+        !rep_dip.terminated,
+        "Cat E: 1.0s transient 710mA dip on 1Hz ZOH gauge must NOT falsely TERMINATE in 0.4s: {:?}",
+        rep_dip
+    );
+
+    // Conversely, sustained >= 8s low-current tail (covering >= 3 distinct fresh 1s gauge frames)
+    // MUST terminate cleanly into `done_full`.
+    let mut sc_full = sc_dip.clone();
+    sc_full.disturbances = vec![SimDisturbance {
+        start_s: 12.0,
+        end_s: 24.0,
+        kind: DisturbanceKind::ChargerCurrentCap { cap_bus_ma: 710.0 },
+    }];
+    let rep_full = run_closed_loop_sim(&sc_full);
+    assert!(
+        rep_full.terminated && rep_full.final_phase == "done_full",
+        "Cat E: sustained >=3 fresh frames <= TERM_CURR must cleanly TERMINATE: {:?}",
+        rep_full
+    );
+}
+
+#[test]
+fn sim_39_cat_g_low_curr_5v_drop_high_soc_clean_handover_and_1s_dip_immunity() {
+    // 1. PLC110 R2 (SOC=97%, low current <= 1400mA, sustained 5V drop >= 3.5s):
+    //    MUST release cleanly as tail handover (`done_full`, `drop_count == 0`, NOT stuck 12m at 5V!).
+    let mut sc_r2 = SimScenario::base_op13(15, 100_000);
+    sc_r2.model = "PLC110";
+    sc_r2.start_soc = 97.0;
+    sc_r2.base_r_mohm = 55.0;
+    sc_r2.duration_s = 60.0;
+    sc_r2.disturbances.push(SimDisturbance {
+        start_s: 15.0,
+        end_s: 60.0,
+        kind: DisturbanceKind::ForceVbus5v,
+    });
+    let rep_r2 = run_closed_loop_sim(&sc_r2);
+    assert!(
+        rep_r2.terminated && rep_r2.final_phase == "done_full",
+        "Cat G (PLC110 R2): SOC>=95% sustained 5V drop must release via clean tail handover: {:?}",
+        rep_r2
+    );
+    assert_eq!(
+        rep_r2.drop_count, 0,
+        "SOC>=95% tail handover must NOT increment drop_count: {:?}",
+        rep_r2
+    );
+
+    // 2. PJX110 GH #13 (SOC=91% < 95%, low current, sustained 5V drop >= 3.5s):
+    //    MUST release via BUS_DROP (`bus_drop_events >= 1`, `drop_count >= 1`).
+    let mut sc_pjx = SimScenario::base_op13(15, 100_000);
+    sc_pjx.model = "PJX110";
+    sc_pjx.start_soc = 91.0;
+    sc_pjx.base_r_mohm = 140.0;
+    sc_pjx.duration_s = 60.0;
+    sc_pjx.disturbances.push(SimDisturbance {
+        start_s: 15.0,
+        end_s: 60.0,
+        kind: DisturbanceKind::ForceVbus5v,
+    });
+    let rep_pjx = run_closed_loop_sim(&sc_pjx);
+    assert!(
+        rep_pjx.bus_drop_events >= 1 && rep_pjx.drop_count >= 1,
+        "Cat G (PJX110 #13): SOC<95% low-current sustained 5V drop MUST fire BUS_DROP: {:?}",
+        rep_pjx
+    );
+
+    // 3. RMX5200 SOC=1% & PLC110 R3 SOC=10% transient 1.5s 5V dips -> 0 false BUS_DROP!
+    for &(model, soc) in &[("RMX5200", 1.5), ("PLC110", 10.0)] {
+        let mut sc_dip = SimScenario::base_op13(15, 100_000);
+        sc_dip.model = model;
+        sc_dip.start_soc = soc;
+        sc_dip.duration_s = 45.0;
+        sc_dip.disturbances.push(SimDisturbance {
+            start_s: 12.0,
+            end_s: 13.5,
+            kind: DisturbanceKind::ForceVbus5v,
+        });
+        let rep_dip = run_closed_loop_sim(&sc_dip);
+        assert_eq!(
+            rep_dip.bus_drop_events, 0,
+            "Cat G ({} SOC={}%): 1.5s transient 5V dip must NOT trigger false BUS_DROP: {:?}",
+            model, soc, rep_dip
+        );
+    }
+}
+
+#[test]
+fn sim_40_cat_h_oem_plant_vooc_ceiling_cumulative_ocp2_ov2_btb8_and_qcom_mos_timeout() {
+    // Direct decoupled OEM plant verification (zero shared tables with production `pacer.rs`!):
+    // 1. `VOOC_CURR` ceiling rounding (`2100->2500`, `7300->7500`) vs `AdspVoocAssist` output:
+    //    Controller's `AdspVoocAssist` votes MUST land on exact ceiling-safe table entries so
+    //    independent OEM plant produces ZERO upward overshoot!
+    assert_eq!(oem_vooc_curr_ceiling_quantize(2100, 2), 2500);
+    assert_eq!(oem_vooc_curr_ceiling_quantize(7300, 2), 7500);
+    assert_eq!(oem_vooc_curr_ceiling_quantize(7000, 2), 7000);
+    assert_eq!(oem_vooc_curr_ceiling_quantize(1300, 3), 1500);
+    assert_eq!(oem_ap_voocphy_truncate_100ma(598), 500);
+    assert_eq!(oem_ufcs_pr0_volt_step_mv(350), 40);
+    assert_eq!(oem_ufcs_pr0_volt_step_mv(900), 160);
+    assert_eq!((OEM_UFCS_STEP_MS, OEM_UFCS_STEADY_MS, OEM_UFCS_FLOOR_MA), (200, 500, 500));
+
+    // Closed-loop RMX5200 (2S SOCCP) AdspVoocAssist against ceiling-rounding OEM plant:
+    // every emitted `vooc_curr_ma` must satisfy `oem_vooc_curr_ceiling_quantize(v, 2) == v` (0 overshoot!).
+    let (pol, cfg, caps) = policy_and_config_for_model("RMX5200");
+    let (mut eng, _) = ControlEngine::new(cfg, pol, caps, true);
+    let _ = eng.init_session(&StartupObs {
+        now_ms: 500,
+        dry_run: false,
+        opluschargeboost_loaded: true,
+        init_temp: Some(360),
+        ht_hold_exists: false,
+        plc_on: false,
+        plc_status: "0".to_string(),
+        warm_stat: None,
+        svooc_stat: None,
+    });
+    let mut coproc = OemCoprocAndBtbModel::new(CoprocOcp2Rule::Standard300, 2, 4570);
+    for step in 0..20u64 {
+        let now_ms = 1000 + step * 2000;
+        let temp = 360 + (step as i64) * 5; // climbs into thermal derate
+        let out = eng.step_tick(&TickObs {
+            now_ms,
+            usb_online: Some(true),
+            adapter_power: 100_000,
+            cpa_power: 100_000,
+            opluschargeboost_loaded: true,
+            batt: Some(BatteryLog {
+                charge_type: 14,
+                wired_online: 1,
+                wired_vbus_mv: 9200,
+                ui_soc: 55,
+                vbat_mv: 4320,
+                ibat_ma: 6500,
+                batt_temp: temp,
+                ..Default::default()
+            }),
+            ..TickObs::default()
+        });
+        if let ControlOut::AdspAssist { vooc_curr_ma } = out.hw.control {
+            let kernel_actual = coproc.vote_vooc_curr(vooc_curr_ma);
+            assert_eq!(
+                kernel_actual, vooc_curr_ma,
+                "Cat H: AdspAssist voted {}mA which kernel ceiling-rounds UP to {}mA!",
+                vooc_curr_ma, kernel_actual
+            );
+            assert_ne!(vooc_curr_ma, 7300, "7300 is skipped by OEM type=2 table!");
+            let _ = coproc.poll_ap_level(now_ms, 55);
+        }
+    }
+
+    // 2. Non-resetting cumulative `OCP #2` (16th tick!), non-resetting `ov2` (6th tick!),
+    //    8-tick AP BTB (UFCS & PPS), and flag-only >79°C QCOM BTB + 3000ms MOS_TIMEOUT:
+    let mut c2 = OemCoprocAndBtbModel::new(CoprocOcp2Rule::Standard300, 2, 4570);
+    c2.vote_vooc_curr(5000);
+    c2.poll_ap_level(OEM_COPROC_AP_POLL_MS, 50);
+    // 10 overcurrent ticks, then 5 normal recovery ticks (MUST NOT reset!), then 5 more = 15 (still None), 16th -> Ocp2Trip!
+    for _ in 0..10 {
+        assert_eq!(c2.step_vooc_curr_1s(4300, 5400), CoprocFault::None);
+    }
+    for _ in 0..5 {
+        assert_eq!(c2.step_vooc_curr_1s(4300, 4800), CoprocFault::None);
+    }
+    for _ in 0..5 {
+        assert_eq!(c2.step_vooc_curr_1s(4300, 5400), CoprocFault::None);
+    }
+    assert_eq!(
+        c2.step_vooc_curr_1s(4300, 5400),
+        CoprocFault::Ocp2Trip,
+        "cumulative non-resetting OCP #2 must trip on exact 16th tick"
+    );
+
+    // Non-resetting `ov2` (3 OV ticks + 3 normal ticks + 2 OV ticks = 5 None, 6th -> SwOv2Trip!)
+    for _ in 0..3 {
+        assert_eq!(c2.step_vooc_ov2_500ms(4570), CoprocFault::None);
+    }
+    for _ in 0..3 {
+        assert_eq!(c2.step_vooc_ov2_500ms(4500), CoprocFault::None);
+    }
+    for _ in 0..2 {
+        assert_eq!(c2.step_vooc_ov2_500ms(4570), CoprocFault::None);
+    }
+    assert_eq!(c2.step_vooc_ov2_500ms(4570), CoprocFault::SwOv2Trip);
+
+    // AP BTB `8` ticks for UFCS & PPS (NOT 10!)
+    for tick in 1..=7 {
+        assert!(!c2.step_ap_btb_overtemp(800, false), "AP BTB must not trip at tick {}", tick);
+    }
+    assert!(c2.step_ap_btb_overtemp(800, false), "AP BTB must trip on 8th tick");
+
+    // QCOM >79°C BTB: NO 1-tick MOS cut! Only sets flag and waits for `3000 ms` MOS_TIMEOUT or AP enable_mos
+    assert_eq!(c2.step_qcom_pps_monitor(1000, 800, 2000, false), CoprocFault::None);
+    assert!(c2.coproc_btb_flag);
+    assert_eq!(c2.step_qcom_pps_monitor(2000, 800, 0, false), CoprocFault::None);
+    assert_eq!(c2.step_qcom_pps_monitor(4900, 800, 0, false), CoprocFault::None);
+    assert_eq!(
+        c2.step_qcom_pps_monitor(2000 + OEM_COPROC_MOS_TIMEOUT_MS, 800, 0, false),
+        CoprocFault::MosTimeout
+    );
+
+    // 3. Verify `J07` PPS_IBAT_ABNOR_VOTER recovery (4th check clears; <601 mA resets counter),
+    //    `N10/N12` OCP #2 variants (Standard300 vs PJD110 Legacy400Min2000), and `N15` SOC 76/86 ratchet:
+    let mut pps = OemPpsKernelModel::new(PpsBranch::Bb0NonZero, CellSeries::S2, 2000, 9000);
+    for _ in 0..3 {
+        assert_eq!(pps.step_500ms(4300, 500), PpsKernelEvent::None);
+    }
+    assert_eq!(pps.step_500ms(4300, 500), PpsKernelEvent::IbatAbnorVoted);
+    assert!(pps.ibat_abnor_active);
+    // 700 -> 700 -> 500 (MUST reset!) -> 700 x3 (still active!) -> 4th 700 clears voter
+    assert_eq!(pps.step_500ms(4300, 700), PpsKernelEvent::None);
+    assert_eq!(pps.step_500ms(4300, 700), PpsKernelEvent::None);
+    assert!(pps.ibat_abnor_active);
+    assert_eq!(pps.step_500ms(4300, 500), PpsKernelEvent::None);
+    assert_eq!(pps.abnor_recover_cnt, 0, "J07: <601 mA must reset abnor_recover_cnt");
+    for _ in 0..3 {
+        assert_eq!(pps.step_500ms(4300, 700), PpsKernelEvent::None);
+        assert!(pps.ibat_abnor_active, "J07: must NOT clear before 4th consecutive >=601 mA check");
+    }
+    assert_eq!(pps.step_500ms(4300, 700), PpsKernelEvent::None);
+    assert!(!pps.ibat_abnor_active, "J07: 4th consecutive >=601 mA check must clear voter");
+
+    // Standard300 (SOCCP & PJZ110/PKR110 ADSP): 5350 > 5000+300 trips on 16th tick;
+    // Legacy400Min2000 (PJD110): 1950 > 1500+400 is guarded by `ibat > 2000 mA` (never trips),
+    // while 5350 <= 5000+400 does not trip and 5450 > 5000+400 trips on 16th tick.
+    let mut std_ocp = OemCoprocAndBtbModel::new(CoprocOcp2Rule::Standard300, 2, 4570);
+    std_ocp.vote_vooc_curr(5000);
+    std_ocp.poll_ap_level(OEM_COPROC_AP_POLL_MS, 50);
+    for _ in 0..15 {
+        assert_eq!(std_ocp.step_vooc_curr_1s(4300, 5350), CoprocFault::None);
+    }
+    assert_eq!(std_ocp.step_vooc_curr_1s(4300, 5350), CoprocFault::Ocp2Trip);
+
+    let mut pjd_ocp = OemCoprocAndBtbModel::new(CoprocOcp2Rule::Legacy400Min2000, 2, 4570);
+    pjd_ocp.vote_vooc_curr(1500);
+    pjd_ocp.poll_ap_level(OEM_COPROC_AP_POLL_MS, 50);
+    for _ in 0..20 {
+        assert_eq!(
+            pjd_ocp.step_vooc_curr_1s(4300, 1950),
+            CoprocFault::None,
+            "PJD110 OCP #2 must not trip when ibat <= 2000 mA"
+        );
+    }
+    pjd_ocp.vote_vooc_curr(5000);
+    pjd_ocp.poll_ap_level(OEM_COPROC_AP_POLL_MS * 2, 50);
+    for _ in 0..20 {
+        assert_eq!(pjd_ocp.step_vooc_curr_1s(4300, 5350), CoprocFault::None);
+    }
+    for _ in 0..15 {
+        assert_eq!(pjd_ocp.step_vooc_curr_1s(4300, 5450), CoprocFault::None);
+    }
+    assert_eq!(pjd_ocp.step_vooc_curr_1s(4300, 5450), CoprocFault::Ocp2Trip);
+
+    // N15 SOC 76/86 firmware ratchet: above floor does not hard-clamp immediately,
+    // dropping to <= 3000 locks max_curr at 3000, and SOC >= 86 dropping <= 2000 locks at 2000.
+    let mut n15 = OemCoprocAndBtbModel::new(CoprocOcp2Rule::Standard300, 2, 4570);
+    n15.vote_vooc_curr(5000);
+    assert_eq!(n15.poll_ap_level(OEM_COPROC_AP_POLL_MS, 78), 5000);
+    n15.vote_vooc_curr(2500);
+    assert_eq!(n15.poll_ap_level(OEM_COPROC_AP_POLL_MS * 2, 78), 2500);
+    n15.vote_vooc_curr(5000);
+    assert_eq!(n15.poll_ap_level(OEM_COPROC_AP_POLL_MS * 3, 78), 3000);
+    n15.vote_vooc_curr(1500);
+    assert_eq!(n15.poll_ap_level(OEM_COPROC_AP_POLL_MS * 4, 87), 1500);
+    n15.vote_vooc_curr(5000);
+    assert_eq!(n15.poll_ap_level(OEM_COPROC_AP_POLL_MS * 5, 87), 2000);
+
+    // 4. Verify PYB110 (2S Non-ADSP PR=1) & PMH110/PMB110 mixed PR=0 / PR=1 model matrix accuracy
+    let (pol_pyb, _, caps_pyb) = policy_and_config_for_model("PYB110");
+    assert_eq!(pol_pyb.cell_series, CellSeries::S2);
+    assert!(!caps_pyb.ap_voocphy_known_adsp && caps_pyb.has_ap_voocphy && caps_pyb.has_ufcs_pr);
+    let (_, _, caps_pmh_pr0) = policy_and_config_for_model_with_pr("PMH110", Some(false));
+    let (_, _, caps_pmh_pr1) = policy_and_config_for_model_with_pr("PMH110", Some(true));
+    assert!(!caps_pmh_pr0.has_ufcs_pr && caps_pmh_pr1.has_ufcs_pr);
+}
+
+#[test]
+fn sim_41_cat_d_105v_and_11v_dtbo_cp_headroom_prevents_ovp_collapse() {
+    // 1S 10.5V DTBO (`vbus_ov_thr_mv=10_500`, e.g. PKB110[07]/PLF110[03]) with high external path R:
+    // DT-driven CP_HEADROOM (9280/9350mV) MUST fire BEFORE 10.5V CP OVP trips!
+    let mut sc = SimScenario::base_op13(14, 80_000);
+    sc.model = "PKB110";
+    sc.vbus_ov_thr_override = Some(10_500);
+    sc.cp_ext_r_mohm = 130.0;
+    sc.cp_vbus_ovp_mv = 10_450.0;
+    sc.start_soc = 55.0;
+    sc.cell_capacity_mah = 6000.0;
+    sc.base_r_mohm = 42.0;
+    sc.duration_s = 120.0;
+    sc.svooc_stat =
+        crate::control::parse_svooc_stat("1 1 1 20 73 0 10 0 1 1 435 495 500 0 1 1 80 1");
+    let (_, mut cfg, _) = policy_and_config_for_model("PKB110");
+    cfg.svooc_cv_enable = 1;
+    sc.cfg_override = Some(cfg);
+
+    let rep = run_closed_loop_sim(&sc);
+    assert!(
+        rep.cp_headroom_events >= 1,
+        "10.5V DTBO must proactively fire CP_HEADROOM at 9350mV: {:?}",
+        rep
+    );
+    assert_eq!(
+        rep.cp_ovp_trips, 0,
+        "DT-driven 9350mV CP_HEADROOM must prevent 10.5V CP OVP collapse: {:?}",
+        rep
+    );
+}
+
+#[test]
+fn sim_42_cat_g_qcom_pps_mos_wd_guard_and_ufcs_pr_adapter_limit_voter() {
+    // 1. QCOM coprocessor (`RMX5200`, `soccp_support=true`) PPS sustained 0mA stall:
+    //    `PPS_MOS_WD_GUARD` MUST release at 2600ms, ahead of QCOM `3000ms` `MOS_TIMEOUT`!
+    let mut sc_wd = SimScenario::base_op13(8, 55_000);
+    sc_wd.model = "RMX5200";
+    sc_wd.start_soc = 60.0;
+    sc_wd.duration_s = 30.0;
+    sc_wd.disturbances.push(SimDisturbance {
+        start_s: 10.0,
+        end_s: 20.0,
+        kind: DisturbanceKind::ChargerCurrentCap { cap_bus_ma: 0.0 },
+    });
+    let rep_wd = run_closed_loop_sim(&sc_wd);
+    assert!(
+        rep_wd.pps_mos_wd_guard_events >= 1,
+        "QCOM SOCCP PPS 0mA stall must trigger PPS_MOS_WD_GUARD ahead of 3000ms MOS_TIMEOUT: {:?}",
+        rep_wd
+    );
+
+    // 2. UFCS PR=1 (`PMS110`) dynamically respects `ufcs_base_max` carrying `PR_ADAPTER_LIMIT_VOTER` (3600mA)
+    let mut sc_pr = SimScenario::base_op13(15, 100_000);
+    sc_pr.model = "PMS110";
+    sc_pr.ufcs_base_max = 3600;
+    sc_pr.start_soc = 40.0;
+    sc_pr.duration_s = 40.0;
+    let rep_pr = run_closed_loop_sim(&sc_pr);
+    assert!(
+        rep_pr.peak_bus_ma <= 3650,
+        "UFCS PR=1 must obey PR_ADAPTER_LIMIT_VOTER ceiling (3600mA), got peak={}mA",
+        rep_pr.peak_bus_ma
+    );
+    assert!(rep_pr.saw_ladder_all_rows, "UFCS PR=1 must arm ladder_hook=2 AllRows");
 }

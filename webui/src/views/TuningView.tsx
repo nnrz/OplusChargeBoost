@@ -9,7 +9,7 @@ import { Dialog, DialogContent } from '@/components/arc/dialog/dialog';
 import { useApp } from '@/app-context';
 import SegmentedControl from '@/components/arc/segmented-control/segmented-control';
 import { DraftSwitch, DraftNumber, SwitchRow, LazyPanel } from '@/components/ui/controls';
-import { describeUvStatus, getUvInfo, parseKV, formatCmdError, isCmdOk, formatHhmm, parseHhmmToInt } from '@/lib/parsers';
+import { describeUvStatus, getPolicy, getUvInfo, parseKV, formatCmdError, isCmdOk, formatHhmm, parseHhmmToInt } from '@/lib/parsers';
 
 function TimeField({ field, label }: { field: string; label: string }) {
   const { draft, setField } = useApp();
@@ -150,6 +150,9 @@ export default function TuningView() {
 
   const uv = getUvInfo(status);
   const uvDesc = describeUvStatus(status);
+  const pol = getPolicy(status);
+  const maxTempC = pol.engageMaxTemp / 10;
+  const maxResumeC = Math.max(300, pol.engageMaxTemp - 1) / 10;
   const ufaDisabled = status.CAPS_UFCS_DISABLE === '1';
   const voocDisabled = status.CAPS_VOOC_DISABLE === '1';
   const ppsDisabled = status.CAPS_PPS_DISABLE === '1';
@@ -166,17 +169,17 @@ export default function TuningView() {
 
       <Card title="温控与夜间温控" description="目标平衡温度与高温退回/恢复阈值">
         <div className="numGrid">
-          <DraftNumber field="THERMAL_TARGET" label="目标平衡温度 (THERMAL_TARGET)" min={30} max={49.5} step={0.5} scale={10} unit=" °C" />
+          <DraftNumber field="THERMAL_TARGET" label="目标平衡温度 (THERMAL_TARGET)" min={30} max={maxTempC} step={0.5} scale={10} unit=" °C" />
           <DraftNumber field="DERATE_FLOOR_MA" label="温控降额下限 (DERATE_FLOOR_MA)" min={300} max={2000} step={50} unit=" mA" />
-          <DraftNumber field="ENGAGE_MAX_TEMP" label="退回阈值 MAX_TEMP" min={35} max={49.5} step={0.5} scale={10} unit=" °C" />
-          <DraftNumber field="ENGAGE_RESUME_TEMP" label="恢复阈值 RESUME_TEMP" min={30} max={49.5} step={0.5} scale={10} unit=" °C" />
+          <DraftNumber field="ENGAGE_MAX_TEMP" label="退回阈值 MAX_TEMP" min={35} max={maxTempC} step={0.5} scale={10} unit=" °C" />
+          <DraftNumber field="ENGAGE_RESUME_TEMP" label="恢复阈值 RESUME_TEMP" min={30} max={maxResumeC} step={0.5} scale={10} unit=" °C" />
         </div>
         <div className="subDivider">
           <DraftSwitch field="NIGHT_THERMAL_ENABLE" label="夜间温控开关" description={status.NIGHT_ACTIVE === '1' ? '夜间温控当前生效中' : '在设定时间窗内使用夜间目标温度'} badge={status.NIGHT_ACTIVE === '1' ? '生效中' : undefined} badgeTone="info" />
           <div className="numGrid">
             <TimeField field="NIGHT_THERMAL_START" label="夜间开始时间 (NIGHT_THERMAL_START)" />
             <TimeField field="NIGHT_THERMAL_END" label="夜间结束时间 (NIGHT_THERMAL_END)" />
-            <DraftNumber field="NIGHT_THERMAL_TARGET" label="夜间目标温度 (NIGHT_THERMAL_TARGET)" min={30} max={49.5} step={0.5} scale={10} unit=" °C" />
+            <DraftNumber field="NIGHT_THERMAL_TARGET" label="夜间目标温度 (NIGHT_THERMAL_TARGET)" min={30} max={maxTempC} step={0.5} scale={10} unit=" °C" />
           </div>
         </div>
       </Card>
@@ -246,7 +249,7 @@ export default function TuningView() {
             <DraftNumber field="TERM_COUNT" label="终止确认拍数 TERM_COUNT" min={1} max={20} />
           </div></LazyPanel> },
           { title: '阶梯 / 斜坡 / 采样参数', content: <LazyPanel><div className="numGrid">
-            <DraftNumber field="FULL_HOOK_MAX_TEMP" label="Full Hook 温度上限" min={30} max={49.5} scale={10} step={0.5} unit=" °C" />
+            <DraftNumber field="FULL_HOOK_MAX_TEMP" label="Full Hook 温度上限" min={30} max={maxTempC} scale={10} step={0.5} unit=" °C" />
             <DraftNumber field="LADDER_MV_MARGIN" label="阶梯电压裕量 LADDER_MV_MARGIN" min={1} max={60} unit=" mV" />
             <DraftNumber field="RAMP_COARSE_MA" label="粗调步长 RAMP_COARSE_MA" min={50} max={2000} step={50} unit=" mA" />
             <DraftNumber field="RAMP_COARSE_BELOW_PCT" label="粗调区间 SOC RAMP_COARSE_BELOW_PCT" min={10} max={100} unit=" %" />
@@ -296,4 +299,3 @@ export default function TuningView() {
     </div>
   );
 }
-

@@ -272,13 +272,15 @@ fn is_safe_dt_child_name(name: &str) -> bool {
 
 /// Locate the authoritative `ddrc_strategy` directory under `mms_gauge_dt`.
 ///
-/// Precedence (verified across all 43 audited OPlus silicon-carbon models):
+/// Precedence (mirrors OEM `oplus_get_node_by_type` = `of_get_child_by_name` + parent fallback):
 /// 1. `<mms_gauge>/<battery_type>/ddrc_strategy` (or `ddrc_strategy_0`) when `battery_type` matches;
-///    avoids hitting top-level decoy tables on OnePlus 13 / GT7 Pro / GT8 Pro / Ace 3 Pro / Ace 5 / GT6.
-/// 2. If enabled battery child directories with `ddrc_strategy` exist:
-///    - If `battery_type` is known and mismatches the child node, fail closed (never guess).
+///    avoids hitting top-level tables when a matching battery child exists.
+/// 2. When `battery_type` is known but has no matching child, fall back to top-level
+///    `<mms_gauge>/ddrc_strategy[_0]` if present (e.g. `RMX5200` mixed parent v2 + child v1 DTBO).
+/// 3. If enabled battery child directories with `ddrc_strategy` exist:
+///    - If `battery_type` is known (and no top-level fallback exists), fail closed (never guess).
 ///    - If `battery_type` is absent and >1 children exist, fail closed (`AmbiguousBatteryType`).
-/// 3. Otherwise (37/43 models have no `<battery_type>` child), use `<mms_gauge>/ddrc_strategy`
+/// 4. Otherwise (no `<battery_type>` child), use `<mms_gauge>/ddrc_strategy`
 ///    (or `ddrc_strategy_0`).
 pub fn locate_ddrc_dir(
     mms_gauge_dt: &Path,
@@ -303,7 +305,9 @@ pub fn locate_ddrc_dir(
         None => None,
     };
 
-    // 1. Exact battery_type child
+    // 1. Exact battery_type child (mirrors `of_get_child_by_name(mms_gauge, battery_type)`),
+    //    then parent `<mms_gauge>/ddrc_strategy[_0]` fallback (mirrors `oplus_get_node_by_type`
+    //    returning parent node when child is absent, e.g. RMX5200 mixed parent v2 + child v1 DTBO).
     if let Some(b) = bt {
         let bdir = mms_gauge_dt.join(b);
         if bdir.is_dir() && dt_node_enabled(&bdir) {
@@ -315,6 +319,9 @@ pub fn locate_ddrc_dir(
                     return Ok((cand, b.to_string(), false, dual));
                 }
             }
+        }
+        if let Some((top, dual)) = find_top_level_ddrc(mms_gauge_dt) {
+            return Ok((top, b.to_string(), true, dual));
         }
     }
 
@@ -362,20 +369,27 @@ pub fn locate_ddrc_dir(
         return Ok((cpath.clone(), cname.clone(), false, dual));
     }
 
-    // 3. Top-level `<mms_gauge>/ddrc_strategy[_0]`
-    for sub_name in ["ddrc_strategy", "ddrc_strategy_0"] {
-        let top = mms_gauge_dt.join(sub_name);
-        if top.is_dir() && dt_node_enabled(&top) {
-            let d1 = mms_gauge_dt.join("ddrc_strategy_1");
-            let dual = d1.is_dir() && dt_node_enabled(&d1);
-            return Ok((top, bt.unwrap_or("default").to_string(), true, dual));
-        }
+    // 3. Top-level `<mms_gauge>/ddrc_strategy[_0]` fallback
+    if let Some((top, dual)) = find_top_level_ddrc(mms_gauge_dt) {
+        return Ok((top, bt.unwrap_or("default").to_string(), true, dual));
     }
 
     Err(DtProbeError::Permanent(format!(
         "no ddrc_strategy found under {}",
         mms_gauge_dt.display()
     )))
+}
+
+fn find_top_level_ddrc(mms_gauge_dt: &Path) -> Option<(PathBuf, bool)> {
+    for sub_name in ["ddrc_strategy", "ddrc_strategy_0"] {
+        let top = mms_gauge_dt.join(sub_name);
+        if top.is_dir() && dt_node_enabled(&top) {
+            let d1 = mms_gauge_dt.join("ddrc_strategy_1");
+            let dual = d1.is_dir() && dt_node_enabled(&d1);
+            return Some((top, dual));
+        }
+    }
+    None
 }
 
 fn read_uv_thr_for_node(mms_gauge_dt: &Path, ddrc_dir: &Path) -> Option<CellMv> {

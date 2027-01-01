@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::device::{PlatformCaps, ProtoDisableMode};
 use crate::vot::{self, VoterSelection};
 
-pub const MODULE_VERSION: &str = "v1.0.3";
+pub const MODULE_VERSION: &str = "v1.1.0";
 /// Monotonic kernel module ABI version; must match `OPLUSCHARGEBOOST_KO_ABI` in `src/opluschargeboost.c`.
 /// Bumped whenever hooks/params change so soft-reboot/in-place upgrades hot-replace stale `opluschargeboost.ko`.
 pub const EXPECTED_KO_ABI: i64 = 11;
@@ -1546,7 +1546,6 @@ pub fn clear_kernel_hooks_opts(env: &SysEnv, keep_svooc_init: bool) {
         "svooc_full_hook",
         "svooc_warm_hook",
         "a17_full_guard",
-        "a17_screen_boost",
         "pps_unlock_55w",
         "pps_ibat_target_ma",
     ] {
@@ -1739,8 +1738,10 @@ pub fn parse_votable_status_line(raw: &str) -> VotableStatusLine<'_> {
     }
 }
 
-/// Single-pass parser extracting `(ADAPTER_IMAX_VOTER, BASE_MAX_VOTER)` (`en=1 && v > 0`)
-/// from a `UFCS_CURR/status` snapshot.
+/// Single-pass parser extracting `(ADAPTER_IMAX_VOTER, min(BASE_MAX_VOTER, PR_ADAPTER_LIMIT_VOTER))`
+/// (`en=1 && v > 0`) from a `UFCS_CURR/status` snapshot.
+/// Including `PR_ADAPTER_LIMIT_VOTER` (UFCS PR=1 120s adapter thermal limit) prevents `force_active=1`
+/// from silently masking OEM PR adapter ceilings.
 pub fn parse_ufcs_cap_voters(content: &str) -> (i64, i64) {
     let mut adapter_imax = 0;
     let mut ufcs_base_max = 0;
@@ -1754,8 +1755,12 @@ pub fn parse_ufcs_cap_voters(content: &str) -> (i64, i64) {
             if enabled && val > 0 {
                 if client == "ADAPTER_IMAX_VOTER" {
                     adapter_imax = val;
-                } else if client == "BASE_MAX_VOTER" {
-                    ufcs_base_max = val;
+                } else if client == "BASE_MAX_VOTER" || client == "PR_ADAPTER_LIMIT_VOTER" {
+                    ufcs_base_max = if ufcs_base_max > 0 {
+                        ufcs_base_max.min(val)
+                    } else {
+                        val
+                    };
                 }
             }
         }

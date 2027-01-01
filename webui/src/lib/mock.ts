@@ -43,7 +43,7 @@ export function createMockStatus(route: PreviewRoute = 'voter'): KvMap {
   const d: KvMap = { RESULT: 'ok' };
   for (const k of CFG_KEYS) d['CFG_' + k] = CFG_DEFAULTS[k];
   const base: KvMap = {
-    MOD_VERSION: 'v1.0.3', DEVICE_MODEL: 'PJZ110', DEVICE_PRODUCT: 'OP5943L1', CELL_SERIES: '2',
+    MOD_VERSION: 'v1.1.0', DEVICE_MODEL: 'PJZ110', DEVICE_PRODUCT: 'OP5943L1', CELL_SERIES: '2',
     SVC_PID: '2184', ZW_PID: '2210', CW_PID: '2214', MOD_DISABLED: '0',
     CTL_PHASE: route === 'a17' ? 'a17_direct' : route === 'generic' ? 'generic_cap' : 'engaged',
     ACTIVE_CSV: 'opluschargeboost-run-1767000000.csv', HOOK_LOADED: '1', FULL_HOOK: '1', LADDER_HOOK: '1',

@@ -122,9 +122,10 @@ const NOTE_MAP: Record<string, string> = {
   a17_direct: 'SVOOC 直连限流', a17_hold: '高温释放 · 交还原厂', a17_wait: '直连钩子等待中',
   generic_cap: '通用限流接管', generic_hold: '通用限流高温释放', generic_readonly: '通用只读监控',
   ENGAGE: '开始接管', REENGAGE: '重新接管', 'RE-ENGAGE': '重新接管',
-  CV_ONLY: '进入 CV 只降不升', TIMER_START: '开始 Timer Reset', TIMER_DONE: 'Timer Reset 完成',
+  CV_ONLY: '进入恒压区', TIMER_START: '开始 Timer Reset', TIMER_DONE: 'Timer Reset 完成',
   HIGH_TEMP_RELEASE: '高温退回原厂', HIGH_TEMP_HOLD: '高温保持', HIGH_TEMP_RESUME: '高温恢复',
   LOW_TEMP_RELEASE: '低温退回原厂', BUS_DROP: '掉 5V 释放', FAILSAFE: 'FAILSAFE 过压锁存',
+  PPS_MOS_WD: 'PPS 看门狗释放',
   HARD_RED: '硬红线降流', EMERG: '急降保护', TERMINATE: '满充终止',
   FAILSAFE_BREAKER: '过压熔断交还原厂',
 };
@@ -140,7 +141,13 @@ export function friendlyNote(note: string): string {
   if (mAdsp) return 'ADSP 温控上限 ' + mAdsp[1] + ' mA';
   const mAdj = /adj=(-?\d+)/.exec(raw);
   const mErr = /err=(-?\d+)/.exec(raw);
-  if (mAdj) return '每拍调整 ' + (Number(mAdj[1]) > 0 ? '+' : '') + mAdj[1] + '%';
+  if (mAdj) {
+    const aNum = Number(mAdj[1]);
+    if (aNum === 1) return '升流调节';
+    if (aNum === -1) return '降流调节';
+    if (aNum === 0) return '维持稳定';
+    return '每拍调整 ' + (aNum > 0 ? '+' : '') + aNum + '%';
+  }
   if (mErr) return '电压误差 ' + mErr[1] + ' mV';
   return raw;
 }
@@ -210,7 +217,7 @@ export const PROTO_MAP: Record<string, string> = {
 
 export type PhaseTone = 'success' | 'warning' | 'danger' | 'neutral' | 'info';
 export const VOTER_PHASE_MAP: Record<string, { text: string; tone: PhaseTone }> = {
-  engaged: { text: '模块接管', tone: 'success' }, cv_only: { text: 'CV 只降不升', tone: 'info' },
+  engaged: { text: '模块接管', tone: 'success' }, cv_only: { text: '恒压调节', tone: 'info' },
   adsp_assist: { text: 'ADSP 温控解限', tone: 'success' }, terminated: { text: '满充待拔线', tone: 'success' },
   done_full: { text: '满充待拔线', tone: 'success' }, waiting_plug: { text: '等待插电', tone: 'neutral' },
   boot_delay: { text: '启动缓冲', tone: 'warning' }, hard_red: { text: '红线降流', tone: 'warning' },
@@ -295,7 +302,7 @@ export function describeUvStatus(d: KvMap): { pill: string; desc: string; tone: 
 }
 
 const ERR_MAP: Record<string, string> = {
-  opluschargeboost_not_loaded: 'opluschargeboost 内核模块未加载', invalid_temp_bounds: '高温退回阈值无效：需满足 30°C ≤ 恢复 < 退回 ≤ 49.5°C',
+  opluschargeboost_not_loaded: 'opluschargeboost 内核模块未加载', invalid_temp_bounds: '高温退回阈值无效',
   invalid_value: '参数超出安全校验范围，请检查输入', fv_lt_setpoint: 'FV 节点上限 FV_TARGET 不能小于恒压目标 SETPOINT',
   pps_sp_needs_ladder: '关闭阶梯钩子前，请先将 PPS_SETPOINT 降至安全上限以下', write_failed: '写入配置或节点失败',
   lock_busy: '配置文件正被占用，请稍后重试', not_found: '目标文件不存在', invalid_filename: '无效的记录文件名',
@@ -309,6 +316,16 @@ const ERR_MAP: Record<string, string> = {
 export function formatCmdError(res: { code: number; err?: string } | null, kv: KvMap, fallbackMsg: string): string {
   const code = (kv && (kv.CODE || kv.ERR)) || (res?.err && res.code !== 0 ? res.err : '') || '';
   let base = ERR_MAP[code] || (fallbackMsg + (code ? ': ' + code : '') + (res && res.code !== 0 ? ' (exit=' + res.code + ')' : ''));
+  const pol = getPolicy(kv);
+  if (code === 'invalid_temp_bounds') {
+    base = '高温退回阈值无效：需满足 30°C ≤ 恢复 < 退回 ≤ ' + (pol.engageMaxTemp / 10).toFixed(1) + '°C';
+  }
+  if (code === 'invalid_value' && kv && kv.DETAIL === 'FULL_HOOK_MAX_TEMP') {
+    base = '满充拦截温度需在 30.0 – ' + (pol.engageMaxTemp / 10).toFixed(1) + '°C 范围内';
+  }
+  if (code === 'pps_sp_needs_ladder') {
+    base = '关闭阶梯钩子前，请先将 PPS_SETPOINT 降至 ≤' + pol.ppsValMax + 'mV';
+  }
   if (code === 'timeout' || (res && res.code === -2)) base = '命令执行超时，请稍后重试';
   if (kv.DETAIL) base += ' (' + kv.DETAIL + ')';
   return base;
@@ -351,6 +368,15 @@ export function validateConfBeforeSave(
   }
   if (vals.ENGAGE_RESUME_TEMP >= vals.ENGAGE_MAX_TEMP) return '恢复阈值 RESUME_TEMP 必须小于退回阈值 MAX_TEMP';
   if (vals.ENGAGE_RESUME_TEMP < 300 || vals.ENGAGE_MAX_TEMP > pol.engageMaxTemp) return '温度阈值超出安全范围 (需 30.0°C ≤ 恢复 < 退回 ≤ ' + (pol.engageMaxTemp / 10).toFixed(1) + '°C)';
+  if (vals.THERMAL_TARGET !== undefined && vals.THERMAL_TARGET > pol.engageMaxTemp) {
+    return '目标平衡温度不能大于当前机型上限 ' + (pol.engageMaxTemp / 10).toFixed(1) + '°C';
+  }
+  if (vals.NIGHT_THERMAL_TARGET !== undefined && vals.NIGHT_THERMAL_TARGET > pol.engageMaxTemp) {
+    return '夜间目标温度不能大于当前机型上限 ' + (pol.engageMaxTemp / 10).toFixed(1) + '°C';
+  }
+  if (vals.FULL_HOOK_MAX_TEMP !== undefined && vals.FULL_HOOK_MAX_TEMP > pol.engageMaxTemp) {
+    return '满充拦截温度不能大于当前机型上限 ' + (pol.engageMaxTemp / 10).toFixed(1) + '°C';
+  }
   if (route === 'generic') {
     const cap = vals.GENERIC_CAP_MA;
     if (!(cap === 0 || (cap >= 300 && cap <= 20000))) return 'GENERIC_CAP_MA 通用限流上限需为 0 (关闭) 或 300–20000 mA';
@@ -375,8 +401,8 @@ export function filterLogLines(rawLogs: string, filter: 'all' | 'events' | 'warn
   const lines = String(rawLogs || '').split(/\r?\n/).filter(Boolean);
   const q = search.trim().toLowerCase();
   return lines.filter((l) => {
-    if (filter === 'events' && !/ENGAGE|CAP |CV_ONLY|HIGH_TEMP|TIMER|SVOOC|LADDER|BYPASS|SHELL_INJECT|PLC_|NIGHT_THERMAL|start |RELEASE|RESUME/i.test(l)) return false;
-    if (filter === 'warn' && !/FAILSAFE|HARD_RED|EMERG|BUS_DROP|HIGH_TEMP|ERROR|FAIL|PANIC|WARN|MISSING|REPLUG/i.test(l)) return false;
+    if (filter === 'events' && !/ENGAGE|RE-ENGAGE|CAP |HIGH_TEMP_RELEASE|HIGH_TEMP_HOLD|HIGH_TEMP_BOOT_HOLD|HIGH_TEMP_RESUME|LOW_TEMP_RELEASE|LOW_TEMP_HOLD|LOW_TEMP_RESUME|HIGH_R_MODE|KERNEL_SAFETY|TFG_PROTECT|CP_HEADROOM|HW_TRIP|PPS_MOS_WD|ADSP_VOOC_ASSIST|TIMER_RESET|TR_VERIFY|TR_LATCH|PPS_FLOOR_RELIEF|PPS_UNLOCK_55W|TERMINATE|DONE_FULL_RESUME|WARM_HOOK|FULL_HOOK|LADDER_HOOK|LADDER_MV|PDO_HOOK|SVOOC_FULL_HOOK|SVOOC_WARM_HOOK|PLC_BYPASS|PLC_RESUME|SHELL_INJECT|BYPASS_FORCE_BUCK|BUS_DROP|DROP_RESET|DROP_DECAY|FAILSAFE|HARD_RED|EMERG|PROTO_SWITCH|PROTO_LOST|UFCS_ENABLE|VOOC_ENABLE|PPS_ENABLE|ALL_PROTOCOLS_DISABLED|NIGHT_THERMAL|THERMAL_ANCHOR|THERMAL_RECOVER|ADV_CAPTURE|STOP_AND_CLEAR|CONTROLLER_PANIC|A17_|GENERIC_|start /i.test(l)) return false;
+    if (filter === 'warn' && !/FAILSAFE|HARD_RED|EMERG|CP_HEADROOM|HW_TRIP|PPS_MOS_WD|BUS_DROP|DROP_GATE|drop limit|HIGH_TEMP_RELEASE|HIGH_TEMP_HOLD|HIGH_TEMP_BOOT_HOLD|LOW_TEMP_RELEASE|LOW_TEMP_HOLD|HIGH_R_MODE|IR_DROP_HOLD|KERNEL_SAFETY|TFG_PROTECT|ADSP_VOOC_ASSIST_RELEASE|LADDER_HOOK_DEAD|PPS_UNLOCK_55W_CANARY|ALL_PROTOCOLS_DISABLED|STOP_AND_CLEAR|CONTROLLER_PANIC|PANIC|FAIL|ERROR|MISSING|REPLUG|RELEASE_ALL|CLEANUP|PROTO_LOST|TR_LATCH|SVOOC_TR_LATCH|TIMER_RESET_GRACE_EXPIRED|A17_|GENERIC_/i.test(l)) return false;
     if (q && !l.toLowerCase().includes(q)) return false;
     return true;
   });

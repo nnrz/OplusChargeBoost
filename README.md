@@ -6,7 +6,7 @@
 - **仓库与反馈**：[nnrz/OplusChargeBoost](https://github.com/nnrz/OplusChargeBoost) ｜ [Releases 下载](https://github.com/nnrz/OplusChargeBoost/releases) ｜ [Issues](https://github.com/nnrz/OplusChargeBoost/issues)
 - **上游与引用**：[枫落1911 / aapplle/op13-cvchg](https://github.com/aapplle/op13-cvchg)（原作者项目，GPL-2.0-only）· [ItosEO/COUI-Kit](https://github.com/ItosEO/COUI-Kit)（COUI 设计语言，MPL-2.0）· [uiarc.dev](https://uiarc.dev/license)（Arc UI 免费组件，MIT）
 - **许可**：项目整体 **GPL-2.0-only**（详见 [LICENSE](./LICENSE)）；第三方依赖与上游引用见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
-- **当前版本**：`v1.0.3`（`versionCode=1003`，tag `v1.0.3`）
+- **当前版本**：`v1.1.0`（`versionCode=1010`，tag `v1.1.0`）
 - **模块简介**：全平台通用充电控制——支持 `oplus-votable` 恒压温控加速、5.15 内核 SVOOC 直连限流与标准 `power_supply` 限流/只读监控；搭载 COUI 侧边栏界面、详细信息页、底层机型标识展示、按充电会话记录的充电曲线与多重安全保护。
 
 ## 平台自动路由
@@ -32,13 +32,13 @@
 ## 温控改写加速（独立实现，可选）
 
 - 独立实现的温控改写与功率释放策略（**不含刷新率改写，不依赖任何第三方温控代码**）：通过 bind 挂载伪装 thermal_zone 温度、power_supply/battery 温度与 uevent TEMP，并覆盖改写厂商温控配置（`sys_high_temp_protect_*.xml`、`sys_thermal_control_config*.xml`、`sys_thermal_config.xml`、`devices_config.json`、`QEGA_Config.txt`、`charging_*.txt`）。
-- 三态模式 `THERMAL_REWRITE_MODE`：`0` 关闭 / `1` 仅充电时开启（默认） / `2` 始终开启；真实电池温度达到 `THERMAL_REAL_STOP`（默认 44°C）时自动撤销电池伪装，回落 1°C 恢复。
+- 三态模式 `THERMAL_REWRITE_MODE`：`0` 关闭 / `1` 仅充电时开启（默认） / `2` 始终开启；真实电池温度达到 `THERMAL_REAL_STOP`（默认 44°C）时自动撤销电池伪装，回落 1°C 恢复。真实温区温度不高于伪装目标时不抬高温度，直接解除该温区伪装。
 - A17 直连路线额外支持 **亮屏快充**（`SCREEN_FAST_CHARGE`：`ignore_screen_state` 或 FCC 回写）与 **降流解锁**（`COOL_DOWN_UNLOCK`：`cool_down=0` + 20s 复查 + 失败退避）。
 - 警告：温度伪装会让系统显示温度低于实际温度，存在过热风险；异常发热请将模式设为 `0`。详见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。
 
 ## 界面风格（COUI）
 
-WebUI 采用 COUI（ColorOS 17「凝光视效」）设计语言：`#0080FF` 蓝色强调色、`#F0F1F2` / `#000000` 页面底色、28px 卡片圆角、胶囊控件、玻璃质感侧边栏、分层渐变模糊与卡片高光/按压动效。设计 token 移植自 [ItosEO/COUI-Kit](https://github.com/ItosEO/COUI-Kit)（MPL-2.0）；COUI-Kit 为 Android Jetpack Compose 库，本 WebUI 为 React 实现，仅移植设计语言。
+WebUI 采用 COUI（ColorOS 17「凝光视效」）设计语言：`#0080FF` 蓝色强调色、`#F0F1F2` / `#000000` 页面底色、28px 卡片圆角、胶囊控件、玻璃质感侧边栏、分层渐变模糊与卡片高光/按压动效。折叠屏外屏（窄屏/矮横屏）功能栏自动移到顶部横向，内屏保持侧边导航。设计 token 移植自 [ItosEO/COUI-Kit](https://github.com/ItosEO/COUI-Kit)（MPL-2.0）；COUI-Kit 为 Android Jetpack Compose 库，本 WebUI 为 React 实现，仅移植设计语言。
 
 ## 安装与更新
 

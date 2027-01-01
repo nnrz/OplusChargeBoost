@@ -538,10 +538,11 @@ function NoticeArea({ route, status }: { route: RouteKind; status: KvMap }) {
       {route === 'a17' && <DismissibleNotice id="a17-tip" title="A17 直连限流说明" body="直连模式仅调整 SVOOC 输入电流上限，每 2 秒校准一次；温度超阈值时自动释放交还原厂，低温后恢复。" />}
       {route === 'generic' && <DismissibleNotice id="generic-tip" title="通用限流说明" body="通用模式通过标准 Sysfs 限流节点工作，仅建议在确认节点安全可写时启用限流值。" />}
       {status.NIGHT_ACTIVE === '1' && route === 'voter' && <DismissibleNotice id="night-active" title="夜间温控已生效" body="当前处于夜间温控时间窗内，目标温度按夜间配置执行。" />}
+      {route === 'voter' && status.CTL_PHASE === 'low_temp' && <Alert tone="warning" title="低温保护已接管">当前电池温度过低（&lt;15.0°C），模块已释放强控交还原厂保护，回温至 17.0°C 以上自动恢复接管。</Alert>}
+      {route === 'voter' && status.CTL_PHASE === 'drop_latched' && <Alert tone="warning" title="掉 5V 熔断">本次充电会话连续掉 5V 达到重接管上限，已自动熔断交还原厂，物理拔线重插或冷却后恢复。</Alert>}
     </div>
   );
 }
-
 
 
 

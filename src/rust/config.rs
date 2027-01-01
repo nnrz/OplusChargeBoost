@@ -49,7 +49,9 @@ pub struct Config {
     /// Opt-in runtime 55W PPS unlock for 33W-DTBO SKUs with >= 5A CP hardware (`0`=off, `1`=on).
     pub pps_55w_unlock: u8,
     pub svooc_cap_max: i64,
+    /// Read-only CV-zone & tail-handover SOC threshold (%; does NOT lock upward current recovery).
     pub soc_cv_only: i64,
+    /// Legacy compatibility field retained for parsing older `cvchg.conf` files (no-op in continuous CV).
     pub vbat_cv_only: i64,
     pub setpoint: i64,
     pub pps_setpoint: i64,
@@ -72,11 +74,14 @@ pub struct Config {
     pub timer_reset_pulse_ms: i64,
     pub timer_reset_vbat_margin: i64,
     pub max_reengage: i64,
+    /// Legacy PID gain fields retained solely for backward-compatible `cvchg.conf` parsing (no-op;
+    /// `VoltageCvVoter` uses online DCIR physics feedforward instead).
     pub kp: i64,
     pub ki: i64,
     pub kd: i64,
     pub term_curr: i64,
     pub ramp_coarse_ma: i64,
+    /// Legacy coarse-ramp threshold retained solely for backward-compatible `cvchg.conf` parsing (no-op).
     pub ramp_coarse_below_pct: i64,
     pub term_soc: i64,
     pub term_count: i64,
@@ -1329,8 +1334,8 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          # MAX_REENGAGE={max_reengage}\n\
          \n\
          # ---- 恒压目标与过压保护（单芯 mV；本机拓扑 {series_str}，标定 FV={fv_def}mV，无钩子 PPS 安全钳位={pps_clamp}mV）----\n\
+         # SOC_CV_ONLY: 恒压区遥测与 30s 尾段交接电量门限（仅用于状态标注与尾段兜底，不锁死升流恢复）\n\
          SOC_CV_ONLY={soc_cv_only}\n\
-         VBAT_CV_ONLY={vbat_cv_only}\n\
          SETPOINT={setpoint}\n\
          # 三方 PPS 目标（开启 LADDER_HOOK_ENABLE=1 时可达 {pps_setpoint}mV；关闭时校验上限 <={pps_val_max}mV，自动清洗钳位 {pps_clamp}mV）\n\
          PPS_SETPOINT={pps_setpoint}\n\
@@ -1362,15 +1367,11 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          # TIMER_RESET_PULSE_MS={timer_reset_pulse_ms}\n\
          # TIMER_RESET_VBAT_MARGIN={timer_reset_vbat_margin}\n\
          \n\
-         # ---- 起始粗调爬升 ----\n\
-         # 目标电流低于 cap 的 RAMP_COARSE_BELOW_PCT% 且端压低于预警区时走粗调爬升（远低压全速 RAMP_COARSE_MA，接近预警区自动收半步）。\n\
+         # ---- 深度恒流粗调爬升 ----\n\
+         # 端压远低于预警区且未触发高内阻/低温限制时走深度恒流粗调爬升（步长上限 RAMP_COARSE_MA，0=关闭深度粗调）。\n\
          # RAMP_COARSE_MA={ramp_coarse_ma}\n\
-         # RAMP_COARSE_BELOW_PCT={ramp_coarse_below_pct}\n\
          \n\
-         # ---- 进阶控制参数（PID / 满充终止 / 底层频率 / 拓扑）----\n\
-         # KP={kp}\n\
-         # KI={ki}\n\
-         # KD={kd}\n\
+         # ---- 满充终止、底层采样频率与拓扑 ----\n\
          # TERM_CURR={term_curr}\n\
          # TERM_SOC={term_soc}\n\
          # TERM_COUNT={term_count}\n\
@@ -1437,7 +1438,6 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         fv_def = policy.fv_default.0,
         pps_clamp = policy.pps_no_ladder_clamp.0,
         soc_cv_only = cfg.soc_cv_only,
-        vbat_cv_only = cfg.vbat_cv_only,
         setpoint = cfg.setpoint,
         pps_setpoint = cfg.pps_setpoint,
         pps_val_max = pps_val_max,
@@ -1460,10 +1460,6 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         timer_reset_pulse_ms = cfg.timer_reset_pulse_ms,
         timer_reset_vbat_margin = cfg.timer_reset_vbat_margin,
         ramp_coarse_ma = cfg.ramp_coarse_ma,
-        ramp_coarse_below_pct = cfg.ramp_coarse_below_pct,
-        kp = cfg.kp,
-        ki = cfg.ki,
-        kd = cfg.kd,
         term_curr = cfg.term_curr,
         term_soc = cfg.term_soc,
         term_count = cfg.term_count,
