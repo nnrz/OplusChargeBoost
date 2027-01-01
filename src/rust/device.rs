@@ -451,7 +451,15 @@ pub struct DevicePolicy {
     pub pps_55w_unlockable: bool,
     pub vooc_max_w: i64,
     pub over_high_temp: Temp01C,
+    pub ufcs_over_high_temp: Temp01C,
+    pub pps_over_high_temp: Temp01C,
     pub warm_target_temp: Temp01C,
+    /// Stock wired VBUS OVP threshold (mV) from DT `oplus_spec,vbus_ov_thr_mv` (default `11000`).
+    pub vbus_ov_thr_mv: i64,
+    /// DT `oplus,vooc/oplus,vooc_curr_table_type` (`2`=svooc_2_0 2S, `3`=cp_curr_table/2 1S).
+    pub vooc_curr_table_type: Option<u32>,
+    /// True when DT declares `oplus,soccp_support` (QCOM 6.12+ RV32 SOCCP coprocessor).
+    pub soccp_support: bool,
     pub uv_policy: Option<crate::uv_unlock::UvPolicy>,
 }
 
@@ -542,7 +550,10 @@ impl DevicePolicy {
         };
 
         let over_high = dt_cal.over_high_temp.unwrap_or(510);
+        let ufcs_over_high = dt_cal.ufcs_over_high_temp.unwrap_or(over_high);
+        let pps_over_high = dt_cal.pps_over_high_temp.unwrap_or(over_high);
         let warm_target = (over_high - 5).min(MAX_SAFE_TEMP_01C);
+        let vbus_ov_thr_mv = dt_cal.vbus_ov_thr_mv.unwrap_or(11_000);
         let uv_policy = crate::uv_unlock::probe_uv_policy(env);
         let pps_cp_max_ma = dt_cal.pps_cp_max_ma;
         let pps_55w_unlockable = pps_cap_max < 5000
@@ -585,7 +596,12 @@ impl DevicePolicy {
             pps_55w_unlockable,
             vooc_max_w,
             over_high_temp: Temp01C(over_high),
+            ufcs_over_high_temp: Temp01C(ufcs_over_high),
+            pps_over_high_temp: Temp01C(pps_over_high),
             warm_target_temp: Temp01C(warm_target),
+            vbus_ov_thr_mv,
+            vooc_curr_table_type: dt_cal.vooc_curr_table_type,
+            soccp_support: dt_cal.soccp_support,
             uv_policy,
         }
     }
@@ -641,6 +657,34 @@ impl DevicePolicy {
             15 => self.ufcs_no_ladder_clamp,
             _ => self.pps_no_ladder_clamp,
         }
+    }
+
+    /// Per-protocol DT `OVER_HIGH` threshold (0.1°C), falling back to conservative `over_high_temp`.
+    pub const fn over_high_temp_for_proto(&self, chgtype: i64) -> Temp01C {
+        match chgtype {
+            15 => self.ufcs_over_high_temp,
+            8 => self.pps_over_high_temp,
+            _ => self.over_high_temp,
+        }
+    }
+
+    /// DT-driven 11V direct-charge CP VBUS headroom bounds `(vbus_warn_mv, vbus_soft_max_mv)`:
+    /// `vbus_ov = 11000/13000 -> (9780, 9850)` (preserving fixed ~10.0V CP OVP margin);
+    /// `vbus_ov = 10500` (e.g. PKB110[07]/PLF110[03]) -> `(9280, 9350)`.
+    pub const fn cp_vbus_headroom_bounds(&self) -> (i64, i64) {
+        let raw_cut = if self.vbus_ov_thr_mv >= 9500 {
+            self.vbus_ov_thr_mv - 1150
+        } else {
+            9850
+        };
+        let cut = if raw_cut > 9850 {
+            9850
+        } else if raw_cut < 8800 {
+            8800
+        } else {
+            raw_cut
+        };
+        (cut - 70, cut)
     }
 
     /// Verify strict cross-device voltage protection hierarchy:
@@ -792,7 +836,7 @@ pub fn detect_voocphy_mode(env: &SysEnv) -> (bool, bool) {
     if let Some(v) = cached_dt_voocphy_support(env) {
         return (v == 2 || v == 3, v == 1);
     }
-    if let Some(st) = crate::control::thresholds::read_svooc_stat(env) {
+    if let Some(st) = crate::control::read_svooc_stat(env) {
         if st.curr_ok && st.ap_seen > 0 {
             return (true, false);
         }
@@ -857,6 +901,7 @@ pub fn probe_cell_series_from_dt(env: &SysEnv) -> Option<(u8, PathBuf)> {
             .map(|v| (v as u8, p.to_path_buf()))
     };
     for rel in [
+        "soc/pmic-glink/qcom,battery_charger/oplus,batt_num",
         "soc/qcom,pmic_glink/qcom,battery_charger/oplus,batt_num",
         "soc/oplus_chg/oplus,batt_num",
         "oplus_chg/oplus,batt_num",
@@ -869,11 +914,12 @@ pub fn probe_cell_series_from_dt(env: &SysEnv) -> Option<(u8, PathBuf)> {
         }
     }
     if env.dt_root.is_dir() {
-        if let Some(res) = find_dt_prop_matching(&env.dt_root, "oplus,batt_num", 5, &parse_series) {
+        if let Some(res) = find_dt_prop_matching(&env.dt_root, "oplus,batt_num", 6, &parse_series) {
             return Some(res);
         }
     }
     for rel in [
+        "soc/pmic-glink/qcom,battery_charger/qcom,vbatt_num",
         "soc/qcom,pmic_glink/qcom,battery_charger/qcom,vbatt_num",
         "soc/oplus_chg/qcom,vbatt_num",
         "oplus_chg/qcom,vbatt_num",
@@ -886,7 +932,7 @@ pub fn probe_cell_series_from_dt(env: &SysEnv) -> Option<(u8, PathBuf)> {
         }
     }
     if env.dt_root.is_dir() {
-        return find_dt_prop_matching(&env.dt_root, "qcom,vbatt_num", 5, &parse_series);
+        return find_dt_prop_matching(&env.dt_root, "qcom,vbatt_num", 6, &parse_series);
     }
     None
 }
@@ -902,6 +948,11 @@ pub struct DtChgCal {
     pub pps_cp_max_ma: Option<i64>,
     pub vooc_max_w: Option<i64>,
     pub over_high_temp: Option<i64>,
+    pub ufcs_over_high_temp: Option<i64>,
+    pub pps_over_high_temp: Option<i64>,
+    pub vbus_ov_thr_mv: Option<i64>,
+    pub vooc_curr_table_type: Option<u32>,
+    pub soccp_support: bool,
 }
 
 impl DtChgCal {
@@ -914,7 +965,55 @@ impl DtChgCal {
             || self.pps_cp_max_ma.is_some()
             || self.vooc_max_w.is_some()
             || self.over_high_temp.is_some()
+            || self.ufcs_over_high_temp.is_some()
+            || self.pps_over_high_temp.is_some()
+            || self.vbus_ov_thr_mv.is_some()
+            || self.vooc_curr_table_type.is_some()
+            || self.soccp_support
     }
+}
+
+fn read_dt_battery_type(env: &SysEnv) -> Option<String> {
+    let raw = read_trimmed(&env.batt_dir.join("battery_type"))?;
+    let s = raw.trim();
+    if s.is_empty()
+        || s == "."
+        || s == ".."
+        || s.contains('/')
+        || s.contains('\\')
+        || s.contains('\0')
+    {
+        return None;
+    }
+    Some(s.to_string())
+}
+
+fn probe_dt_node_prop<T, F: Fn(&Path) -> Option<T>>(
+    dt_root: &Path,
+    node_rels: &[&str],
+    btype: Option<&str>,
+    prop_rel: &str,
+    parse: &F,
+) -> Option<T> {
+    if let Some(bt) = btype {
+        for node_rel in node_rels {
+            let cand = dt_root.join(node_rel).join(bt).join(prop_rel);
+            if cand.is_file() && dt_path_enabled(dt_root, &cand) {
+                if let Some(v) = parse(&cand) {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    for node_rel in node_rels {
+        let cand = dt_root.join(node_rel).join(prop_rel);
+        if cand.is_file() && dt_path_enabled(dt_root, &cand) {
+            if let Some(v) = parse(&cand) {
+                return Some(v);
+            }
+        }
+    }
+    None
 }
 
 fn parse_fdt_u32_be_vec(path: &Path) -> Option<Vec<u32>> {
@@ -929,33 +1028,30 @@ fn parse_fdt_u32_be_vec(path: &Path) -> Option<Vec<u32>> {
     Some(out)
 }
 
-fn probe_dt_u32_with_fastpaths(
-    env: &SysEnv,
-    fast_rels: &[&str],
-    prop_name: &str,
+struct DtU32Query<'a> {
+    node_rels: &'a [&'a str],
+    prop_name: &'a str,
     min_val: i64,
     max_val: i64,
     parent_filter: Option<fn(&Path) -> bool>,
-) -> Option<i64> {
+}
+
+fn probe_dt_u32_with_btype(env: &SysEnv, btype: Option<&str>, q: &DtU32Query<'_>) -> Option<i64> {
     let parse_in_range = |p: &Path| -> Option<i64> {
-        if let Some(f) = parent_filter {
+        if let Some(f) = q.parent_filter {
             if !f(p) {
                 return None;
             }
         }
         let v = parse_fdt_u32_be(p)? as i64;
-        (min_val..=max_val).contains(&v).then_some(v)
+        (q.min_val..=q.max_val).contains(&v).then_some(v)
     };
-    for rel in fast_rels {
-        let cand = env.dt_root.join(rel);
-        if cand.is_file() && dt_path_enabled(&env.dt_root, &cand) {
-            if let Some(v) = parse_in_range(&cand) {
-                return Some(v);
-            }
-        }
+    if let Some(v) = probe_dt_node_prop(&env.dt_root, q.node_rels, btype, q.prop_name, &parse_in_range)
+    {
+        return Some(v);
     }
     if env.dt_root.is_dir() {
-        return find_dt_prop_matching(&env.dt_root, prop_name, 5, &parse_in_range);
+        return find_dt_prop_matching(&env.dt_root, q.prop_name, 5, &parse_in_range);
     }
     None
 }
@@ -1021,23 +1117,60 @@ fn parse_pps_third_nh_last_vbat(p: &Path) -> Option<i64> {
     (4200..=4650).contains(&last_vbat).then_some(last_vbat)
 }
 
-fn parse_strategy_over_high_temp(p: &Path) -> Option<i64> {
-    let parent = p.parent()?.file_name()?.to_str()?;
-    if !matches!(
-        parent,
-        "ufcs_charge_third_strategy"
-            | "ufcs_charge_oplus_strategy"
-            | "pps_charge_third_strategy"
-            | "pps_charge_oplus_strategy"
-    ) {
-        return None;
-    }
+fn parse_temp_range_tail(p: &Path) -> Option<i64> {
     let arr = parse_fdt_u32_be_vec(p)?;
     if arr.len() < 3 {
         return None;
     }
     let hi = *arr.last()? as i64;
     (480..=560).contains(&hi).then_some(hi)
+}
+
+fn parse_ufcs_strategy_over_high_temp(p: &Path) -> Option<i64> {
+    let parent = p.parent()?.file_name()?.to_str()?;
+    if !matches!(
+        parent,
+        "ufcs_charge_third_strategy" | "ufcs_charge_oplus_strategy"
+    ) {
+        return None;
+    }
+    parse_temp_range_tail(p)
+}
+
+fn parse_pps_strategy_over_high_temp(p: &Path) -> Option<i64> {
+    let parent = p.parent()?.file_name()?.to_str()?;
+    if !matches!(
+        parent,
+        "pps_charge_third_strategy" | "pps_charge_oplus_strategy"
+    ) {
+        return None;
+    }
+    parse_temp_range_tail(p)
+}
+
+fn parse_vbus_ov_thr_mv(p: &Path) -> Option<i64> {
+    parse_fdt_u32_be_vec(p)?
+        .into_iter()
+        .map(|v| v as i64)
+        .filter(|&v| (9500..=22_000).contains(&v))
+        .min()
+}
+
+fn probe_soccp_support_from_dt(dt_root: &Path) -> bool {
+    for rel in [
+        "soc/pmic-glink/qcom,battery_charger/oplus,soccp_support",
+        "soc/qcom,pmic_glink/qcom,battery_charger/oplus,soccp_support",
+        "soc/oplus_chg/oplus,soccp_support",
+    ] {
+        let cand = dt_root.join(rel);
+        if cand.is_file() && dt_path_enabled(dt_root, &cand) {
+            return true;
+        }
+    }
+    find_dt_prop_matching(dt_root, "oplus,soccp_support", 5, &|p: &Path| {
+        p.is_file().then_some(true)
+    })
+    .unwrap_or(false)
 }
 
 fn collect_cp_input_max_by_phandle(
@@ -1128,144 +1261,211 @@ fn probe_pps_cp_max_ma(dt_root: &Path) -> Option<i64> {
     (1000..=30_000).contains(&sum_ma).then_some(sum_ma)
 }
 
-/// Probe DT stock charging voltage, current, rated SVOOC power & OVER_HIGH thresholds (enabled nodes only):
-/// - `oplus,ufcs_charge/oplus,ufcs_full_normal_sw_vbat` (`4200..=4650` mV)
-/// - `oplus,pps_charge/oplus,pps_full_normal_sw_vbat_third` (fallback `oplus,pps_full_normal_sw_vbat`, `4200..=4650` mV)
-/// - `pps_charge_third_strategy/*/strategy_temp_normal_high` last-row `target_vbat` (`4200..=4650` mV)
-/// - `*ufcs*/oplus,curr_max_ma` (`2000..=15000` mA) & `*pps*/oplus,curr_max_ma` (`2000..=10000` mA)
-/// - `oplus,vooc_power_max_w` (`15..=300` W)
-/// - `ufcs_charge_*_strategy/oplus,temp_range` last element (`480..=560` in 0.1°C)
+/// Probe DT stock charging voltage, current, rated SVOOC power, VBUS OVP, VOOC current table
+/// type, SOCCP presence & per-protocol OVER_HIGH thresholds (enabled nodes only, honoring
+/// `<battery_type>` child overrides mirroring OEM `oplus_get_node_by_type`).
 pub fn probe_dt_chg_cal(env: &SysEnv) -> DtChgCal {
     if !env.dt_root.is_dir() {
         return DtChgCal::default();
     }
-    let ufcs_sw_vbat = probe_dt_u32_with_fastpaths(
+    let btype_owned = read_dt_battery_type(env);
+    let btype = btype_owned.as_deref();
+
+    const UFCS_NODES: &[&str] = &[
+        "soc/oplus,ufcs_charge",
+        "oplus,ufcs_charge",
+        "soc/oplus_chg/oplus,ufcs_charge",
+    ];
+    const PPS_NODES: &[&str] = &[
+        "soc/oplus,pps_charge",
+        "oplus,pps_charge",
+        "soc/oplus_chg/oplus,pps_charge",
+    ];
+    const VOOC_NODES: &[&str] = &[
+        "soc/oplus,vooc",
+        "oplus,vooc",
+        "soc/oplus_chg",
+        "soc/oplus,chg_comm",
+    ];
+    const WIRED_NODES: &[&str] = &[
+        "soc/oplus,wired",
+        "oplus,wired",
+        "soc/oplus_chg/oplus,wired",
+    ];
+
+    let ufcs_sw_vbat = probe_dt_u32_with_btype(
         env,
-        &[
-            "soc/oplus,ufcs_charge/oplus,ufcs_full_normal_sw_vbat",
-            "oplus,ufcs_charge/oplus,ufcs_full_normal_sw_vbat",
-            "soc/oplus_chg/oplus,ufcs_charge/oplus,ufcs_full_normal_sw_vbat",
-        ],
-        "oplus,ufcs_full_normal_sw_vbat",
-        4200,
-        4650,
-        None,
+        btype,
+        &DtU32Query {
+            node_rels: UFCS_NODES,
+            prop_name: "oplus,ufcs_full_normal_sw_vbat",
+            min_val: 4200,
+            max_val: 4650,
+            parent_filter: None,
+        },
     );
-    let pps_sw_vbat = probe_dt_u32_with_fastpaths(
+    let pps_sw_vbat = probe_dt_u32_with_btype(
         env,
-        &[
-            "soc/oplus,pps_charge/oplus,pps_full_normal_sw_vbat_third",
-            "oplus,pps_charge/oplus,pps_full_normal_sw_vbat_third",
-            "soc/oplus_chg/oplus,pps_charge/oplus,pps_full_normal_sw_vbat_third",
-        ],
-        "oplus,pps_full_normal_sw_vbat_third",
-        4200,
-        4650,
-        None,
+        btype,
+        &DtU32Query {
+            node_rels: PPS_NODES,
+            prop_name: "oplus,pps_full_normal_sw_vbat_third",
+            min_val: 4200,
+            max_val: 4650,
+            parent_filter: None,
+        },
     )
     .or_else(|| {
-        probe_dt_u32_with_fastpaths(
+        probe_dt_u32_with_btype(
             env,
-            &[
-                "soc/oplus,pps_charge/oplus,pps_full_normal_sw_vbat",
-                "oplus,pps_charge/oplus,pps_full_normal_sw_vbat",
-                "soc/oplus_chg/oplus,pps_charge/oplus,pps_full_normal_sw_vbat",
-            ],
-            "oplus,pps_full_normal_sw_vbat",
-            4200,
-            4650,
-            None,
+            btype,
+            &DtU32Query {
+                node_rels: PPS_NODES,
+                prop_name: "oplus,pps_full_normal_sw_vbat",
+                min_val: 4200,
+                max_val: 4650,
+                parent_filter: None,
+            },
         )
     });
 
-    let mut pps_third_nh_vbat = None;
-    for rel in [
-        "soc/oplus,pps_charge/pps_charge_third_strategy/strategy_soc_range_min/strategy_temp_normal_high",
-        "oplus,pps_charge/pps_charge_third_strategy/strategy_soc_range_min/strategy_temp_normal_high",
-        "soc/oplus_chg/oplus,pps_charge/pps_charge_third_strategy/strategy_soc_range_min/strategy_temp_normal_high",
-    ] {
-        let cand = env.dt_root.join(rel);
-        if cand.is_file() && dt_path_enabled(&env.dt_root, &cand) {
-            if let Some(v) = parse_pps_third_nh_last_vbat(&cand) {
-                pps_third_nh_vbat = Some(v);
-                break;
-            }
-        }
-    }
-    if pps_third_nh_vbat.is_none() {
-        pps_third_nh_vbat = find_dt_prop_matching(
+    let pps_third_nh_vbat = probe_dt_node_prop(
+        &env.dt_root,
+        PPS_NODES,
+        btype,
+        "pps_charge_third_strategy/strategy_soc_range_min/strategy_temp_normal_high",
+        &parse_pps_third_nh_last_vbat,
+    )
+    .or_else(|| {
+        find_dt_prop_matching(
             &env.dt_root,
             "strategy_temp_normal_high",
             6,
             &parse_pps_third_nh_last_vbat,
-        );
-    }
+        )
+    });
 
-    let ufcs_curr_max_ma = probe_dt_u32_with_fastpaths(
+    let ufcs_curr_max_ma = probe_dt_u32_with_btype(
         env,
-        &[
-            "soc/oplus,ufcs_charge/oplus,curr_max_ma",
-            "oplus,ufcs_charge/oplus,curr_max_ma",
-            "soc/oplus_chg/oplus,ufcs_charge/oplus,curr_max_ma",
-        ],
-        "oplus,curr_max_ma",
-        2000,
-        15_000,
-        Some(is_ufcs_dt_prop),
+        btype,
+        &DtU32Query {
+            node_rels: UFCS_NODES,
+            prop_name: "oplus,curr_max_ma",
+            min_val: 2000,
+            max_val: 15_000,
+            parent_filter: Some(is_ufcs_dt_prop),
+        },
     );
-    let pps_curr_max_ma = probe_dt_u32_with_fastpaths(
+    let pps_curr_max_ma = probe_dt_u32_with_btype(
         env,
-        &[
-            "soc/oplus,pps_charge/oplus,curr_max_ma",
-            "oplus,pps_charge/oplus,curr_max_ma",
-            "soc/oplus_chg/oplus,pps_charge/oplus,curr_max_ma",
-        ],
-        "oplus,curr_max_ma",
-        2000,
-        10_000,
-        Some(is_pps_dt_prop),
+        btype,
+        &DtU32Query {
+            node_rels: PPS_NODES,
+            prop_name: "oplus,curr_max_ma",
+            min_val: 2000,
+            max_val: 10_000,
+            parent_filter: Some(is_pps_dt_prop),
+        },
     );
-    let vooc_max_w = probe_dt_u32_with_fastpaths(
+    let vooc_max_w = probe_dt_u32_with_btype(
         env,
-        &[
-            "soc/oplus,vooc/oplus,vooc_power_max_w",
-            "oplus,vooc/oplus,vooc_power_max_w",
-            "soc/oplus_chg/oplus,vooc_power_max_w",
-            "soc/oplus,chg_comm/oplus,vooc_power_max_w",
-        ],
-        "oplus,vooc_power_max_w",
-        15,
-        300,
-        None,
+        btype,
+        &DtU32Query {
+            node_rels: VOOC_NODES,
+            prop_name: "oplus,vooc_power_max_w",
+            min_val: 15,
+            max_val: 300,
+            parent_filter: None,
+        },
     );
+    let vooc_curr_table_type = probe_dt_u32_with_btype(
+        env,
+        btype,
+        &DtU32Query {
+            node_rels: &["soc/oplus,vooc", "oplus,vooc", "soc/oplus_chg/oplus,vooc"],
+            prop_name: "oplus,vooc_curr_table_type",
+            min_val: 1,
+            max_val: 4,
+            parent_filter: None,
+        },
+    )
+    .map(|v| v as u32);
 
-    let mut over_high_temp = None;
-    for rel in [
-        "soc/oplus,ufcs_charge/ufcs_charge_third_strategy/oplus,temp_range",
-        "oplus,ufcs_charge/ufcs_charge_third_strategy/oplus,temp_range",
-        "soc/oplus,ufcs_charge/ufcs_charge_oplus_strategy/oplus,temp_range",
-        "oplus,ufcs_charge/ufcs_charge_oplus_strategy/oplus,temp_range",
-        "soc/oplus,pps_charge/pps_charge_third_strategy/oplus,temp_range",
-        "oplus,pps_charge/pps_charge_third_strategy/oplus,temp_range",
+    let vbus_ov_thr_mv = probe_dt_node_prop(
+        &env.dt_root,
+        WIRED_NODES,
+        btype,
+        "oplus_spec,vbus_ov_thr_mv",
+        &parse_vbus_ov_thr_mv,
+    )
+    .or_else(|| {
+        find_dt_prop_matching(
+            &env.dt_root,
+            "oplus_spec,vbus_ov_thr_mv",
+            5,
+            &parse_vbus_ov_thr_mv,
+        )
+    });
+
+    // Probe per-protocol OVER_HIGH (`<battery_type>` child beats parent per strategy; take
+    // conservative minimum across third/oplus strategies and across UFCS vs PPS for `over_high_temp`).
+    let mut ufcs_over_high_temp: Option<i64> = None;
+    for strat in [
+        "ufcs_charge_third_strategy/oplus,temp_range",
+        "ufcs_charge_oplus_strategy/oplus,temp_range",
     ] {
-        let cand = env.dt_root.join(rel);
-        if cand.is_file() && dt_path_enabled(&env.dt_root, &cand) {
-            if let Some(v) = parse_strategy_over_high_temp(&cand) {
-                over_high_temp = Some(v);
-                break;
-            }
+        if let Some(v) = probe_dt_node_prop(
+            &env.dt_root,
+            UFCS_NODES,
+            btype,
+            strat,
+            &parse_ufcs_strategy_over_high_temp,
+        ) {
+            ufcs_over_high_temp = Some(ufcs_over_high_temp.map_or(v, |prev| prev.min(v)));
         }
     }
-    if over_high_temp.is_none() {
-        over_high_temp = find_dt_prop_matching(
+    if ufcs_over_high_temp.is_none() {
+        ufcs_over_high_temp = find_dt_prop_matching(
             &env.dt_root,
             "oplus,temp_range",
             6,
-            &parse_strategy_over_high_temp,
+            &parse_ufcs_strategy_over_high_temp,
         );
     }
 
+    let mut pps_over_high_temp: Option<i64> = None;
+    for strat in [
+        "pps_charge_third_strategy/oplus,temp_range",
+        "pps_charge_oplus_strategy/oplus,temp_range",
+    ] {
+        if let Some(v) = probe_dt_node_prop(
+            &env.dt_root,
+            PPS_NODES,
+            btype,
+            strat,
+            &parse_pps_strategy_over_high_temp,
+        ) {
+            pps_over_high_temp = Some(pps_over_high_temp.map_or(v, |prev| prev.min(v)));
+        }
+    }
+    if pps_over_high_temp.is_none() {
+        pps_over_high_temp = find_dt_prop_matching(
+            &env.dt_root,
+            "oplus,temp_range",
+            6,
+            &parse_pps_strategy_over_high_temp,
+        );
+    }
+
+    let over_high_temp = match (ufcs_over_high_temp, pps_over_high_temp) {
+        (Some(u), Some(p)) => Some(u.min(p)),
+        (Some(u), None) => Some(u),
+        (None, Some(p)) => Some(p),
+        (None, None) => None,
+    };
+
     let pps_cp_max_ma = probe_pps_cp_max_ma(&env.dt_root);
+    let soccp_support = probe_soccp_support_from_dt(&env.dt_root);
 
     DtChgCal {
         ufcs_sw_vbat,
@@ -1276,6 +1476,11 @@ pub fn probe_dt_chg_cal(env: &SysEnv) -> DtChgCal {
         pps_cp_max_ma,
         vooc_max_w,
         over_high_temp,
+        ufcs_over_high_temp,
+        pps_over_high_temp,
+        vbus_ov_thr_mv,
+        vooc_curr_table_type,
+        soccp_support,
     }
 }
 
@@ -1283,6 +1488,7 @@ fn parse_dt_chg_cal_cache(raw: &str) -> Option<DtChgCal> {
     let mut cal = DtChgCal::default();
     let mut seen_any_key = false;
     let mut seen_pps_cp_key = false;
+    let mut seen_vbus_ov_key = false;
     for tok in raw.split_whitespace() {
         let Some((k, v)) = tok.split_once('=') else {
             continue;
@@ -1340,10 +1546,39 @@ fn parse_dt_chg_cal_cache(raw: &str) -> Option<DtChgCal> {
                     cal.over_high_temp = Some(n);
                 }
             }
+            "ufcs_hi" => {
+                seen_any_key = true;
+                if (480..=560).contains(&n) {
+                    cal.ufcs_over_high_temp = Some(n);
+                }
+            }
+            "pps_hi" => {
+                seen_any_key = true;
+                if (480..=560).contains(&n) {
+                    cal.pps_over_high_temp = Some(n);
+                }
+            }
+            "vbus_ov" => {
+                seen_any_key = true;
+                seen_vbus_ov_key = true;
+                if (9500..=22_000).contains(&n) {
+                    cal.vbus_ov_thr_mv = Some(n);
+                }
+            }
+            "vooc_tbl" => {
+                seen_any_key = true;
+                if (1..=4).contains(&n) {
+                    cal.vooc_curr_table_type = Some(n as u32);
+                }
+            }
+            "soccp" => {
+                seen_any_key = true;
+                cal.soccp_support = n == 1;
+            }
             _ => {}
         }
     }
-    (seen_any_key && seen_pps_cp_key).then_some(cal)
+    (seen_any_key && seen_pps_cp_key && seen_vbus_ov_key).then_some(cal)
 }
 
 fn cached_dt_chg_cal(env: &SysEnv) -> DtChgCal {
@@ -1358,7 +1593,7 @@ fn cached_dt_chg_cal(env: &SysEnv) -> DtChgCal {
     }
     let cal = probe_dt_chg_cal(env);
     let line = format!(
-        "ufcs_sw={} pps_sw={} pps_nh={} ufcs_ma={} pps_ma={} pps_cp_ma={} vooc_w={} over_hi={}\n",
+        "ufcs_sw={} pps_sw={} pps_nh={} ufcs_ma={} pps_ma={} pps_cp_ma={} vooc_w={} over_hi={} ufcs_hi={} pps_hi={} vbus_ov={} vooc_tbl={} soccp={}\n",
         cal.ufcs_sw_vbat.unwrap_or(0),
         cal.pps_sw_vbat.unwrap_or(0),
         cal.pps_third_nh_vbat.unwrap_or(0),
@@ -1366,7 +1601,12 @@ fn cached_dt_chg_cal(env: &SysEnv) -> DtChgCal {
         cal.pps_curr_max_ma.unwrap_or(0),
         cal.pps_cp_max_ma.unwrap_or(0),
         cal.vooc_max_w.unwrap_or(0),
-        cal.over_high_temp.unwrap_or(0)
+        cal.over_high_temp.unwrap_or(0),
+        cal.ufcs_over_high_temp.unwrap_or(0),
+        cal.pps_over_high_temp.unwrap_or(0),
+        cal.vbus_ov_thr_mv.unwrap_or(0),
+        cal.vooc_curr_table_type.unwrap_or(0),
+        u8::from(cal.soccp_support)
     );
     let _ = write_atomic(&cache, &line, 0o644, false);
     cal
@@ -2109,6 +2349,24 @@ pub fn run_recon(env: &SysEnv) -> String {
     if let Some(hi) = dt_cal.over_high_temp {
         out.push_str(&format!("dt_over_high_temp={}\n", hi));
     }
+    if let Some(hi) = dt_cal.ufcs_over_high_temp {
+        out.push_str(&format!("dt_ufcs_over_high_temp={}\n", hi));
+    }
+    if let Some(hi) = dt_cal.pps_over_high_temp {
+        out.push_str(&format!("dt_pps_over_high_temp={}\n", hi));
+    }
+    if let Some(ov) = dt_cal.vbus_ov_thr_mv {
+        out.push_str(&format!("dt_vbus_ov_thr_mv={}\n", ov));
+    }
+    let (cp_warn, cp_cut) = dev.cp_vbus_headroom_bounds();
+    out.push_str(&format!(
+        "cp_vbus_headroom_mv={}/{}\n",
+        cp_warn, cp_cut
+    ));
+    if let Some(tbl) = dev.vooc_curr_table_type {
+        out.push_str(&format!("dt_vooc_curr_table_type={}\n", tbl));
+    }
+    out.push_str(&format!("dt_soccp_support={}\n", u8::from(dev.soccp_support)));
     out.push_str(&format!(
         "voocphy_support={}\n",
         probe_voocphy_support_from_dt(env)
@@ -2167,13 +2425,15 @@ pub fn run_recon(env: &SysEnv) -> String {
                 out.push_str(&format!("{}=missing\n", v));
             }
         }
-        if let Some(st) = read_full(&env.vot_dir.join("UFCS_CURR/status")) {
-            for line in st.lines() {
-                if line.contains("ADAPTER_IMAX_VOTER") {
-                    out.push_str(&format!("ufcs_adapter_imax_line={}\n", line.trim()));
-                } else if line.contains("BASE_MAX_VOTER") {
-                    out.push_str(&format!("ufcs_base_max_line={}\n", line.trim()));
-                }
+    }
+    if let Some(st) = read_full(&env.vot_dir.join("UFCS_CURR/status")) {
+        for line in st.lines() {
+            if line.contains("ADAPTER_IMAX_VOTER") {
+                out.push_str(&format!("ufcs_adapter_imax_line={}\n", line.trim()));
+            } else if line.contains("BASE_MAX_VOTER") {
+                out.push_str(&format!("ufcs_base_max_line={}\n", line.trim()));
+            } else if line.contains("PR_ADAPTER_LIMIT_VOTER") {
+                out.push_str(&format!("ufcs_pr_adapter_limit_line={}\n", line.trim()));
             }
         }
     }
@@ -2258,15 +2518,19 @@ pub(crate) fn test_fixture_policy(model: &str, kmi_key: &str) -> Option<DevicePo
         "PJZ110" | "CPH2653" | "CPH2655" | "PKJ110" | "PKU110" => {
             (SocVendor::Qcom, 2u8, 4560, 4480, 15, 9100, 5000, 100, 510)
         }
-        "PKR110" => (SocVendor::Qcom, 2, 4560, 4480, 15, 9100, 3000, 100, 510),
+        "PKR110" | "PJX110" | "PYB110" => {
+            (SocVendor::Qcom, 2, 4560, 4480, 15, 9100, 3000, 100, 510)
+        }
+        "PLC110" => (SocVendor::Mtk, 2, 4560, 4480, 15, 9100, 5000, 100, 510),
         "PLF110" => (SocVendor::Mtk, 1, 4550, 4470, 15, 7300, 3000, 80, 510),
-        "PLK110" | "RMX5010" => (SocVendor::Qcom, 2, 4560, 4480, 15, 10900, 5000, 120, 510),
+        "PLK110" | "RMX5010" | "RMX5200" => (SocVendor::Qcom, 2, 4560, 4480, 15, 10900, 5000, 120, 510),
         "PJD110" | "PHY110" => (SocVendor::Qcom, 2, 4470, 4450, 20, 3000, 3000, 100, 510),
         "PHZ110" => (SocVendor::Mtk, 2, 4470, 4450, 20, 3000, 3000, 100, 510),
-        "PKX110" => (SocVendor::Qcom, 1, 4550, 4480, 15, 7300, 5000, 80, 510),
+        "PKX110" | "RMX8899" => (SocVendor::Qcom, 1, 4550, 4480, 15, 7300, 5000, 80, 510),
         "PKG110" => (SocVendor::Qcom, 1, 4550, 4480, 15, 3000, 5000, 80, 510),
         "PKB110" => (SocVendor::Mtk, 1, 4500, 4480, 20, 4000, 5000, 80, 510),
-        "PLG110" => (SocVendor::Mtk, 1, 4550, 4480, 15, 7300, 5000, 80, 500),
+        "PLG110" | "PMB110" => (SocVendor::Mtk, 1, 4550, 4480, 15, 7300, 5000, 80, 500),
+        "PMH110" | "PMX110" => (SocVendor::Mtk, 1, 4550, 4480, 15, 7300, 5000, 80, 510),
         "PMS110" => (SocVendor::Qcom, 1, 4560, 4550, 15, 9100, 5000, 100, 510),
         "RMX6688" => (SocVendor::Mtk, 1, 4550, 4480, 15, 9100, 5000, 100, 510),
         _ => return None,
@@ -2274,7 +2538,8 @@ pub(crate) fn test_fixture_policy(model: &str, kmi_key: &str) -> Option<DevicePo
     let (soc, series, fv, pps_clamp, fs_delta, ufcs_cap, pps_cap, vooc_w, over_high) = spec;
     let pps_cp_max_ma = match m.as_str() {
         "PHZ110" => Some(3000),
-        "PLF110" | "PKX110" | "PKG110" | "PKB110" | "PLG110" | "PMS110" | "RMX6688" => Some(8000),
+        "PLF110" | "PKX110" | "PKG110" | "PKB110" | "PLG110" | "PMS110" | "RMX6688" | "PMB110"
+        | "PMH110" | "PMX110" | "RMX8899" => Some(8000),
         _ => Some(13700),
     };
     let pps_55w_unlockable = pps_cap < 5000
@@ -2285,6 +2550,7 @@ pub(crate) fn test_fixture_policy(model: &str, kmi_key: &str) -> Option<DevicePo
     let warn = (sp - 60).max(4200);
     let stop = (sp - 30).max(warn + 1);
     let warm_target = (over_high - 5).min(MAX_SAFE_TEMP_01C);
+    let soccp_support = matches!(m.as_str(), "PLK110" | "RMX5200" | "PMS110" | "PYB110");
     Some(DevicePolicy {
         model: m,
         soc_vendor: soc,
@@ -2310,7 +2576,12 @@ pub(crate) fn test_fixture_policy(model: &str, kmi_key: &str) -> Option<DevicePo
         pps_55w_unlockable,
         vooc_max_w: vooc_w,
         over_high_temp: Temp01C(over_high),
+        ufcs_over_high_temp: Temp01C(over_high),
+        pps_over_high_temp: Temp01C(over_high),
         warm_target_temp: Temp01C(warm_target),
+        vbus_ov_thr_mv: 11_000,
+        vooc_curr_table_type: Some(if series == 2 { 2 } else { 3 }),
+        soccp_support,
         uv_policy: None,
     })
 }

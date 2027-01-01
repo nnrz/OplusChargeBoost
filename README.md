@@ -6,7 +6,7 @@
 - **仓库与反馈**：[nnrz/OplusChargeBoost](https://github.com/nnrz/OplusChargeBoost) ｜ [Releases 下载](https://github.com/nnrz/OplusChargeBoost/releases) ｜ [Issues](https://github.com/nnrz/OplusChargeBoost/issues)
 - **上游与引用**：[枫落1911 / aapplle/op13-cvchg](https://github.com/aapplle/op13-cvchg)（原作者项目，GPL-2.0-only）· [ItosEO/COUI-Kit](https://github.com/ItosEO/COUI-Kit)（COUI 设计语言，MPL-2.0）· [uiarc.dev](https://uiarc.dev/license)（Arc UI 免费组件，MIT）
 - **许可**：项目整体 **GPL-2.0-only**（详见 [LICENSE](./LICENSE)）；第三方依赖与上游引用见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
-- **当前版本**：`v1.0.2`（`versionCode=1002`，tag `v1.0.2`）
+- **当前版本**：`v1.1.0`（`versionCode=1010`，tag `v1.1.0`）
 - **模块简介**：全平台通用充电控制——支持 `oplus-votable` 恒压温控加速、5.15 内核 SVOOC 直连限流与标准 `power_supply` 限流/只读监控；搭载 COUI 侧边栏界面、详细信息页、底层机型标识展示、按充电会话记录的充电曲线与多重安全保护。
 
 ## 平台自动路由

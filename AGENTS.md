@@ -26,7 +26,7 @@
 
 ## 4. 核心架构不变量与开发红线
 以下约束由 `src/build.sh --rust` 机械门禁与代码审阅共同保障，后续修 Bug 或新增特性必须遵守：
-- **纯决策引擎 vs 薄声明式 I/O 外壳**：`src/rust/control/{engine,pid,proto,arbiter,thermal}.rs` 严禁引入 `std::fs`/`std::thread`/`std::process`/`SysEnv`/`now_ms()`/`println!`/`vset`/`cv_set`；外部观测经 `TickObs` 注入，硬件状态经 `DesiredHw` 交由 `control/mod.rs` 的 `HwReconciler` 幂等对账，纯 I/O 日志节流与硬件自愈留在 `HwReconciler`；同拍读取同一 procfs/sysfs 节点须单次读取、同一快照解析。
+- **纯决策引擎 vs 薄声明式 I/O 外壳**：`src/rust/control/{contract,engine,pid,proto,arbiter,pacer,thermal,thresholds,oem_plant}.rs` 与 `src/rust/uv_unlock/policy.rs` 严禁引入 `std::fs`/`std::thread`/`std::process`/`std::env`/`std::io`/`SysEnv`/`SystemTime`/`Instant::now`/`now_ms()`/`print*!`/`vset`/`cv_set`；外部观测经 `TickObs` 注入，硬件状态经 `DesiredHw` 交由 `control/mod.rs` 的 `HwReconciler` 幂等对账，纯 I/O 日志节流与硬件自愈留在 `HwReconciler`；同拍读取同一 procfs/sysfs 节点须单次读取、同一快照解析。
 - **互斥 ADT 状态归属**：顶层相位收敛于 `ChargePhase`；仅在 `Active` 期间存活的状态一律归属 `ActiveSession`（离 `Active` 或切协议自动析构，禁止放入 `SessionMemory` 再多点手工清零）；`SessionMemory` 仅存跨重接管记忆，且涉及多协议的锁存（如 `tr_latched_mask`）须按 `FastProto` 位隔离互不串扰。
 - **协议策略收口与纯 Tracker 化**：协议差异统一收口在 `control/proto.rs` 的 `FastProto` 穷举 `match`；时间窗/防抖判定（如软退栈、峰值、验收、满充）收敛为小型纯状态结构体（接收 `&BatteryLog`/强类型样本 + 虚拟 `now_ms`），不在阻塞 I/O 循环中散落状态变量。
 - **零参数膨胀与零兼容壳**：生产代码保持 `0` 处 `#[allow(clippy::too_many_arguments)]` 与 `0` 处 `#[allow(dead_code)]`；多参优先封装强类型结构体入参，禁止新增 `*_with_ctx`/`*_with_*` 双签名兼容壳或仅供单测的 `Controller` 后门。

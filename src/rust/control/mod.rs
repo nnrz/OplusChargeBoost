@@ -3,16 +3,21 @@
 // and reconciles `DesiredHw` idempotently against Oplus votables, kernel hooks & state files.
 // Architecture inspired by mingzun09/op13-cvchg (GPL-2.0-only).
 
-pub mod arbiter;
-pub mod engine;
-pub mod pid;
-pub mod proto;
+mod arbiter;
+mod contract;
+mod engine;
+mod io;
+#[cfg(test)]
+mod oem_plant;
+mod pacer;
+mod pid;
+mod proto;
 #[cfg(test)]
 mod replay;
 #[cfg(test)]
 mod sim;
-pub mod thermal;
-pub mod thresholds;
+mod thermal;
+mod thresholds;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -31,59 +36,89 @@ use crate::sys::{
     set_disable_node, shell_temp_inject_active, shell_temp_inject_clear, shell_temp_inject_set,
     sync_plc_force_buck, sync_protocol_disables, vset, vset_votable, write_atomic, BatteryLog, SysEnv,
 };
-use crate::units::BusMa;
 
+// ---- Production crate-internal facade (minimal surface for main / service / device / webui) ----
+pub(crate) use engine::{SHELL_GATE_ON_01C, SHELL_GATE_SVOOC_ON_01C};
+pub(crate) use io::{read_effective_temp_bounds, read_svooc_stat};
+pub(crate) use proto::FastProto;
+pub(crate) use thresholds::{
+    effective_temp_bounds_with_svooc, parse_pps_unlock_stat, parse_svooc_stat, parse_warm_stat,
+    pps_55w_unlock_active, LadderMode, SvoocStat,
+};
+
+// ---- Internal to control/mod.rs (promoted to `pub(crate)` under `#[cfg(test)]` where tests need them) ----
+use contract::{DesiredHooks, DesiredHw, HealthSample};
+use io::{read_tfg_stat, read_warm_stat};
+use proto::{FastProto as ActiveProto, TimerResetStrategy as TrStrategy};
+
+#[cfg(not(test))]
+use contract::{ControlOut, CsvRowData, StartupObs, TickEvent, TickObs, TickOutput};
+#[cfg(not(test))]
+use engine::ControlEngine;
+#[cfg(not(test))]
+use io::{file_meta_sig, read_proto_status_votes};
+#[cfg(not(test))]
+use proto::CurrentActuator;
+#[cfg(not(test))]
+use thresholds::{
+    SvoocSoftExitTracker, TimerResetPollTracker, TrPollBreak, TrPollObs,
+    SVOOC_EXIT_LOW_VBUS_FALLBACK_MS, TR_POLL_STEP_MS,
+};
+
+// ---- Test-only re-exports for `src/rust/tests/` ----
 #[cfg(test)]
-pub use arbiter::{CandidateKind, StageACandidate, StageBVotes, TwoStageArbiter, VoteSource};
-pub use engine::{
-    ControlEngine, ControlOut, CsvRowData, DesiredHooks, DesiredHw, HealthSample, StartupObs,
-    TickEvent, TickObs, TickOutput, SHELL_GATE_ON_01C, SHELL_GATE_SVOOC_ON_01C,
+pub(crate) use arbiter::{ArbiterReq, MinArbiter, MinVotes, OvervoltCutReq, VoteSource};
+#[cfg(test)]
+pub(crate) use contract::{
+    ControlOut, CsvRowData, StartupObs, StockCsvSample, StockCsvTracker, TickEvent, TickObs,
+    TickOutput, STOCK_CSV_INTERVAL_MS, STOCK_CSV_QUIET_MAX_IBAT_MA, STOCK_CSV_QUIET_STOP_MS,
+    STOCK_CSV_RESUME_IBAT_MA,
 };
 #[cfg(test)]
-pub use engine::{
-    compute_failsafe_derate_cap, post_timer_reset_target, ChargePhase, CvStage, StockCsvSample,
-    StockCsvTracker, ADSP_VOOC_RATCHET_SOC, FAILSAFE_MAX_TRIPS, SHELL_GATE_OFF_01C,
-    SHELL_GATE_SVOOC_OFF_01C, STOCK_CSV_INTERVAL_MS, STOCK_CSV_QUIET_MAX_IBAT_MA,
-    STOCK_CSV_QUIET_STOP_MS, STOCK_CSV_RESUME_IBAT_MA,
+pub(crate) use engine::{
+    compute_failsafe_derate_cap, post_timer_reset_target, ChargePhase, ControlEngine, HoldState,
+    ADSP_VOOC_RATCHET_SOC, FAILSAFE_MAX_TRIPS, QCOM_PPS_MOS_WD_GUARD_MS, SHELL_GATE_OFF_01C,
+    SHELL_GATE_SVOOC_OFF_01C,
 };
 #[cfg(test)]
-pub use pid::{
-    cp_vbus_headroom_bounds, is_cp_vbus_in_11v_band, GaugeTracker, HwTripDetector, HwTripObs,
-    PidState, RegInput, COOL_TEMP_MAX_01C, HARD_RED_LOCK_EPISODES, HARD_RED_REPEAT_WINDOW_MS,
-    HIGH_R_COARSE_CAP_MA, HIGH_SOC_GENTLE_COARSE_CAP_MA, LOW_TEMP_HOLD_01C, LOW_TEMP_RESUME_01C,
-    WIDE_R_MIN_DI_MA, WIDE_R_MOHM_THRESH,
-};
-pub use proto::{CurrentActuator, FastProto};
+pub(crate) use io::{file_meta_sig, read_kernel_safety, read_proto_status_votes};
 #[cfg(test)]
-pub use proto::{
-    compute_pps_envelope, PpsEnvContext, PpsEnvInput, PpsVbusFloorGuard, TimerResetStrategy,
-    PPS_FLOOR_RELIEF_OFFSET_CELL_MA, PPS_HOLD_MAX_MS, PPS_KERNEL_DEADBAND_CELL_MA,
-    PPS_PRE_WARN_HIGH_R_MARGIN_MV, PPS_PRE_WARN_MARGIN_MV, PPS_RAMP_SETTLE_MS,
-    PPS_STOP_BRAKE_CELL_MA, PPS_VBUS_FLOOR_DROP_RESET_MV, PPS_VBUS_FLOOR_HOLD_MS,
-    PPS_VBUS_FLOOR_MARGIN_MV,
-};
-use proto::TimerResetStrategy as TrStrategy;
-#[cfg(test)]
-pub use thermal::{thermal_anti_windup_margin, TfgGuardState, ThermalInput, ThermalState};
-pub use thresholds::{
-    effective_temp_bounds_with_svooc, file_meta_sig, parse_pps_unlock_stat, parse_svooc_stat,
-    parse_warm_stat, pps_55w_unlock_active, read_effective_temp_bounds, read_proto_status_votes,
-    read_svooc_stat, read_tfg_stat, read_warm_stat, timer_reset_poll_should_break, LadderMode,
-    SvoocSoftExitTracker, SVOOC_EXIT_LOW_VBUS_FALLBACK_MS,
+pub(crate) use pacer::{
+    quantize_vooc_curr_ceiling_safe, ActuatorPacer, ActuatorProfile, PacerInput,
+    VOOC_TYPE2_CURR_TABLE, VOOC_TYPE3_CURR_TABLE,
 };
 #[cfg(test)]
-pub use thresholds::{
+pub(crate) use pid::{
+    cp_vbus_headroom_bounds, CvInput, DynamicsObs, GaugeTracker, HwTripDetector, HwTripObs,
+    VoltageCvVoter, HIGH_R_CLEAR_MOHM, HIGH_R_COARSE_CAP_MA, HIGH_R_MIN_CELL_IBAT_MA,
+    LOW_TEMP_HOLD_01C, LOW_TEMP_RESUME_01C, POST_CUT_CALM_MS, POST_DROP_CALM_MS, WIDE_R_MIN_DI_MA,
+    WIDE_R_MOHM_THRESH,
+};
+#[cfg(test)]
+pub(crate) use proto::{
+    is_cp_vbus_in_11v_band, pps_floor_stall_min_target, CurrentActuator, FailsafeCutReq,
+    PpsFloorObs, PpsVbusFloorGuard, TimerResetStrategy, PPS_FLOOR_RELIEF_OFFSET_CELL_MA,
+    PPS_KERNEL_DEADBAND_CELL_MA, PPS_STOP_BRAKE_CELL_MA, PPS_VBUS_FLOOR_DROP_RESET_MV,
+    PPS_VBUS_FLOOR_HOLD_MS, PPS_VBUS_FLOOR_MARGIN_MV,
+};
+#[cfg(test)]
+pub(crate) use thermal::{
+    thermal_anti_windup_margin, update_cool_mode, TfgGuardState, ThermalInput, ThermalState,
+    COOL_ENTER_01C, COOL_EXIT_01C, TFG_HARD_FLOOR_01C,
+};
+#[cfg(test)]
+pub(crate) use thresholds::{
     compute_eff_thresholds, compute_eff_thresholds_full, compute_eff_thresholds_with_ladder,
     desired_ladder_mode, effective_temp_bounds, effective_temp_bounds_for_proto,
     eval_timer_reset_throttle, ibat_to_ibus_ma, need_ladder_hook, parse_kernel_safety_votes,
-    parse_tfg_stat, read_kernel_safety, should_conservative_engage, timer_reset_floor,
-    timer_reset_peak_drop_req, EffThresholds, FullTermOutcome, FullTermSample, FullTermTracker,
-    KernelSafetyShadowTracker, PpsUnlockStat, SustainedPeakTracker, TrThrottleObs,
-    TrThrottleTracker, PPS_SAFE_CLAMP_NO_LADDER_MV, SUSTAINED_PEAK_WINDOW_MS,
-    TR_DIP_RECOVERY_GRACE_MS, TR_RECOVERY_RISE_MA, UFCS_PR_FULL_TABLE_MIN_TEMP_01C,
+    parse_tfg_stat, should_conservative_engage, timer_reset_floor, timer_reset_peak_drop_req,
+    EffThresholds, FullTermOutcome, FullTermSample, FullTermTracker, KernelSafetyParseResult,
+    KernelSafetyShadowTracker, KernelSafetyVote, PpsUnlockStat, SustainedPeakTracker,
+    SvoocSoftExitTracker, TfgStat, TimerResetPollTracker, TrPollBreak, TrPollObs, TrThrottleObs,
+    TrThrottleTracker, TrVerify, TrVerifyOutcome, PPS_SAFE_CLAMP_NO_LADDER_MV,
+    SUSTAINED_PEAK_WINDOW_MS, SVOOC_EXIT_LOW_VBUS_FALLBACK_MS, TR_DIP_RECOVERY_GRACE_MS,
+    TR_POLL_STEP_MS, TR_RECOVERY_RISE_MA, UFCS_PR_FULL_TABLE_MIN_TEMP_01C,
 };
-
-use proto::FastProto as ActiveProto;
 
 static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -990,7 +1025,7 @@ impl Controller {
         };
         let body = format!(
             "PHASE={}\nENGAGED={}\nCV_ONLY={}\nTARGET_MA={}\nCEILING_MA={}\nTHERMAL_PRED={}\nTIMER_COUNT={}\nDROP_COUNT={}\nPROTO_REPLUG_MASK={}\nCSV_FILE={}\n",
-            st.phase, u8::from(st.engaged), u8::from(st.cv_only), st.target_ma,
+            st.phase, u8::from(st.engaged), u8::from(st.in_cv_zone), st.target_ma,
             st.ceiling_ma, st.thermal_pred, st.timer_count, st.drop_count, st.proto_replug_mask, csv_base
         );
         let path = self.env.state_file();
@@ -1267,23 +1302,16 @@ impl Controller {
             let _ = clear_vot_pair(&self.env, node);
         }
         self.rec.last_hw_ma = -1;
-        if let Some(a) = self.engine.active_mut() {
-            a.last_written = BusMa(-1);
-        }
+        self.engine.mark_tr_hw_cleared();
 
         // Temporarily isolate competing SVOOC during MMI pulse.
         self.isolate_competing_proto_for_tr(tr_proto);
 
         if !vset(&self.env, &self.env.mmi_file, "0") {
             log_line("TIMER_RESET write0 failed");
-            let t = now_ms();
-            if let Some(a) = self.engine.active_mut() {
-                a.last_timer_reset_ms = t;
-                a.pid.last_ms = t;
-            }
+            self.engine.abort_tr_io(now_ms());
             let _ = mmi_restore(&self.env);
             self.restore_temp_proto_disable();
-            self.engine.session.thermal.reset_window(self.engine.batt.batt_temp, t);
             return false;
         }
 
@@ -1298,17 +1326,30 @@ impl Controller {
             return false;
         }
 
-        let (mut poll, mut renego_ok, mut latest_batt) = (0u32, self.env.dry_run, None);
-        let mut offline_hits = 0u32;
+        let (mut poll_ms, mut renego_ok, mut latest_batt) = (0u64, self.env.dry_run, None);
         if !self.env.dry_run {
-            while poll < 12 && !STOP_REQUESTED.load(Ordering::Relaxed) {
-                sleep_interruptible(1000);
-                poll += 1;
+            let mut poll_tracker = TimerResetPollTracker::new(1);
+            let poll_start = now_ms();
+            while poll_ms < 12_000 && !STOP_REQUESTED.load(Ordering::Relaxed) {
+                sleep_interruptible(TR_POLL_STEP_MS);
+                let now = now_ms();
+                poll_ms = now.saturating_sub(poll_start);
                 let usb_onl = self.read_usb_online_opt();
                 if let Some(b) = self.fetch_valid_batt() {
                     let (onl, ct, vbus) = (b.wired_online, b.charge_type, b.wired_vbus_mv);
                     latest_batt = Some(b);
-                    if timer_reset_poll_should_break(usb_onl, onl, &mut offline_hits) {
+                    let brk = poll_tracker.step(TrPollObs {
+                        usb_online: usb_onl,
+                        wired_online: Some(onl),
+                        charge_type: ct,
+                        check_fallback_proto: true,
+                        now_ms: now,
+                    });
+                    if brk != TrPollBreak::Continue {
+                        log_line(&format!(
+                            "TIMER_RESET ufcs poll early_break={:?} ms={} ct={} onl={}",
+                            brk, poll_ms, ct, onl
+                        ));
                         break;
                     }
                     if onl == 0 {
@@ -1322,28 +1363,48 @@ impl Controller {
                         }
                         TimerResetPoll::Continue => {}
                     }
-                } else if timer_reset_poll_should_break(usb_onl, 0, &mut offline_hits) {
-                    break;
+                } else {
+                    let brk = poll_tracker.step(TrPollObs {
+                        usb_online: usb_onl,
+                        wired_online: None,
+                        charge_type: 0,
+                        check_fallback_proto: false,
+                        now_ms: now,
+                    });
+                    if brk != TrPollBreak::Continue {
+                        log_line(&format!(
+                            "TIMER_RESET ufcs poll early_break={:?} ms={} fetch_none",
+                            brk, poll_ms
+                        ));
+                        break;
+                    }
                 }
             }
         }
 
         self.restore_temp_proto_disable();
         let done_ev = self.engine.finish_timer_reset(
-            latest_batt, now_ms(), renego_ok, pulse_ms, poll, opluschargeboost_loaded(&self.env),
+            latest_batt,
+            now_ms(),
+            renego_ok,
+            pulse_ms,
+            (poll_ms / 1000) as u32,
+            opluschargeboost_loaded(&self.env),
         );
         self.handle_events(done_ev);
         true
     }
 
     /// Stage 2 helper: poll until AP-VOOCPHY exits and 3.0s `check_charger_out_work` completes.
+    /// Uses a stage-local `TimerResetPollTracker` so Stage 2's intentional `VOOC_DISABLE=1` drop
+    /// edge never leaks into Stage 3 renegotiation.
     pub(crate) fn wait_svooc_soft_exit(&self, budget_ms: u64, step_ms: u64, settle_ms: u64) -> (bool, Option<BatteryLog>) {
         if self.env.dry_run {
             return (true, None);
         }
         let mut exit_ok = false;
         let mut latest_batt = None;
-        let mut offline_hits = 0u32;
+        let mut poll_tracker = TimerResetPollTracker::new(1);
         let mut tracker = SvoocSoftExitTracker::new(
             self.engine.batt.vooc_online_keep,
             SVOOC_EXIT_LOW_VBUS_FALLBACK_MS,
@@ -1357,14 +1418,28 @@ impl Controller {
             let usb_onl = self.read_usb_online_opt();
             if let Some(b) = self.fetch_valid_batt() {
                 latest_batt = Some(b);
-                if timer_reset_poll_should_break(usb_onl, b.wired_online, &mut offline_hits) {
+                if poll_tracker.step(TrPollObs {
+                    usb_online: usb_onl,
+                    wired_online: Some(b.wired_online),
+                    charge_type: b.charge_type,
+                    check_fallback_proto: false,
+                    now_ms: now,
+                }) != TrPollBreak::Continue
+                {
                     break;
                 }
                 if tracker.step(&b, now) {
                     exit_ok = true;
                     break;
                 }
-            } else if timer_reset_poll_should_break(usb_onl, 0, &mut offline_hits) {
+            } else if poll_tracker.step(TrPollObs {
+                usb_online: usb_onl,
+                wired_online: None,
+                charge_type: 0,
+                check_fallback_proto: false,
+                now_ms: now,
+            }) != TrPollBreak::Continue
+            {
                 break;
             }
         }
@@ -1378,7 +1453,8 @@ impl Controller {
     }
 
     /// Stage 3 helper: poll until a fresh SVOOC session (`ap_seen > pre_ap_seen`) reaches >7V,
-    /// or abort immediately on UFCS/PPS crosstalk or unplug.
+    /// or abort immediately on UFCS/PPS crosstalk, adapter hiccups, stable fallback, or unplug.
+    /// Fresh `TimerResetPollTracker` per Stage 3 call guarantees Stage 2 drop edges start at 0.
     pub(crate) fn poll_svooc_renegotiation(
         &self,
         tr_proto: ActiveProto,
@@ -1392,16 +1468,28 @@ impl Controller {
         let mut renego_ok = false;
         let mut poll_ms = 0u64;
         let mut latest_batt = None;
-        let mut offline_hits = 0u32;
+        let mut poll_tracker = TimerResetPollTracker::new(1);
         let renego_start = now_ms();
         while poll_ms < budget_ms && !STOP_REQUESTED.load(Ordering::Relaxed) {
             sleep_interruptible(step_ms);
-            poll_ms = now_ms().saturating_sub(renego_start);
+            let now = now_ms();
+            poll_ms = now.saturating_sub(renego_start);
             let usb_onl = self.read_usb_online_opt();
             if let Some(b) = self.fetch_valid_batt() {
                 let (onl, ct, vbus) = (b.wired_online, b.charge_type, b.wired_vbus_mv);
                 latest_batt = Some(b);
-                if timer_reset_poll_should_break(usb_onl, onl, &mut offline_hits) {
+                let brk = poll_tracker.step(TrPollObs {
+                    usb_online: usb_onl,
+                    wired_online: Some(onl),
+                    charge_type: ct,
+                    check_fallback_proto: true,
+                    now_ms: now,
+                });
+                if brk != TrPollBreak::Continue {
+                    log_line(&format!(
+                        "TIMER_RESET svooc poll early_break={:?} ms={} ct={} onl={}",
+                        brk, poll_ms, ct, onl
+                    ));
                     break;
                 }
                 if onl == 0 {
@@ -1423,7 +1511,14 @@ impl Controller {
                     }
                     TimerResetPoll::Continue => {}
                 }
-            } else if timer_reset_poll_should_break(usb_onl, 0, &mut offline_hits) {
+            } else if poll_tracker.step(TrPollObs {
+                usb_online: usb_onl,
+                wired_online: None,
+                charge_type: 0,
+                check_fallback_proto: false,
+                now_ms: now,
+            }) != TrPollBreak::Continue
+            {
                 break;
             }
         }
@@ -1454,22 +1549,15 @@ impl Controller {
         let _ = cv_set(&self.env, "svooc_full_hook", "0");
         self.rec.svooc_full_on = false;
         self.rec.last_hw_ma = -1;
-        if let Some(a) = self.engine.active_mut() {
-            a.last_written = BusMa(-1);
-        }
+        self.engine.mark_tr_hw_cleared();
         self.isolate_competing_proto_for_tr(tr_proto);
 
         // Stage 2: closed-loop soft exit via `VOOC_DISABLE=1`.
         // Transient lock/write failure mirrors UFCS `write0 failed`: do NOT latch session or bump count.
         if !self.temp_isolate_disable_node(tr_proto.disable_node()) {
             log_line("TIMER_RESET SVOOC VOOC_DISABLE=1 failed (transient) -> keep Active");
-            let t = now_ms();
-            if let Some(a) = self.engine.active_mut() {
-                a.last_timer_reset_ms = t;
-                a.pid.last_ms = t;
-            }
+            self.engine.abort_tr_io(now_ms());
             self.restore_temp_proto_disable();
-            self.engine.session.thermal.reset_window(self.engine.batt.batt_temp, t);
             return false;
         }
 
@@ -1519,7 +1607,7 @@ impl Controller {
         }
 
         let (renego_ok, poll_ms, poll_batt) =
-            self.poll_svooc_renegotiation(tr_proto, pre_ap_seen, 12_000, 500);
+            self.poll_svooc_renegotiation(tr_proto, pre_ap_seen, 12_000, TR_POLL_STEP_MS);
         let latest_batt = poll_batt.or(exit_batt);
 
         // Stage 4: restore competing protocol disables and commit outcome (including Stage 4 verifier / latch).
@@ -1715,16 +1803,34 @@ impl Controller {
         }
         0
     }
+}
 
-    #[cfg(test)]
-    pub(crate) fn disarm_cleanup_for_test(&mut self) {
-        self.cleanup_done = true;
+/// Production RAII guard ensuring `Controller::cleanup()` executes on normal exit or panic unwind.
+pub(crate) struct ControllerGuard(Controller);
+
+impl ControllerGuard {
+    pub(crate) fn new(env: SysEnv) -> Self {
+        Self(Controller::new(env))
     }
 }
 
-impl Drop for Controller {
+impl std::ops::Deref for ControllerGuard {
+    type Target = Controller;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ControllerGuard {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for ControllerGuard {
     fn drop(&mut self) {
-        self.cleanup();
+        self.0.cleanup();
     }
 }
 
@@ -1743,7 +1849,7 @@ pub fn run_controller(env: SysEnv) -> i32 {
     let Some(_lock) = InstanceLock::acquire(env.opluschargeboost_lock_dir(), &md) else {
         return 42;
     };
-    let mut ctl = Controller::new(env);
+    let mut ctl = ControllerGuard::new(env);
     let rc = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ctl.run_loop())) {
         Ok(code) => code,
         Err(payload) => {
@@ -1756,6 +1862,6 @@ pub fn run_controller(env: SysEnv) -> i32 {
             1
         }
     };
-    ctl.cleanup();
+    drop(ctl);
     rc
 }

@@ -348,17 +348,21 @@ verify_rust_bin() {
 verify_rust_arch_invariants() {
     local fail=0
     local pure_files=(
+        "$REPO_ROOT/src/rust/control/contract.rs"
         "$REPO_ROOT/src/rust/control/engine.rs"
         "$REPO_ROOT/src/rust/control/pid.rs"
         "$REPO_ROOT/src/rust/control/proto.rs"
         "$REPO_ROOT/src/rust/control/arbiter.rs"
+        "$REPO_ROOT/src/rust/control/pacer.rs"
         "$REPO_ROOT/src/rust/control/thermal.rs"
+        "$REPO_ROOT/src/rust/control/thresholds.rs"
+        "$REPO_ROOT/src/rust/control/oem_plant.rs"
         "$REPO_ROOT/src/rust/uv_unlock/policy.rs"
     )
     local f hits
     for f in "${pure_files[@]}"; do
         [ -f "$f" ] || continue
-        hits="$(sed 's|//.*||' "$f" | grep -nE '\b(std::fs|std::thread|std::process|SysEnv)\b|\b(now_ms|vset|cv_set)[[:space:]]*\(|\b(println|eprintln)!' || true)"
+        hits="$(sed 's|//.*||' "$f" | grep -nE '\b(std::fs|std::thread|std::process|std::env|std::io|SysEnv|SystemTime)\b|Instant::now\b|\b(now_ms|vset|cv_set)[[:space:]]*\(|\b(println|eprintln|print|eprint)!' || true)"
         if [ -n "$hits" ]; then
             echo "架构门禁失败: 纯决策模块 $(basename "$f") 禁止 I/O / 时钟 / SysEnv 依赖:" >&2
             printf '%s\n' "$hits" >&2
@@ -367,8 +371,8 @@ verify_rust_arch_invariants() {
     done
 
     while IFS= read -r -d '' f; do
-        case "$(basename "$f")" in
-            tests.rs|sim.rs|replay.rs) continue ;;
+        case "$f" in
+            */src/rust/tests.rs|*/src/rust/tests/*.rs|*/src/rust/control/sim.rs|*/src/rust/control/replay.rs) continue ;;
         esac
         hits="$(sed 's|//.*||' "$f" | grep -nE 'allow\([^)]*(too_many_arguments|dead_code)' || true)"
         if [ -n "$hits" ]; then
@@ -404,6 +408,10 @@ build_webui() {
     pnpm_cmd="$(find_pnpm_cmd)" || { echo "错误: 未找到 pnpm/corepack，无法构建 WebUI" >&2; exit 1; }
     echo "== 构建 React + Arc WebUI =="
     ( cd "$REPO_ROOT/webui" && CI=true $pnpm_cmd install --frozen-lockfile && CI=true $pnpm_cmd run build )
+    # Keep generated offline assets diff-clean across macOS/Linux builds.
+    for asset in "$MODPKG/webroot/assets/"*; do
+        [ -f "$asset" ] && perl -pi -e 's/[ \t]+$//' "$asset"
+    done
     verify_webui_invariants
 }
 
