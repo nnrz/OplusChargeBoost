@@ -118,7 +118,7 @@ function ThermalDiagCard({ d }: { d: KvMap }) {
       <div className="kvList">
         <div className="kvLine"><span>温控改写模式 THERMAL_REWRITE_MODE</span><strong>{d.THERMAL_REWRITE_MODE || '—'}</strong></div>
         <div className="kvLine"><span>伪装生效 / 作用域</span><strong>{d.THERMAL_SPOOF_ACTIVE || '0'} / {d.THERMAL_SPOOF_SCOPES || '—'}</strong></div>
-        <div className="kvLine"><span>真实电池温度 / 安全墙</span><strong>{d.THERMAL_SPOOF_REAL_BATT ? (num(d.THERMAL_SPOOF_REAL_BATT, 0) / 10).toFixed(1) + ' °C' : '—'} / {d.THERMAL_REAL_STOP || '—'} °C{d.THERMAL_WALL_LATCHED === '1' ? '（已触发）' : ''}</strong></div>
+        <div className="kvLine"><span>真实电池温度 / 安全墙</span><strong>{d.THERMAL_SPOOF_REAL_BATT ? num(d.THERMAL_SPOOF_REAL_BATT, 0).toFixed(1) + ' °C' : '—'} / {d.THERMAL_REAL_STOP || '—'} °C{d.THERMAL_WALL_LATCHED === '1' ? '（已触发）' : ''}</strong></div>
         <div className="kvLine"><span>电池伪装目标 / 状态</span><strong>{d.THERMAL_SPOOF_TARGET_BATT || '—'} °C / {d.THERMAL_SPOOF_BATT_ON === '1' ? '已伪装' : '未伪装'}</strong></div>
         <div className="kvLine"><span>覆盖层状态 / 挂载 / 文件数</span><strong>{d.THERMAL_OVERLAY_STATE || 'none'} / {d.THERMAL_OVERLAY_MOUNTED || '0'} / {d.THERMAL_OVERLAY_COUNT || '0'}</strong></div>
         <div className="kvLine"><span>亮屏状态 / 亮屏快充方式</span><strong>{d.SCREEN_ON === '1' ? '亮屏' : '息屏'} / {d.SCREEN_FC_WAY || '未接管'}（目标 {d.SCREEN_FC_TARGET_MA || '—'} mA）</strong></div>

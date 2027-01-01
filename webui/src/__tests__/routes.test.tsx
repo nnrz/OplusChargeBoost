@@ -131,6 +131,19 @@ describe('thermal rewrite UI', () => {
   });
 
 
+
+  it('clears dirty state when a switch is toggled back to baseline', async () => {
+    const st = createMockStatus('voter');
+    render(<App initialStatus={st} initialTab="tuning" executor={makeExecutor(st)} pollIntervalMs={0} />);
+    const ufcs = await screen.findByLabelText('UFCS 协议开关');
+    expect(ufcs).toHaveAttribute('data-state', 'checked');
+    const user = userEvent.setup();
+    await user.click(ufcs);
+    expect(await screen.findByText('有 1 项未保存更改')).toBeTruthy();
+    await user.click(ufcs);
+    await waitFor(() => expect(screen.queryByText(/未保存更改/)).toBeNull());
+  });
+
   it('sidebar opens the detailed page with before/after temperatures', async () => {
     const st = createMockStatus('a17');
     render(<App initialStatus={st} initialTab="overview" executor={makeExecutor(st)} pollIntervalMs={0} />);

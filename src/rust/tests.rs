@@ -14177,3 +14177,19 @@ fn test_screen_fast_charge_bcc_current_fallback_and_restore() {
     assert!(!env.thermal_rewrite_dir.join("scr.way").exists());
     let _ = fs::remove_dir_all(base);
 }
+
+#[test]
+fn test_thermal_scope_skips_spoof_when_real_temp_not_above_target() {
+    use crate::thermal_guard::zones::{apply_scope, Zone};
+    let (base, env) = make_temp_env("thermal_low_temp_skip");
+    let zone_path = env.thermal_root.join("thermal_zone999");
+    fs::create_dir_all(&zone_path).unwrap();
+    fs::write(zone_path.join("type"), "cpu0
+").unwrap();
+    fs::write(zone_path.join("temp"), "300\n").unwrap();
+    let zones = vec![Zone { path: zone_path.clone(), ty: "cpu0".into() }];
+    let n = apply_scope(&env, &zones, "core", 360);
+    assert_eq!(n, 0, "real 30C must not be raised to target 36C");
+    assert!(!env.thermal_rewrite_dir.join("thermal_zone999.temp").exists());
+    let _ = fs::remove_dir_all(base);
+}

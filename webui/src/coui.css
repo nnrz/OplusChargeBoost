@@ -327,7 +327,8 @@ input, select, textarea { font-family: inherit; }
 .tempDeltaRow strong.tempDown { color: var(--coui-green); }
 .tempDeltaNote { color: var(--text-muted); font-size: 11.5px; }
 
-@media (max-width: 900px) {
+/* Inner screen: keep navigation on the side. */
+@media (min-width: 641px) and (max-width: 900px) {
   .couiShell { grid-template-columns: 84px minmax(0, 1fr); }
   .couiSidebar { padding-inline: 10px; }
   .couiBrand { justify-content: center; padding-inline: 0; }
@@ -338,15 +339,53 @@ input, select, textarea { font-family: inherit; }
   .couiTopbar { padding: 18px 20px 10px; }
   .appMain.couiMain { padding-inline: 20px; }
 }
-@media (max-width: 560px) {
-  .couiShell { grid-template-columns: 72px minmax(0, 1fr); }
-  .couiSidebar { padding-inline: 8px; }
-  .couiBrandMark { width: 40px; height: 40px; border-radius: 14px; }
-  .couiTopbar { padding: 14px 14px 10px; }
+
+/* Foldable outer screen (narrow) or short landscape: move navigation to the top. */
+@media (max-width: 640px), (max-height: 500px) and (orientation: landscape) {
+  .couiShell { display: flex; flex-direction: column; min-height: 100dvh; }
+  .couiSidebar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    width: 100%;
+    height: auto;
+    max-height: none;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px calc(8px + env(safe-area-inset-top, 0px));
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-subtle);
+    border-radius: 0 0 22px 22px;
+    scrollbar-width: none;
+  }
+  .couiSidebar::-webkit-scrollbar { display: none; }
+  .couiBrand { flex: none; padding: 0; }
+  .couiBrandText { display: none; }
+  .couiBrandMark { width: 36px; height: 36px; border-radius: 12px; }
+  .couiNav {
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-direction: row;
+    gap: 4px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+  .couiNav::-webkit-scrollbar { display: none; }
+  .couiNavItem { flex: none; min-height: 40px; padding: 0 10px; gap: 6px; border-radius: 14px; }
+  .couiNavLabel { display: inline; }
+  .couiNavItem[aria-selected="true"]::before { top: auto; bottom: 0; left: 12px; right: 12px; width: auto; height: 3px; }
+  .couiSidebarFooter { flex: none; padding: 0; border-top: 0; }
+  .couiSidebarMeta { display: none; }
+  .couiWorkspace { width: 100%; }
+  .couiTopbar { position: static; padding: 12px 14px 8px; }
   .couiPageTitle { font-size: 22px; }
   .couiPageSub { display: none; }
   .couiTopMeta > :nth-child(2), .couiTopMeta > :nth-child(3) { display: none; }
-  .appMain.couiMain { padding-inline: 14px; }
+  .appMain.couiMain { padding: 6px 14px calc(112px + env(safe-area-inset-bottom, 0px)); }
   .tempCompare, .homeThermalCompare { grid-template-columns: 1fr; }
   .tempArrow, .homeTempArrow { transform: rotate(90deg); justify-self: center; }
   [class*="_card_"] [class*="_content_"] { padding: 16px; }

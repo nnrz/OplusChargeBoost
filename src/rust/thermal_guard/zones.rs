@@ -679,6 +679,17 @@ pub fn refresh_battery_uevent(env: &SysEnv) {
     }
 }
 
+
+fn real_zone_temp_c(env: &SysEnv, zone: &Zone) -> Option<i64> {
+    let name = zone.path.file_name()?.to_string_lossy().to_string();
+    let backup = run_dir(env).join(format!("{}.real", name));
+    if let Some(raw) = read_trimmed(&backup) {
+        temp_norm(&raw)
+    } else {
+        zone_temp(zone)
+    }
+}
+
 pub fn apply_scope(env: &SysEnv, zones: &[Zone], scope: &str, celsius: i64) -> usize {
     if !(20..=100).contains(&celsius) || !ensure_run_dir(env) {
         return 0;
@@ -706,6 +717,13 @@ pub fn apply_scope(env: &SysEnv, zones: &[Zone], scope: &str, celsius: i64) -> u
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
+        if real_zone_temp_c(env, zone).is_some_and(|real| real <= celsius) {
+            if mountinfo_ours(env, &temp_path) {
+                unmount_lazy(&temp_path);
+            }
+            remove_spoof_files(env, &name);
+            continue;
+        }
         let backup = run_dir(env).join(format!("{}.real", name));
         if !backup.is_file() {
             let _ = fs::write(&backup, &raw);
@@ -717,6 +735,14 @@ pub fn apply_scope(env: &SysEnv, zones: &[Zone], scope: &str, celsius: i64) -> u
         } else {
             celsius
         };
+        let spoof_path = spoof_file(env, &name);
+        if mountinfo_ours(env, &temp_path)
+            && read_trimmed(&spoof_path).and_then(|raw| raw.parse::<i64>().ok()) == Some(value)
+        {
+            count += 1;
+            list.push_str(&format!("{}\n", zone.path.display()));
+            continue;
+        }
         let Some(temp_file) = write_spoof_file(env, &name, value) else {
             continue;
         };
@@ -728,11 +754,13 @@ pub fn apply_scope(env: &SysEnv, zones: &[Zone], scope: &str, celsius: i64) -> u
     }
     if scope == "batt" {
         let real_c = pick_batt_zone(zones).and_then(|index| zone_temp(&zones[index]));
-        if apply_batt_ps(env, celsius, real_c) {
-            count += 1;
-        }
-        if apply_batt_uevent(env, celsius) {
-            count += 1;
+        if real_c.is_some_and(|real| real > celsius) {
+            if apply_batt_ps(env, celsius, real_c) {
+                count += 1;
+            }
+            if apply_batt_uevent(env, celsius) {
+                count += 1;
+            }
         }
     }
     let _ = fs::write(list_path(env, scope), list);

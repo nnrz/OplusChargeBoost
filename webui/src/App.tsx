@@ -94,6 +94,8 @@ function AppInner(props: AppProps) {
 
   const initialCfg = useMemo(() => configFromStatus(status), []); // eslint-disable-line react-hooks/exhaustive-deps
   const [baseline, setBaseline] = useState<Record<string, number>>(initialCfg);
+  const baselineRef = useRef(baseline);
+  baselineRef.current = baseline;
   const [draft, setDraft] = useState<Record<string, number>>(initialCfg);
   const draftRef = useRef(draft); draftRef.current = draft;
   const dirtyRef = useRef<Set<string>>(new Set());
@@ -245,7 +247,11 @@ function AppInner(props: AppProps) {
   const setField = useCallback((key: string, value: number) => {
     if (!Number.isFinite(value)) return;
     const rounded = Math.round(value);
-    dirtyRef.current.add(key);
+    if (rounded === baselineRef.current[key]) {
+      dirtyRef.current.delete(key);
+    } else {
+      dirtyRef.current.add(key);
+    }
     setDraft((prev) => ({ ...prev, [key]: rounded }));
     setDirtyCount(dirtyRef.current.size);
   }, []);
@@ -269,7 +275,11 @@ function AppInner(props: AppProps) {
       draftRef.current = { ...draftRef.current, SVOOC_CV_ENABLE: 1 };
       dirtyRef.current.add('SVOOC_CV_ENABLE');
     }
-    if (pairs.length === 0 && routeRef.current !== 'generic') return;
+    if (pairs.length === 0 && routeRef.current !== 'generic') {
+      dirtyRef.current.clear();
+      setDirtyCount(0);
+      return;
+    }
     const dirtySet = dirtyRef.current;
     const touchedNightWin = dirtySet.has('NIGHT_THERMAL_START') || dirtySet.has('NIGHT_THERMAL_END');
     const touchedUv = dirtySet.has('UV_UNLOCK_ENABLE') || dirtySet.has('UV_TARGET_MV') || dirtySet.has('UV_NO_SUPER_PS');
