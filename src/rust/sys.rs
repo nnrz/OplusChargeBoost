@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::device::{PlatformCaps, ProtoDisableMode};
 use crate::vot::{self, VoterSelection};
 
-pub const MODULE_VERSION: &str = "v1.0.2";
+pub const MODULE_VERSION: &str = "v1.0.3";
 /// Monotonic kernel module ABI version; must match `OPLUSCHARGEBOOST_KO_ABI` in `src/opluschargeboost.c`.
 /// Bumped whenever hooks/params change so soft-reboot/in-place upgrades hot-replace stale `opluschargeboost.ko`.
 pub const EXPECTED_KO_ABI: i64 = 11;
@@ -1546,6 +1546,7 @@ pub fn clear_kernel_hooks_opts(env: &SysEnv, keep_svooc_init: bool) {
         "svooc_full_hook",
         "svooc_warm_hook",
         "a17_full_guard",
+        "a17_screen_boost",
         "pps_unlock_55w",
         "pps_ibat_target_ma",
     ] {

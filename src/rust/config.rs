@@ -114,6 +114,8 @@ pub struct Config {
     pub csv_retention_count: i64,
     /// Master switch for all charging acceleration features (0/1).
     pub charge_accel_enable: u8,
+    /// A17 experimental screen-on AP current boost (0/1).
+    pub a17_screen_boost: u8,
 }
 
 #[cfg(test)]
@@ -228,6 +230,7 @@ impl Config {
             cool_down_unlock: 1,
             csv_retention_count: 30,
             charge_accel_enable: 1,
+            a17_screen_boost: 0,
         }
     }
 
@@ -364,6 +367,7 @@ impl Config {
             "COOL_DOWN_UNLOCK" => self.cool_down_unlock = parse_bool(val)?,
             "CSV_RETENTION_COUNT" => self.csv_retention_count = parse_num(val)?,
             "CHARGE_ACCEL_ENABLE" => self.charge_accel_enable = parse_bool(val)?,
+            "A17_SCREEN_BOOST" => self.a17_screen_boost = parse_bool(val)?,
             _ => {
                 return Err(ConfError {
                     code: "unknown_key",
@@ -635,6 +639,9 @@ impl Config {
         if self.charge_accel_enable > 1 {
             self.charge_accel_enable = 1;
         }
+        if self.a17_screen_boost > 1 {
+            self.a17_screen_boost = 0;
+        }
     }
 
     #[cfg(test)]
@@ -724,6 +731,9 @@ impl Config {
         }
         if self.charge_accel_enable > 1 {
             return err("invalid_value", "CHARGE_ACCEL_ENABLE");
+        }
+        if self.a17_screen_boost > 1 {
+            return err("invalid_value", "A17_SCREEN_BOOST");
         }
         if self.ufcs_enable == 0 && self.vooc_enable == 0 && self.pps_enable == 0 {
             return err(
@@ -978,6 +988,7 @@ impl Config {
             ("CFG_COOL_DOWN_UNLOCK", self.cool_down_unlock as i64),
             ("CFG_CSV_RETENTION_COUNT", self.csv_retention_count),
             ("CFG_CHARGE_ACCEL_ENABLE", self.charge_accel_enable as i64),
+            ("CFG_A17_SCREEN_BOOST", self.a17_screen_boost as i64),
         ];
         for (k, v) in pairs {
             s.push_str(k);
@@ -1391,6 +1402,7 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          # COOL_DOWN_UNLOCK={cool_down_unlock}   # 降流解锁：充电中把 cool_down 写 0 并复查功率（仅 A17 直连路线生效）\n\
          # CSV_RETENTION_COUNT={csv_retention_count}   # 每次充电独立 CSV 的保留数量（0=不限制，默认 30）\n\
          # CHARGE_ACCEL_ENABLE={charge_accel_enable}   # 充电加速总开关：0=关闭全部温控改写/覆盖/亮屏快充/降流解锁，1=按分项开关生效\n\
+         # A17_SCREEN_BOOST={a17_screen_boost}   # A17 实验：亮屏 AP 电流覆盖（kretprobe，默认 0；仅真机测试）\n\
          \n\
          # ---- 通用 power_supply 直连限流（非 oplus-votable 平台；仅低于原厂值才生效，绝不升流）----\n\
          # 0=只读监测记录曲线（默认）；300..20000=目标限流 mA（高温/拔线/高SOC/退出自动恢复原厂值）\n\
@@ -1466,6 +1478,7 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
         thermal_rewrite_mode = cfg.thermal_rewrite_mode,
         csv_retention_count = cfg.csv_retention_count,
         charge_accel_enable = cfg.charge_accel_enable,
+        a17_screen_boost = cfg.a17_screen_boost,
         thermal_batt_spoof = cfg.thermal_batt_spoof,
         thermal_core_spoof = cfg.thermal_core_spoof,
         thermal_noncore_spoof = cfg.thermal_noncore_spoof,

@@ -128,6 +128,7 @@ describe('thermal rewrite UI', () => {
     expect(screen.getByText('亮屏快充 (SCREEN_FAST_CHARGE)')).toBeTruthy();
     expect(screen.getByText('降流解锁 (COOL_DOWN_UNLOCK)')).toBeTruthy();
     expect(screen.getByText('充电加速总开关 (CHARGE_ACCEL_ENABLE)')).toBeTruthy();
+    expect(screen.getByText('A17 亮屏 AP 电流覆盖（实验） (A17_SCREEN_BOOST)')).toBeTruthy();
   });
 
 
@@ -170,6 +171,7 @@ describe('thermal rewrite UI', () => {
       CFG_COOL_DOWN_UNLOCK: '1',
       CFG_CSV_RETENTION_COUNT: '12',
       CFG_CHARGE_ACCEL_ENABLE: '0',
+      CFG_A17_SCREEN_BOOST: '1',
     });
     expect(cfg.THERMAL_REWRITE_MODE).toBe(2);
     expect(cfg.THERMAL_BATT_SPOOF).toBe(32);
@@ -178,5 +180,6 @@ describe('thermal rewrite UI', () => {
     expect(cfg.COOL_DOWN_UNLOCK).toBe(1);
     expect(cfg.CSV_RETENTION_COUNT).toBe(12);
     expect(cfg.CHARGE_ACCEL_ENABLE).toBe(0);
+    expect(cfg.A17_SCREEN_BOOST).toBe(1);
   });
 });

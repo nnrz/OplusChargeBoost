@@ -6,7 +6,7 @@
 - **仓库与反馈**：[nnrz/OplusChargeBoost](https://github.com/nnrz/OplusChargeBoost) ｜ [Releases 下载](https://github.com/nnrz/OplusChargeBoost/releases) ｜ [Issues](https://github.com/nnrz/OplusChargeBoost/issues)
 - **上游与引用**：[枫落1911 / aapplle/op13-cvchg](https://github.com/aapplle/op13-cvchg)（原作者项目，GPL-2.0-only）· [ItosEO/COUI-Kit](https://github.com/ItosEO/COUI-Kit)（COUI 设计语言，MPL-2.0）· [uiarc.dev](https://uiarc.dev/license)（Arc UI 免费组件，MIT）
 - **许可**：项目整体 **GPL-2.0-only**（详见 [LICENSE](./LICENSE)）；第三方依赖与上游引用见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
-- **当前版本**：`v1.0.2`（`versionCode=1002`，tag `v1.0.2`）
+- **当前版本**：`v1.0.3`（`versionCode=1003`，tag `v1.0.3`）
 - **模块简介**：全平台通用充电控制——支持 `oplus-votable` 恒压温控加速、5.15 内核 SVOOC 直连限流与标准 `power_supply` 限流/只读监控；搭载 COUI 侧边栏界面、详细信息页、底层机型标识展示、按充电会话记录的充电曲线与多重安全保护。
 
 ## 平台自动路由
@@ -22,6 +22,7 @@
 - **COUI 侧边栏 WebUI**：React 19 + TypeScript + `uiarc.dev` 免费组件重写，IIFE 离线脚本兼容 KernelSU / Magisk WebView，支持亮暗主题；侧边导航五页：**主页 / 详细信息 / 调参 / 记录 / 诊断**。主页仅保留关键摘要，详细信息页展示伪装前/后温度与完整遥测。
 - **充电加速总开关**：`CHARGE_ACCEL_ENABLE` 一键关闭/开启温控改写、厂商温控配置覆盖、亮屏快充与降流解锁，关闭时自动清理并恢复原厂策略。
 - **A17 亮屏快充备用接管**：优先 `ignore_screen_state`，其次 FCC 节点；两者不可用时使用可写的 `bcc_current`，按当前 `svooc_ibus_ma` 上限写入，息屏/拔枪恢复原值。
+- **A17 亮屏 AP 电流覆盖（实验）**：`A17_SCREEN_BOOST` 默认关闭；开启后通过 kretprobe 将亮屏 `ap_current` 提升到 `svooc_ibus_ma` 上限，仍受原厂 `max_curr/temp_curr/bcc_curr/full_limit` 限制；运行期开关无需重启。
 - **每次充电独立 CSV**：每次插枪充电生成一个记录文件，拔枪收尾；`CSV_RETENTION_COUNT` 可设置保留数量（默认 30，0=不限制），自动清理最旧记录且永不删除当前会话。
 - **底层机型标识展示**：顶栏徽标与“当前设备”卡片展示 `ro.product.model`、`ro.product.device`、SoC、内核 KMI 与当前路由，数据全部从设备底层属性读取，不硬编码机型。
 - **可关闭的信息提示**：蓝色信息提示支持一键关闭并记忆（内容明显变化时可重新出现，可一键恢复已隐藏提示）；高温、钩子未就绪、冲突等警告/危险提示不可关闭。

@@ -2204,6 +2204,7 @@ fn test_op13_pjz110_snapshot_zero_regression() {
             "CFG_COOL_DOWN_UNLOCK=1\n",
             "CFG_CSV_RETENTION_COUNT=30\n",
             "CFG_CHARGE_ACCEL_ENABLE=1\n",
+            "CFG_A17_SCREEN_BOOST=0\n",
         )
     );
 
@@ -13788,10 +13789,12 @@ fn test_thermal_rewrite_config_keys_validation_and_emit() {
     assert_eq!(cfg.thermal_curve_offset, 120);
     assert_eq!(cfg.screen_fast_charge, 1);
     assert_eq!(cfg.cool_down_unlock, 1);
+    assert_eq!(cfg.a17_screen_boost, 0);
     let kv = cfg.emit_cfg_kv();
     assert!(kv.contains("CFG_THERMAL_REWRITE_MODE=1\n"));
     assert!(kv.contains("CFG_SCREEN_FAST_CHARGE=1\n"));
     assert!(kv.contains("CFG_COOL_DOWN_UNLOCK=1\n"));
+    assert!(kv.contains("CFG_A17_SCREEN_BOOST=0\n"));
 
     let mut c = Config::default();
     assert!(c.set_var("THERMAL_REWRITE_MODE", "2").is_ok());
@@ -13802,6 +13805,9 @@ fn test_thermal_rewrite_config_keys_validation_and_emit() {
     assert!(c.set_var("THERMAL_OVERLAY_ENABLE", "2").is_err());
     assert!(c.set_var("SCREEN_FAST_CHARGE", "0").is_ok());
     assert!(c.set_var("COOL_DOWN_UNLOCK", "0").is_ok());
+    assert!(c.set_var("A17_SCREEN_BOOST", "1").is_ok());
+    assert_eq!(c.a17_screen_boost, 1);
+    assert!(c.set_var("A17_SCREEN_BOOST", "2").is_err());
     assert!(c.set_var("THERMAL_BATT_SPOOF", "50").is_ok());
     assert_eq!(c.validate().unwrap_err().code, "invalid_value");
     c.sanitize();

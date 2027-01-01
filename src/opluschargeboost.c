@@ -4815,6 +4815,53 @@ static bool a17_curr_kp_ok;
 static atomic_t a17_curr_seen = ATOMIC_INIT(0);
 static atomic_t a17_curr_capped = ATOMIC_INIT(0);
 
+/* A17 experimental screen-on AP current override.
+ * oplus_voocphy_get_ap_current() returns the screen policy limit (12 = 1.2A
+ * while lit, 61 = 6.1A while dark). A kretprobe raises only that returned
+ * value to svooc_ibus_ma/100 when a17_screen_boost=1; the original
+ * set_fastchg_current() min still applies max_curr, temp_curr, bcc_curr and
+ * full_limit, so temperature/spec/recovery protections remain intact.
+ */
+static bool a17_screen_boost;
+module_param(a17_screen_boost, bool, 0644);
+static bool a17_ap_kret_ok;
+static atomic_t a17_ap_seen = ATOMIC_INIT(0);
+static atomic_t a17_ap_boosted = ATOMIC_INIT(0);
+
+static int a17_ap_current_ret(struct kretprobe_instance *ri, struct pt_regs *regs)
+{
+	int cur, req_ma, req_lvl;
+
+	(void)ri;
+	if (!READ_ONCE(a17_screen_boost))
+		return 0;
+	req_ma = READ_ONCE(svooc_ibus_ma);
+	if (req_ma < 300 || req_ma > 12700)
+		return 0;
+	cur = (int)regs_return_value(regs);
+	if (cur < 0)
+		return 0;
+	req_lvl = req_ma / 100;
+	if (req_lvl < 3)
+		req_lvl = 3;
+	if (req_lvl > 127)
+		req_lvl = 127;
+	atomic_inc(&a17_ap_seen);
+	if (cur < req_lvl) {
+		regs_set_return_value(regs, req_lvl);
+		atomic_inc(&a17_ap_boosted);
+		if (READ_ONCE(svooc_debug))
+			pr_info("opluschargeboost: a17 ap_current %d -> %d\n",
+				cur, req_lvl);
+	}
+	return 0;
+}
+
+static struct kretprobe a17_ap_kret = {
+	.handler = a17_ap_current_ret,
+	.maxactive = 32,
+};
+
 #define A17_FASTCHG_HOOK_OFF 0x84UL
 /* +0x84 is `ldr x8, [x25, #imm]`；imm12 被 R_AARCH64_LDST64_ABS_LO12_NC
  * 重定位到 g_switching_chip，运行期会从 #0 变为实际低 12 位。仅屏蔽 imm12。
@@ -4896,6 +4943,23 @@ static int a17_stat_get(char *buf, const struct kernel_param *kp)
 
 static const struct kernel_param_ops a17_stat_ops = { .get = a17_stat_get };
 module_param_cb(a17_stat, &a17_stat_ops, NULL, 0444);
+
+static int a17_ap_stat_get(char *buf, const struct kernel_param *kp)
+{
+	int n = 0;
+	(void)kp;
+	n += int_str(buf + n, a17_ap_kret_ok ? 1 : 0);
+	buf[n++] = ' ';
+	n += int_str(buf + n, atomic_read(&a17_ap_seen) & 0x7FFFFFFF);
+	buf[n++] = ' ';
+	n += int_str(buf + n, atomic_read(&a17_ap_boosted) & 0x7FFFFFFF);
+	buf[n++] = '\n';
+	return n;
+}
+static const struct kernel_param_ops a17_ap_stat_ops = {
+	.get = a17_ap_stat_get,
+};
+module_param_cb(a17_ap_stat, &a17_ap_stat_ops, NULL, 0444);
 MODULE_PARM_DESC(a17_stat, "read: a17_curr_ok seen capped (Android17 SVOOC cap-only hook)");
 
 static unsigned long __init a17_sym_addr_named(const char *qualified,
@@ -5141,6 +5205,27 @@ static void __init a17_init_full_guard(void)
 	 (unsigned long)A17_FULL_LR1_OFF, (unsigned long)A17_FULL_LR2_OFF);
 }
 
+static void __init a17_init_ap_boost(void)
+{
+	unsigned long fn;
+	int err = 0;
+
+	fn = a17_sym_addr_named("oplus_chg:oplus_voocphy_get_ap_current",
+				"oplus_voocphy_get_ap_current", &err);
+	if (!fn) {
+		pr_warn("opluschargeboost: a17 ap_current symbol resolution failed rc=%d\n", err);
+		return;
+	}
+	a17_ap_kret.kp.addr = (kprobe_opcode_t *)fn;
+	err = register_kretprobe(&a17_ap_kret);
+	if (err) {
+		pr_warn("opluschargeboost: register_kretprobe(a17_ap_current) -> %d\n", err);
+		return;
+	}
+	a17_ap_kret_ok = true;
+	pr_info("opluschargeboost: a17 ap-current kretprobe @ %px\n", (void *)fn);
+}
+
 static void __init a17_init_hooks(void)
 {
 	unsigned long fn;
@@ -5180,6 +5265,7 @@ static void __init a17_init_hooks(void)
 	a17_curr_kp_ok = true;
 	pr_info("opluschargeboost: a17 svooc cap-only kprobe @ %px (+%#lx)\n",
 		a17_curr_kp.addr, (unsigned long)A17_FASTCHG_HOOK_OFF);
+	a17_init_ap_boost();
 	a17_init_full_guard();
 }
 
@@ -5318,6 +5404,10 @@ static void __exit opluschargeboost_exit(void)
 	if (a17_curr_kp_ok) {
 		unregister_kprobe(&a17_curr_kp);
 		a17_curr_kp_ok = false;
+	}
+	if (a17_ap_kret_ok) {
+		unregister_kretprobe(&a17_ap_kret);
+		a17_ap_kret_ok = false;
 	}
 
 	/* 先反注册全部 kprobe，确保没有在途回调会在 restore 之后把改写值再写回去 */

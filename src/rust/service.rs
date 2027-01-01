@@ -1079,6 +1079,7 @@ impl A17FullGuardLease {
 fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -> i32 {
     let mut thermal_rt = crate::thermal_guard::ThermalGuardRt::default();
     let mut accel_rt = crate::charge_assist::ChargeAssistRt::default();
+    let _ = crate::sys::cv_set(env, "a17_screen_boost", "0");
     if !env.conf_path.is_file() {
         let ok = conf_write_default_for_policy(env, dev, false);
         append_log(
@@ -1100,6 +1101,7 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
             log_path,
             "A17_DIRECT_HOOK_UNAVAILABLE; exiting without control (a17_stat missing/ok=0 or exact-KMI module missing)",
         );
+        let _ = crate::sys::cv_set(env, "a17_screen_boost", "0");
         crate::thermal_guard::cleanup(env);
         crate::charge_assist::cleanup(env, &mut accel_rt);
         return 0;
@@ -1133,12 +1135,15 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
                 log_path,
                 "A17_DIRECT_HOOK_LOST (a17_stat missing/ok=0); clearing cap and exiting",
             );
+            let _ = crate::sys::cv_set(env, "a17_screen_boost", "0");
             crate::thermal_guard::cleanup(env);
             crate::charge_assist::cleanup(env, &mut accel_rt);
             session_log.finish(None);
             return 0;
         }
         let (cfg, policy) = load_config_and_policy(env);
+        let boost = cfg.charge_accel_enable == 1 && cfg.a17_screen_boost == 1;
+        let _ = crate::sys::cv_set(env, "a17_screen_boost", if boost { "1" } else { "0" });
         let batt = read_battery_log(env);
         let charging = batt
             .as_ref()
@@ -1295,6 +1300,7 @@ fn run_a17_direct_svooc_cap(env: &SysEnv, log_path: &Path, dev: &DevicePolicy) -
     }
     let _ = crate::sys::cv_set(env, "svooc_ibus_ma", "0");
     let _ = crate::sys::cv_set(env, "a17_full_guard", "0");
+    let _ = crate::sys::cv_set(env, "a17_screen_boost", "0");
     let final_sample = last_a17_sample.map(|mut s| {
         s.target_ma = 0;
         s.engaged = false;
