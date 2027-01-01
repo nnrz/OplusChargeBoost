@@ -670,14 +670,37 @@ jobs:
             RELEASE_ASSETS+=(产物/update.json)
           fi
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "${RELEASE_ASSETS[@]}" --clobber
-            gh release edit "$TAG" --title "opluschargeboost ${TAG} (Universal Multi-KMI Rust)${TITLE_SUFFIX}" --notes-file release_notes.md --prerelease="$IS_PRERELEASE"
-          else
-            gh release create "$TAG" "${RELEASE_ASSETS[@]}" \
-              --title "opluschargeboost ${TAG} (Universal Multi-KMI Rust)${TITLE_SUFFIX}" \
-              --notes-file release_notes.md \
-              "${PRERELEASE_ARGS[@]}"
+          publish_release() {
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" "${RELEASE_ASSETS[@]}" --clobber && \
+                gh release edit "$TAG" \
+                  --title "opluschargeboost ${TAG} (Universal Multi-KMI Rust)${TITLE_SUFFIX}" \
+                  --notes-file release_notes.md \
+                  --prerelease="$IS_PRERELEASE"
+            else
+              gh release create "$TAG" "${RELEASE_ASSETS[@]}" \
+                --title "opluschargeboost ${TAG} (Universal Multi-KMI Rust)${TITLE_SUFFIX}" \
+                --notes-file release_notes.md \
+                "${PRERELEASE_ARGS[@]}"
+            fi
+          }
+
+          # GitHub's release API can transiently return HTTP 500/502/503. Retry the
+          # whole publish operation and re-check existence on each attempt so a
+          # partially-created release is completed instead of failing the build.
+          published=0
+          for attempt in 1 2 3 4 5; do
+            if publish_release; then
+              published=1
+              break
+            fi
+            delay=$((attempt * 10))
+            echo "::warning::Release publish attempt ${attempt}/5 failed for ${TAG}; retrying in ${delay}s"
+            sleep "$delay"
+          done
+          if [ "$published" -ne 1 ]; then
+            echo "::error::Failed to publish release ${TAG} after 5 attempts"
+            exit 1
           fi
 
       - name: Prepare Cloudflare Pages bundle
