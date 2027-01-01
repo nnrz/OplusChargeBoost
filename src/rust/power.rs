@@ -28,6 +28,80 @@ pub struct ProtoCapReq {
     pub pps_55w_unlock_active: bool,
 }
 
+/// Runtime telemetry snapshot used to detect transient kernel placeholder power/cap readings
+/// (e.g. `cpa_power=10000 mW` 5V/2A placeholder during UFCS/SVOOC/PPS reconnect) without
+/// delaying legitimate mid-session adapter thermal derates (e.g. 100W -> 45W / 9.1A -> 5.0A).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CapSanityObs {
+    pub chgtype: i64,
+    pub v_high_ok: bool,
+    pub discharging: bool,
+    pub engaged: bool,
+    pub vbus_mv: i64,
+    pub ibat_ibus_ma: i64,
+    pub adp_mw: i64,
+    pub cpa_mw: i64,
+    pub adapter_imax: i64,
+    pub pps_55w_unlock_active: bool,
+}
+
+/// Returns `true` when `adp_mw` / `cpa_mw` / `adapter_imax` is a transient un-synced kernel
+/// placeholder rather than a genuine fast-charging power limit:
+/// 1) Under active HV direct charge (`chgtype ∈ {8,14,15} && v_high_ok`), effective reported power
+///    `<= 10_000 mW` is unconditionally a 5V/2A placeholder (never a real 11V direct-charge cap),
+///    blocking both `Idle -> ENGAGE` (e.g. PLC110 909 mA lock) and mid-session spikes.
+/// 2) Physical contradiction guard:
+///    - Before `ENGAGE` (`!engaged`): rejects `reported_mw < measured_mw * 75%` (`measured_mw >= 15W`)
+///      or UFCS `adapter_imax < ibat_ibus * 70%` (`ibat_ibus >= 1500 mA`).
+///    - While `Active` (`engaged`): only rejects extreme placeholders (`reported_mw <= 15W &&
+///      measured_mw >= 25W`, or UFCS `adapter_imax <= 1000 mA && ibat_ibus >= 1500 mA`) so real
+///      mid-session adapter thermal derates take effect immediately even while `force_active=1`
+///      still holds live current.
+pub fn cap_sample_is_placeholder(obs: CapSanityObs) -> bool {
+    if !matches!(obs.chgtype, 8 | 14 | 15) || !obs.v_high_ok {
+        return false;
+    }
+    if obs.adp_mw <= 0 || obs.cpa_mw <= 0 {
+        return false;
+    }
+    let reported_mw = if obs.chgtype == 8 && obs.pps_55w_unlock_active {
+        obs.adp_mw.min(55_000)
+    } else {
+        obs.adp_mw.min(obs.cpa_mw)
+    };
+    if reported_mw <= 10_000 {
+        return true;
+    }
+    if obs.discharging || obs.vbus_mv <= 0 || obs.ibat_ibus_ma <= 0 {
+        return false;
+    }
+    let measured_mw = obs.vbus_mv.saturating_mul(obs.ibat_ibus_ma) / 1000;
+    if !obs.engaged {
+        if measured_mw >= 15_000 && reported_mw < measured_mw * 75 / 100 {
+            return true;
+        }
+        if obs.chgtype == 15
+            && obs.adapter_imax > 0
+            && obs.ibat_ibus_ma >= 1500
+            && obs.adapter_imax < obs.ibat_ibus_ma * 70 / 100
+        {
+            return true;
+        }
+    } else {
+        if reported_mw <= 15_000 && measured_mw >= 25_000 {
+            return true;
+        }
+        if obs.chgtype == 15
+            && obs.adapter_imax > 0
+            && obs.adapter_imax <= 1000
+            && obs.ibat_ibus_ma >= 1500
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Strictly monotonic 11V-bus current lookup table from adapter power (mW).
 pub fn cap_from_power(mw: i64) -> i64 {
     if mw <= 0 {

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   parseKV, parseDiag, parseCsvPoints, friendlyNote, parseCsvListEntries,
   computeSessionStats, fmtDuration, validateConfBeforeSave, getPolicy, getUvInfo,
+  formatCmdError, filterLogLines, VOTER_PHASE_MAP,
 } from '@/lib/parsers';
 import { shellQuote, isSafeDir, buildWebuiCommand, setConfCommand, resolveModuleDir } from '@/lib/bridge';
 
@@ -57,6 +58,11 @@ describe('csv parser and formatters', () => {
     expect(friendlyNote('a17_direct')).toBe('SVOOC 直连限流');
     expect(friendlyNote('a17_hold')).toBe('高温释放 · 交还原厂');
     expect(friendlyNote('generic_cap')).toBe('通用限流接管');
+    expect(friendlyNote('PPS_MOS_WD')).toBe('PPS 看门狗释放');
+    expect(friendlyNote('adj=1 err=0')).toBe('升流调节');
+    expect(friendlyNote('adj=-1 err=0')).toBe('降流调节');
+    expect(friendlyNote('adj=0 err=0')).toBe('维持稳定');
+    expect(VOTER_PHASE_MAP.cv_only.text).toBe('恒压调节');
   });
 
   it('skips integration across >60s gaps and computes stats', () => {
@@ -113,6 +119,31 @@ describe('config cross-key validation', () => {
     expect(validateConfBeforeSave({ ...baseVals, GENERIC_CAP_MA: 0 }, pol, { route: 'generic' })).toBeNull();
     expect(validateConfBeforeSave({ ...baseVals, GENERIC_CAP_MA: 100 }, pol, { route: 'generic' })).toMatch(/GENERIC/);
     expect(validateConfBeforeSave({ ...baseVals, SVOOC_CAP_MAX: 13000 }, pol, { route: 'a17' })).toMatch(/SVOOC_CAP_MAX/);
+  });
+  it('uses dynamic device temperature ceilings and formats backend errors', () => {
+    const pol = getPolicy({ POLICY_ENGAGE_MAX_TEMP: '495' });
+    expect(validateConfBeforeSave({ ...baseVals, THERMAL_TARGET: 500 }, pol, { route: 'voter' })).toMatch(/目标平衡温度/);
+    expect(validateConfBeforeSave({ ...baseVals, NIGHT_THERMAL_TARGET: 500 }, pol, { route: 'voter' })).toMatch(/夜间目标温度/);
+    expect(validateConfBeforeSave({ ...baseVals, FULL_HOOK_MAX_TEMP: 500 }, pol, { route: 'voter' })).toMatch(/满充拦截温度/);
+    expect(formatCmdError({ code: 1, err: 'invalid_temp_bounds' }, { CODE: 'invalid_temp_bounds', POLICY_ENGAGE_MAX_TEMP: '495' }, '失败')).toContain('49.5°C');
+    expect(formatCmdError({ code: 1 }, { CODE: 'invalid_value', DETAIL: 'FULL_HOOK_MAX_TEMP', POLICY_ENGAGE_MAX_TEMP: '495' }, '失败')).toContain('49.5°C');
+    expect(formatCmdError({ code: 1 }, { CODE: 'pps_sp_needs_ladder', POLICY_PPS_VALIDATE_MAX_MV: '4490' }, '失败')).toContain('4490mV');
+  });
+});
+
+describe('log filters include new protection events', () => {
+  it('keeps CP_HEADROOM/HW_TRIP/PPS_MOS_WD in events and warnings', () => {
+    const log = [
+      '[1] CP_HEADROOM ceiling=4200',
+      '[2] HW_TRIP cut',
+      '[3] PPS_MOS_WD release',
+      '[4] random unrelated line',
+    ].join('\n');
+    const events = filterLogLines(log, 'events');
+    expect(events).toHaveLength(3);
+    const warn = filterLogLines(log, 'warn');
+    expect(warn).toHaveLength(3);
+    expect(warn.join('\n')).not.toContain('random unrelated');
   });
 });
 

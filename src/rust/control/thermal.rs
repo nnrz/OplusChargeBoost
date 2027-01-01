@@ -8,11 +8,26 @@ use crate::units::{BusMa, Temp01C};
 
 /// Battery protection-board Fuel Gauge IC (`T_FG`) soft-derate protection thresholds (0.1°C).
 /// Strictly below OEM's 80.0°C (`800`) `TFG_VOTER` hard-disconnect cutoff; never masks `TFG_VOTER`.
-pub const TFG_SOFT_START_01C: i64 = 720;
-pub const TFG_TARGET_01C: i64 = 750;
-pub const TFG_HARD_BACKOFF_01C: i64 = 775;
-pub const TFG_RELEASE_01C: i64 = 700;
-pub const TFG_STALE_MS: u64 = 15_000;
+const TFG_SOFT_START_01C: i64 = 720;
+const TFG_TARGET_01C: i64 = 750;
+const TFG_HARD_BACKOFF_01C: i64 = 775;
+/// Immediate floor-cut threshold (`78.5°C`), strictly ahead of OEM `80.0°C` `TFG_VOTER` cutoff.
+pub(crate) const TFG_HARD_FLOOR_01C: i64 = 785;
+const TFG_RELEASE_01C: i64 = 700;
+const TFG_STALE_MS: u64 = 15_000;
+
+/// Cool-battery hysteresis thresholds (0.1°C): enter cool mode at `<= 21.0°C`, exit at `>= 25.0°C`,
+/// eliminating flapping around `22.0°C`.
+pub(crate) const COOL_ENTER_01C: i64 = 210;
+pub(crate) const COOL_EXIT_01C: i64 = 250;
+
+pub(crate) const fn update_cool_mode(active: bool, temp_01c: i64) -> bool {
+    if active {
+        temp_01c < COOL_EXIT_01C
+    } else {
+        temp_01c <= COOL_ENTER_01C
+    }
+}
 
 /// Evict samples older than `window_ms` from a sliding temperature history queue.
 fn prune_temp_hist(hist: &mut VecDeque<(u64, i64)>, now_ms: u64, window_ms: u64) {
@@ -52,7 +67,7 @@ fn temp_hist_slope(
 
 /// Relative anti-windup margin: `(cap * 12 / 100).clamp(300, 600)`.
 /// Keeps 600mA on 100W/55W chargers while scaling down to 360mA on 3A PPS / 33W adapters.
-pub const fn thermal_anti_windup_margin(cap: BusMa) -> i64 {
+pub(crate) const fn thermal_anti_windup_margin(cap: BusMa) -> i64 {
     let raw = cap.0 * 12 / 100;
     if raw < 300 {
         300
@@ -65,47 +80,49 @@ pub const fn thermal_anti_windup_margin(cap: BusMa) -> i64 {
 
 /// Strongly typed request for `ThermalState::anchor_for_drop`.
 #[derive(Clone, Copy, Debug)]
-pub struct ThermalAnchorReq {
-    pub temp: Temp01C,
-    pub target: Temp01C,
-    pub live_ma: BusMa,
-    pub floor: BusMa,
-    pub cap: BusMa,
-    pub min_temp_margin: i64,
-    pub min_drop_ma: i64,
+pub(super) struct ThermalAnchorReq {
+    pub(crate) temp: Temp01C,
+    pub(crate) target: Temp01C,
+    pub(crate) live_ma: BusMa,
+    pub(crate) floor: BusMa,
+    pub(crate) cap: BusMa,
+    pub(crate) min_temp_margin: i64,
+    pub(crate) min_drop_ma: i64,
 }
 
 /// Strongly typed single-tick input to `ThermalState::step`.
 #[derive(Clone, Copy, Debug)]
-pub struct ThermalInput {
-    pub temp: Temp01C,
-    pub cap: BusMa,
-    pub floor: BusMa,
-    pub target: Temp01C,
-    pub now_ms: u64,
-    pub cv_only: bool,
-    pub discharging: bool,
-    pub v_high_ok: bool,
-    pub ibat_ibus: BusMa,
-    pub bypass_anti_windup: bool,
+pub(crate) struct ThermalInput {
+    pub(crate) temp: Temp01C,
+    pub(crate) cap: BusMa,
+    pub(crate) floor: BusMa,
+    pub(crate) target: Temp01C,
+    pub(crate) now_ms: u64,
+    /// Orthogonal upward-raise lock (e.g. ADSP `SOC >= 76%` monotonic ratchet or active OV calm).
+    /// Unlike legacy `cv_only`, normal CV charging does NOT lock thermal recovery (e.g. night->day).
+    pub(crate) lock_raise: bool,
+    pub(crate) discharging: bool,
+    pub(crate) v_high_ok: bool,
+    pub(crate) ibat_ibus: BusMa,
+    pub(crate) bypass_anti_windup: bool,
 }
 
 /// Critically damped Velocity-PI thermal closed-loop outer controller.
 #[derive(Clone, Debug, Default)]
-pub struct ThermalState {
-    pub init: bool,
-    pub ith_cur: i64,
-    pub ceil: i64,
-    pub pred: i64,
-    pub hist: VecDeque<(u64, i64)>,
-    pub hist_last_ms: u64,
-    pub last_ms: u64,
-    pub drop_ms: u64,
-    pub last_target: Option<i64>,
+pub(crate) struct ThermalState {
+    pub(crate) init: bool,
+    pub(crate) ith_cur: i64,
+    pub(crate) ceil: i64,
+    pub(crate) pred: i64,
+    pub(crate) hist: VecDeque<(u64, i64)>,
+    pub(crate) hist_last_ms: u64,
+    pub(crate) last_ms: u64,
+    pub(crate) drop_ms: u64,
+    pub(crate) last_target: Option<i64>,
 }
 
 impl ThermalState {
-    pub fn reset_window(&mut self, temp: i64, now_t: u64) {
+    pub(crate) fn reset_window(&mut self, temp: i64, now_t: u64) {
         self.last_ms = now_t;
         self.hist.clear();
         self.hist.push_back((now_t, temp));
@@ -113,11 +130,11 @@ impl ThermalState {
         self.pred = temp;
     }
 
-    pub fn clear_all(&mut self) {
+    pub(crate) fn clear_all(&mut self) {
         *self = Self::default();
     }
 
-    pub fn step(&mut self, inp: ThermalInput) -> BusMa {
+    pub(crate) fn step(&mut self, inp: ThermalInput) -> BusMa {
         let t = inp.temp.0;
         let cap = inp.cap.0;
         let floor = inp.floor.0;
@@ -194,7 +211,7 @@ impl ThermalState {
                     && (err > -3
                         || span_ms < 15_000
                         || (slope60 > 0 && !allow_slope_up)
-                        || inp.cv_only
+                        || inp.lock_raise
                         || inp.discharging
                         || !inp.v_high_ok
                         || (!inp.bypass_anti_windup
@@ -229,14 +246,16 @@ impl ThermalState {
 
     /// Immediately drop unused thermal headroom down to `live_ma` when `temp >= target + min_temp_margin`
     /// and current headroom exceeds `anchor` by at least `min_drop_ma`.
-    pub fn anchor_for_drop(&mut self, req: ThermalAnchorReq) -> Option<i64> {
+    pub(super) fn anchor_for_drop(&mut self, req: ThermalAnchorReq) -> Option<i64> {
         if !self.init
             || req.live_ma.0 <= 0
+            || req.cap.0 <= 0
             || req.temp.0 < req.target.0.saturating_add(req.min_temp_margin)
         {
             return None;
         }
-        let anchor = req.live_ma.0.clamp(req.floor.0, req.cap.0);
+        let lo = req.floor.0.min(req.cap.0).max(0);
+        let anchor = req.live_ma.0.clamp(lo, req.cap.0);
         if self.ith_cur >= anchor.saturating_add(req.min_drop_ma.max(1)) {
             let prev = self.ith_cur;
             self.ith_cur = anchor;
@@ -247,7 +266,7 @@ impl ThermalState {
 
     /// Pull down stale high headroom near live `ibat_ibus` when approaching `target` temp
     /// (used by ADSP SVOOC assist where ADSP's native voltage curve tapers current below `ith_cur`).
-    pub fn anchor_headroom(
+    pub(crate) fn anchor_headroom(
         &mut self,
         temp: Temp01C,
         target: Temp01C,
@@ -269,23 +288,23 @@ impl ThermalState {
 /// Smoothly pulls back bus current ceiling across 72.0–77.5°C to prevent high-power sessions from slamming
 /// into OEM's 80.0°C `TFG_VOTER` hard disconnect while leaving `TFG_VOTER` completely intact.
 #[derive(Clone, Debug, Default)]
-pub struct TfgGuardState {
-    pub active: bool,
-    pub ceil_ma: i64,
-    pub last_seq: u32,
-    pub last_fresh_ms: u64,
-    pub last_temp: i64,
-    pub pred_temp: i64,
-    pub last_step_ms: u64,
-    pub hist: VecDeque<(u64, i64)>,
+pub(crate) struct TfgGuardState {
+    pub(crate) active: bool,
+    pub(crate) ceil_ma: i64,
+    pub(crate) last_seq: u32,
+    pub(crate) last_fresh_ms: u64,
+    pub(crate) last_temp: i64,
+    pub(crate) pred_temp: i64,
+    pub(crate) last_step_ms: u64,
+    pub(crate) hist: VecDeque<(u64, i64)>,
 }
 
 impl TfgGuardState {
-    pub fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         *self = Self::default();
     }
 
-    pub fn step(
+    pub(crate) fn step(
         &mut self,
         tfg: Option<TfgStat>,
         cap: BusMa,
@@ -293,7 +312,6 @@ impl TfgGuardState {
         now_ms: u64,
     ) -> Option<BusMa> {
         let cap_ma = cap.0;
-        let floor_ma = floor.0.max(300).min(cap_ma.max(300));
         let Some(st) = tfg.filter(|s| s.ok && s.seq > 0) else {
             if self.active {
                 self.active = false;
@@ -314,8 +332,12 @@ impl TfgGuardState {
         }
 
         if cap_ma <= 0 {
+            if self.active {
+                self.active = false;
+            }
             return None;
         }
+        let floor_ma = floor.0.max(300).min(cap_ma).max(0);
 
         let temp = self.last_temp;
         let (_, slope10) =
@@ -331,6 +353,12 @@ impl TfgGuardState {
             } else {
                 return None;
             }
+        }
+
+        if temp >= TFG_HARD_FLOOR_01C {
+            self.ceil_ma = floor_ma;
+            self.last_step_ms = now_ms;
+            return Some(BusMa(self.ceil_ma));
         }
 
         let dt_ms = now_ms.saturating_sub(self.last_step_ms).min(5000) as i64;

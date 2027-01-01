@@ -441,7 +441,9 @@ pub fn cmd_csv_read(env: &SysEnv, bn: &str) -> (i32, String) {
                 | "HARD_RED"
                 | "EMERG"
                 | "HW_TRIP"
+                | "PPS_MOS_WD"
                 | "HIGH_TEMP_RELEASE"
+                | "LOW_TEMP_RELEASE"
                 | "BUS_DROP"
         ) {
             prot += 1;

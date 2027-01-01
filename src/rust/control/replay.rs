@@ -8,11 +8,13 @@
 // - In-repo sanitized traces run in CI; local `.local/issue/**/*.csv(.gz)` corpus runs automatically
 //   when present on the maintainer's workstation.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::control::engine::{ControlEngine, ControlOut, StartupObs, TickEvent, TickObs};
+use crate::control::contract::{ControlOut, StartupObs, TickEvent, TickObs};
+use crate::control::engine::ControlEngine;
 use crate::control::sim::{policy_and_config_for_model, Rc2Params, Rc2State};
 use crate::control::thresholds::SvoocStat;
 use crate::device::test_fixture_policy;
@@ -99,14 +101,23 @@ fn parse_csv_str(content: &str) -> ParsedCsv {
     ParsedCsv { series_hint, rows }
 }
 
-/// Companion-log metadata extracted (from same dir or sibling `../logs/` & `../manifest.txt`).
+/// Companion-log metadata extracted (from same dir or sibling `../logs/`, `../manifest.txt`, `../recon.txt`).
 #[derive(Clone, Debug, Default)]
 struct CompanionMeta {
     model: Option<String>,
     thermal_target: Option<i64>,
+    setpoint: Option<i64>,
+    pps_setpoint: Option<i64>,
+    volt_max: Option<i64>,
+    hard_red: Option<i64>,
+    failsafe: Option<i64>,
+    fv_target: Option<i64>,
     ufcs_power_mw: Option<i64>,
     pps_power_mw: Option<i64>,
     svooc_power_mw: Option<i64>,
+    ufcs_base_max: Option<i64>,
+    pps_55w_unlock: bool,
+    pps_cap_max: Option<i64>,
 }
 
 fn parse_kv_i64(line: &str, key: &str) -> Option<i64> {
@@ -142,6 +153,62 @@ fn scan_companion_logs(csv_path: &Path) -> CompanionMeta {
                     if meta.thermal_target.is_none() {
                         if let Some(v) = line.strip_prefix("CFG_THERMAL_TARGET=") {
                             meta.thermal_target = v.trim().parse::<i64>().ok();
+                        }
+                    }
+                    if meta.setpoint.is_none() {
+                        if let Some(v) = line.strip_prefix("CFG_SETPOINT=") {
+                            meta.setpoint = v.trim().parse::<i64>().ok();
+                        }
+                    }
+                    if meta.pps_setpoint.is_none() {
+                        if let Some(v) = line.strip_prefix("CFG_PPS_SETPOINT=") {
+                            meta.pps_setpoint = v.trim().parse::<i64>().ok();
+                        }
+                    }
+                    if meta.volt_max.is_none() {
+                        if let Some(v) = line.strip_prefix("CFG_VOLT_MAX=") {
+                            meta.volt_max = v.trim().parse::<i64>().ok();
+                        }
+                    }
+                    if meta.hard_red.is_none() {
+                        if let Some(v) = line.strip_prefix("CFG_HARD_RED=") {
+                            meta.hard_red = v.trim().parse::<i64>().ok();
+                        }
+                    }
+                    if meta.failsafe.is_none() {
+                        if let Some(v) = line.strip_prefix("CFG_FAILSAFE=") {
+                            meta.failsafe = v.trim().parse::<i64>().ok();
+                        }
+                    }
+                    if meta.fv_target.is_none() {
+                        if let Some(v) = line.strip_prefix("CFG_FV_TARGET=") {
+                            meta.fv_target = v.trim().parse::<i64>().ok();
+                        }
+                    }
+                    if let Some(v) = line.strip_prefix("CFG_PPS_55W_UNLOCK=") {
+                        if v.trim() == "1" {
+                            meta.pps_55w_unlock = true;
+                        }
+                    }
+                    if meta.pps_cap_max.is_none() {
+                        if let Some(v) = line.strip_prefix("CFG_PPS_CAP_MAX=") {
+                            meta.pps_cap_max = v.trim().parse::<i64>().ok();
+                        }
+                    }
+                }
+            }
+            for aux in [bundle_root.join("recon.txt"), bundle_root.join("nodes.txt")] {
+                if let Ok(txt) = fs::read_to_string(&aux) {
+                    for line in txt.lines() {
+                        if meta.ufcs_base_max.is_none()
+                            && line.contains("UFCS_CURR")
+                            && line.contains("BASE_MAX_VOTER")
+                        {
+                            if let Some(v) = parse_kv_i64(line, "v=") {
+                                if v > 0 {
+                                    meta.ufcs_base_max = Some(v);
+                                }
+                            }
                         }
                     }
                 }
@@ -438,6 +505,7 @@ struct ReplaySummary {
     rows: usize,
     engaged_rows: usize,
     max_target_ma: i64,
+    min_engaged_target_ma: i64,
     max_vbat_mv: i64,
     failsafe_events: usize,
     failsafe_latches: usize,
@@ -446,10 +514,15 @@ struct ReplaySummary {
     emerg_events: usize,
     cp_headroom_events: usize,
     hw_trip_events: usize,
+    bus_drop_events: usize,
+    tail_handover_events: usize,
     timer_resets: usize,
     high_r_latched: bool,
     soft_cap_locked: bool,
     terminated: bool,
+    term_elapsed_ms: Option<u64>,
+    undervolt_low_curr_rows: usize,
+    mid_soc_floor_lock_rows: usize,
     high_temp_releases: usize,
     low_temp_holds: usize,
     mean_abs_target_diff_ma: Option<i64>,
@@ -465,19 +538,62 @@ struct CounterfactualSummary {
     max_abs_delta_t_01c: f64,
 }
 
+fn apply_companion_meta_to_cfg(cfg: &mut crate::config::Config, meta: &CompanionMeta) {
+    if let Some(tt) = meta.thermal_target {
+        cfg.thermal_target = tt;
+    }
+    if let Some(sp) = meta.setpoint {
+        cfg.setpoint = sp;
+        cfg.warn_zone = (sp - 60).max(4200);
+        cfg.stop_zone = (sp - 30).max(cfg.warn_zone + 1);
+    }
+    if let Some(psp) = meta.pps_setpoint {
+        cfg.pps_setpoint = psp;
+    }
+    if let Some(vm) = meta.volt_max {
+        cfg.volt_max = vm;
+    }
+    if let Some(hr) = meta.hard_red {
+        cfg.hard_red = hr;
+    }
+    if let Some(fs) = meta.failsafe {
+        cfg.failsafe = fs;
+    }
+    if let Some(fv) = meta.fv_target {
+        cfg.fv_target = fv;
+    }
+    if meta.pps_55w_unlock {
+        cfg.pps_55w_unlock = 1;
+    }
+    if let Some(pc) = meta.pps_cap_max {
+        cfg.pps_cap_max = pc;
+    }
+}
+
 fn replay_csv_records(
     parsed: &ParsedCsv,
     model: &str,
     meta: &CompanionMeta,
     led_on_override: bool,
 ) -> ReplaySummary {
-    let (policy, mut cfg, caps) = policy_and_config_for_model(model);
-    if let Some(tt) = meta.thermal_target {
-        cfg.thermal_target = tt;
-    }
+    let (mut policy, mut cfg, caps) = policy_and_config_for_model(model);
+    apply_companion_meta_to_cfg(&mut cfg, meta);
     if let Some(s) = parsed.series_hint {
         cfg.cell_series = s;
+        policy.cell_series = CellSeries::from_u8(s).unwrap_or(policy.cell_series);
     }
+    let pps_unlock_stat = (cfg.pps_55w_unlock != 0 && policy.pps_55w_unlockable).then_some(
+        crate::control::PpsUnlockStat {
+            scan_ok: true,
+            captured: true,
+            active: true,
+            orig_ma: 4400,
+            cur_ma: 5600,
+            target_ma: 5600,
+            canary: false,
+            patched: 1,
+        },
+    );
     let has_svooc = parsed.rows.iter().any(|r| r.chgtype == 14);
     if has_svooc && caps.has_ap_voocphy {
         cfg.svooc_cv_enable = 1;
@@ -495,12 +611,16 @@ fn replay_csv_records(
         txbuff_ok: true,
         ..Default::default()
     });
+    let term_soc = cfg.term_soc;
+    let term_curr = cfg.term_curr;
     let (mut engine, _) = ControlEngine::new(cfg, policy.clone(), caps, true);
 
     let mut sum = ReplaySummary {
         rows: parsed.rows.len(),
+        min_engaged_target_ma: i64::MAX,
         ..Default::default()
     };
+    let mut first_term_qual_ms: Option<u64> = None;
     if parsed.rows.is_empty() {
         sum.final_phase = engine.phase_name();
         return sum;
@@ -567,11 +687,11 @@ fn replay_csv_records(
             adapter_power: power_mw,
             cpa_power: power_mw,
             adapter_imax: 0,
-            ufcs_base_max: 0,
+            ufcs_base_max: meta.ufcs_base_max.unwrap_or(0),
             warm_stat: None,
             svooc_stat,
             tfg_stat: None,
-            pps_unlock_stat: None,
+            pps_unlock_stat,
             opluschargeboost_loaded: true,
             plc_on: row.note == "PLC_BYPASS",
             plc_status: if row.note == "PLC_BYPASS" {
@@ -584,6 +704,16 @@ fn replay_csv_records(
             health: None,
             night_active: false,
         };
+        let v_high_ol = row.vbus_mv > if row.chgtype == 8 { 5500 } else { 6500 };
+        let ibus_ol = policy
+            .cell_series
+            .cell_to_bus(CellMa(row.ibat_ma), v_high_ol)
+            .0;
+        if row.soc >= term_soc && ibus_ol <= term_curr && v_high_ol {
+            first_term_qual_ms.get_or_insert(now_ms);
+        } else {
+            first_term_qual_ms = None;
+        }
 
         let pre_eff_cap = engine.effective_cap_ma();
         let out = engine.step_tick(&obs);
@@ -610,6 +740,8 @@ fn replay_csv_records(
                     "EMERG" => sum.emerg_events += 1,
                     "CP_HEADROOM" => sum.cp_headroom_events += 1,
                     "HW_TRIP" => sum.hw_trip_events += 1,
+                    "BUS_DROP" => sum.bus_drop_events += 1,
+                    "TERMINATE_TAIL" => sum.tail_handover_events += 1,
                     "HIGH_TEMP_RELEASE" => sum.high_temp_releases += 1,
                     "LOW_TEMP_HOLD" | "LOW_TEMP_RELEASE" => sum.low_temp_holds += 1,
                     "SOFT_CAP_LOCK" => sum.soft_cap_locked = true,
@@ -621,6 +753,11 @@ fn replay_csv_records(
                         sum.failsafe_latches += 1;
                     } else if msg.starts_with("TERMINATE") {
                         sum.terminated = true;
+                        if let Some(t0) = first_term_qual_ms {
+                            if sum.term_elapsed_ms.is_none() {
+                                sum.term_elapsed_ms = Some(now_ms.saturating_sub(t0));
+                            }
+                        }
                     }
                 }
                 TickEvent::TimerReset(_) => {
@@ -651,14 +788,22 @@ fn replay_csv_records(
         if let Some(a) = engine.active() {
             sum.engaged_rows += 1;
             sum.max_target_ma = sum.max_target_ma.max(a.target.0);
+            sum.min_engaged_target_ma = sum.min_engaged_target_ma.min(a.target.0);
+            let sp = engine.eff.setpoint;
+            if v_high_ol && row.soc >= 85 && row.vbat_mv <= sp - 35 && a.target.0 <= 600 {
+                sum.undervolt_low_curr_rows += 1;
+            }
+            if v_high_ol && row.vbat_mv <= sp - 80 && a.target.0 <= 950 && row.temp01 < 440 {
+                sum.mid_soc_floor_lock_rows += 1;
+            }
             if row.recorded_target_ma > 0 && row.note.starts_with("adj=") {
                 diff_sum += (a.target.0 - row.recorded_target_ma).abs();
                 diff_cnt += 1;
             }
-            if a.pid.dcir.high_r_mode {
+            if a.cv.dcir.high_r_mode {
                 sum.high_r_latched = true;
             }
-            if a.pid.ratchet.locked {
+            if a.cv.ov_episodes >= 2 {
                 sum.soft_cap_locked = true;
             }
         }
@@ -683,13 +828,23 @@ fn replay_csv_counterfactual(
 ) -> CounterfactualSummary {
     let cell_model = identify_cell_rc2_from_csv(&parsed.rows);
     let (mut policy, mut cfg, caps) = policy_and_config_for_model(model);
-    if let Some(tt) = meta.thermal_target {
-        cfg.thermal_target = tt;
-    }
+    apply_companion_meta_to_cfg(&mut cfg, meta);
     if let Some(s) = parsed.series_hint {
         cfg.cell_series = s;
         policy.cell_series = CellSeries::from_u8(s).unwrap_or(policy.cell_series);
     }
+    let pps_unlock_stat = (cfg.pps_55w_unlock != 0 && policy.pps_55w_unlockable).then_some(
+        crate::control::PpsUnlockStat {
+            scan_ok: true,
+            captured: true,
+            active: true,
+            orig_ma: 4400,
+            cur_ma: 5600,
+            target_ma: 5600,
+            canary: false,
+            patched: 1,
+        },
+    );
     let series = policy.cell_series;
     let has_svooc = parsed.rows.iter().any(|r| r.chgtype == 14);
     if has_svooc && caps.has_ap_voocphy {
@@ -708,12 +863,16 @@ fn replay_csv_counterfactual(
         txbuff_ok: true,
         ..Default::default()
     });
+    let term_soc = cfg.term_soc;
+    let term_curr = cfg.term_curr;
     let (mut engine, _) = ControlEngine::new(cfg, policy.clone(), caps, true);
 
     let mut sum = ReplaySummary {
         rows: parsed.rows.len(),
+        min_engaged_target_ma: i64::MAX,
         ..Default::default()
     };
+    let mut first_term_qual_ms: Option<u64> = None;
     if parsed.rows.is_empty() {
         sum.final_phase = engine.phase_name();
         return CounterfactualSummary {
@@ -887,11 +1046,11 @@ fn replay_csv_counterfactual(
             adapter_power: power_mw,
             cpa_power: power_mw,
             adapter_imax: 0,
-            ufcs_base_max: 0,
+            ufcs_base_max: meta.ufcs_base_max.unwrap_or(0),
             warm_stat: None,
             svooc_stat,
             tfg_stat: None,
-            pps_unlock_stat: None,
+            pps_unlock_stat,
             opluschargeboost_loaded: true,
             plc_on: row.note == "PLC_BYPASS",
             plc_status: if row.note == "PLC_BYPASS" {
@@ -904,6 +1063,14 @@ fn replay_csv_counterfactual(
             health: None,
             night_active: false,
         };
+        let ibus_sim = series
+            .cell_to_bus(CellMa(i_sim_cell.round() as i64), v_high)
+            .0;
+        if row.soc >= term_soc && ibus_sim <= term_curr && v_high {
+            first_term_qual_ms.get_or_insert(now_ms);
+        } else {
+            first_term_qual_ms = None;
+        }
 
         let pre_eff_cap = engine.effective_cap_ma();
         let out = engine.step_tick(&obs);
@@ -944,6 +1111,8 @@ fn replay_csv_counterfactual(
                     "EMERG" => sum.emerg_events += 1,
                     "CP_HEADROOM" => sum.cp_headroom_events += 1,
                     "HW_TRIP" => sum.hw_trip_events += 1,
+                    "BUS_DROP" => sum.bus_drop_events += 1,
+                    "TERMINATE_TAIL" => sum.tail_handover_events += 1,
                     "HIGH_TEMP_RELEASE" => sum.high_temp_releases += 1,
                     "LOW_TEMP_HOLD" | "LOW_TEMP_RELEASE" => sum.low_temp_holds += 1,
                     "SOFT_CAP_LOCK" => sum.soft_cap_locked = true,
@@ -955,6 +1124,11 @@ fn replay_csv_counterfactual(
                         sum.failsafe_latches += 1;
                     } else if msg.starts_with("TERMINATE") {
                         sum.terminated = true;
+                        if let Some(t0) = first_term_qual_ms {
+                            if sum.term_elapsed_ms.is_none() {
+                                sum.term_elapsed_ms = Some(now_ms.saturating_sub(t0));
+                            }
+                        }
                     }
                 }
                 TickEvent::TimerReset(_) => {
@@ -986,14 +1160,22 @@ fn replay_csv_counterfactual(
         if let Some(a) = engine.active() {
             sum.engaged_rows += 1;
             sum.max_target_ma = sum.max_target_ma.max(a.target.0);
+            sum.min_engaged_target_ma = sum.min_engaged_target_ma.min(a.target.0);
+            let sp = engine.eff.setpoint;
+            if v_high && row.soc >= 85 && v_sim_mv <= sp - 35 && a.target.0 <= 600 {
+                sum.undervolt_low_curr_rows += 1;
+            }
+            if v_high && v_sim_mv <= sp - 80 && a.target.0 <= 950 && t_sim_01c < 440 {
+                sum.mid_soc_floor_lock_rows += 1;
+            }
             if row.recorded_target_ma > 0 && row.note.starts_with("adj=") {
                 diff_sum += (a.target.0 - row.recorded_target_ma).abs();
                 diff_cnt += 1;
             }
-            if a.pid.dcir.high_r_mode {
+            if a.cv.dcir.high_r_mode {
                 sum.high_r_latched = true;
             }
-            if a.pid.ratchet.locked {
+            if a.cv.ov_episodes >= 2 {
                 sum.soft_cap_locked = true;
             }
         }
@@ -1152,17 +1334,146 @@ fn replay_system_id_and_delta_response_counterfactual_mitigates_ovp() {
     );
 }
 
+/// Always-on CI regression gate over synthetic, privacy-clean representative traces under
+/// `tests/fixtures/` covering Categories A, B, E, and G (runs in GitHub Actions without `.local/issue/`).
+#[test]
+fn replay_ci_synthetic_cat_a_b_e_g_fixtures() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+
+    // 1. Cat A: transient tick-1 FAILSAFE + -177mV IR drop across SOC 85% recovers cleanly (no 910mA lock)
+    {
+        let text = fs::read_to_string(dir.join("cat_a_failsafe_ir_drop_recovery.csv"))
+            .expect("Cat A fixture must exist");
+        let parsed = parse_csv_str(&text);
+        let meta = CompanionMeta {
+            model: Some("PJZ110".to_string()),
+            thermal_target: Some(450),
+            ufcs_power_mw: Some(100_000),
+            ..Default::default()
+        };
+        let cf = replay_csv_counterfactual(&parsed, "PJZ110", &meta, false);
+        assert_eq!(cf.replay.failsafe_latches, 0, "Cat A fixture must not FAILSAFE-latch");
+        assert_eq!(
+            cf.replay.mid_soc_floor_lock_rows, 0,
+            "Cat A fixture must eliminate 910mA floor lock, got {}",
+            cf.replay.mid_soc_floor_lock_rows
+        );
+        assert!(
+            cf.mean_delta_i_ma > 500.0,
+            "Cat A fixture counterfactual must recover substantially above legacy 910mA lock (dI={:+.1})",
+            cf.mean_delta_i_ma
+        );
+    }
+
+    // 2. Cat B: 55W PPS post-EMERG in [eff.warn, sp - 35] recovers cleanly without 300mA deadlock
+    {
+        let text = fs::read_to_string(dir.join("cat_b_pps_floor_deadlock_relief.csv"))
+            .expect("Cat B fixture must exist");
+        let parsed = parse_csv_str(&text);
+        let meta = CompanionMeta {
+            model: Some("PJZ110".to_string()),
+            thermal_target: Some(450),
+            pps_power_mw: Some(55_000),
+            ..Default::default()
+        };
+        let rep = replay_csv_records(&parsed, "PJZ110", &meta, false);
+        let cf = replay_csv_counterfactual(&parsed, "PJZ110", &meta, false);
+        assert_eq!(cf.replay.failsafe_events, 0, "Cat B fixture CF must have 0 FAILSAFE");
+        assert!(
+            rep.max_target_ma >= 4500,
+            "Cat B fixture 55W PPS must reach >=4500mA, got {}",
+            rep.max_target_ma
+        );
+        assert_eq!(
+            cf.replay.undervolt_low_curr_rows, 0,
+            "Cat B fixture must eliminate 300mA under-voltage lock, got {}",
+            cf.replay.undervolt_low_curr_rows
+        );
+        assert!(
+            cf.mean_delta_i_ma > 300.0,
+            "Cat B fixture counterfactual must recover cleanly above legacy 300mA lock (dI={:+.1})",
+            cf.mean_delta_i_ma
+        );
+    }
+
+    // 3. Cat E: 5Hz CV ticks on 1Hz stale gauge transient dip (0.4s) MUST NOT false-terminate;
+    //    subsequent 3 distinct 1Hz frames terminate cleanly (>=1.5s elapsed).
+    {
+        let text = fs::read_to_string(dir.join("cat_e_stale_5hz_term_dedup.csv"))
+            .expect("Cat E fixture must exist");
+        let parsed = parse_csv_str(&text);
+        let meta = CompanionMeta {
+            model: Some("PJZ110".to_string()),
+            thermal_target: Some(450),
+            ufcs_power_mw: Some(100_000),
+            ..Default::default()
+        };
+        let rep = replay_csv_records(&parsed, "PJZ110", &meta, false);
+        assert!(rep.terminated, "Cat E fixture must terminate on 3 distinct fresh 1Hz frames");
+        assert_eq!(rep.final_phase, "done_full");
+        let el_ms = rep.term_elapsed_ms.expect("term_elapsed_ms must be recorded");
+        assert!(
+            el_ms >= 1500,
+            "Cat E fixture must deduplicate stale 200ms ticks (>=1500ms, NOT 400ms), got {}ms",
+            el_ms
+        );
+    }
+
+    // 4. Cat G: transient 1.5s 5V dip at SOC=10% survives with 0 BUS_DROP;
+    //    sustained >=3.5s 5V drop at SOC=97% low-current CV hands over cleanly via TERMINATE_TAIL.
+    {
+        let text = fs::read_to_string(dir.join("cat_g_low_curr_5v_drop_handover.csv"))
+            .expect("Cat G fixture must exist");
+        let parsed = parse_csv_str(&text);
+        let meta = CompanionMeta {
+            model: Some("PJZ110".to_string()),
+            thermal_target: Some(450),
+            ufcs_power_mw: Some(100_000),
+            ..Default::default()
+        };
+        let rep = replay_csv_records(&parsed, "PJZ110", &meta, false);
+        assert_eq!(
+            rep.bus_drop_events, 0,
+            "Cat G fixture must survive 1.5s SOC=10% dip and not fault-drop SOC=97% tail"
+        );
+        assert!(
+            rep.tail_handover_events >= 1,
+            "Cat G fixture SOC=97% >=3.5s 5V drop must release cleanly via TERMINATE_TAIL"
+        );
+        assert_eq!(rep.final_phase, "done_full");
+    }
+}
+
 /// Automatically replays every real-device `.csv`/`.csv.gz` under `.local/issue/` when present locally,
 /// running BOTH open-loop parity replay and 2RC delta-response counterfactual replay.
-/// Gracefully no-ops in CI where `.local/` is gitignored and absent.
+/// Gracefully no-ops in CI where `.local/` is gitignored and absent unless `CVCHG_REQUIRE_CORPUS=1`.
 #[test]
 fn replay_local_issue_corpus_when_present() {
+    let require_corpus = std::env::var("CVCHG_REQUIRE_CORPUS")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".local/issue");
     if !root.is_dir() {
+        assert!(
+            !require_corpus,
+            "CVCHG_REQUIRE_CORPUS=1 set but local issue corpus directory is missing: {}",
+            root.display()
+        );
         return;
     }
     let mut csv_files = Vec::new();
     collect_csv_files(&root, &mut csv_files);
+    let extra_root = std::env::var_os("CVCHG_EXTRA_REPLAY_DIR").map(PathBuf::from);
+    if let Some(ref extra) = extra_root {
+        if extra.is_dir() {
+            collect_csv_files(extra, &mut csv_files);
+        } else if require_corpus {
+            panic!(
+                "CVCHG_REQUIRE_CORPUS=1 set but CVCHG_EXTRA_REPLAY_DIR is not a directory: {}",
+                extra.display()
+            );
+        }
+    }
     assert!(
         !csv_files.is_empty(),
         "expected real CSV files under {}",
@@ -1174,6 +1485,8 @@ fn replay_local_issue_corpus_when_present() {
     let mut identified_count = 0usize;
     let mut ol_total_fs = 0usize;
     let mut cf_total_fs = 0usize;
+    let mut golden_checked = 0usize;
+    let mut golden_hits: BTreeSet<&'static str> = BTreeSet::new();
 
     for path in &csv_files {
         let Some(text) = read_csv_text(path) else {
@@ -1184,13 +1497,20 @@ fn replay_local_issue_corpus_when_present() {
             continue;
         }
         let meta = scan_companion_logs(path);
-        let model = meta.model.as_deref().unwrap_or("PJZ110");
+        let fallback_model = if parsed.series_hint == Some(1) {
+            "PMS110"
+        } else {
+            "PJZ110"
+        };
+        let model = meta.model.as_deref().unwrap_or(fallback_model);
+        let rel = path
+            .strip_prefix(&root)
+            .ok()
+            .or_else(|| extra_root.as_deref().and_then(|er| path.strip_prefix(er).ok()))
+            .unwrap_or(path)
+            .display()
+            .to_string();
         if test_fixture_policy(model, "6.6-android15-8-4k").is_none() {
-            let rel = path
-                .strip_prefix(&root)
-                .unwrap_or(path)
-                .display()
-                .to_string();
             eprintln!("[REPLAY SKIP] {} (uncalibrated model={})", rel, model);
             continue;
         }
@@ -1205,13 +1525,8 @@ fn replay_local_issue_corpus_when_present() {
         ol_total_fs += rep.failsafe_events;
         cf_total_fs += cf.replay.failsafe_events;
 
-        let rel = path
-            .strip_prefix(&root)
-            .unwrap_or(path)
-            .display()
-            .to_string();
         eprintln!(
-            "[REPLAY] {:<48} model={:<7} rows={:4} OL(fs={}/{} hr={:4} em={:4} cp={:2} hwt={:2} lock={} vmax={}) CF(fs={}/{} hr={:4} em={:4} cp={:2} hwt={:2} lock={} vmax={} R={:.0}/{:.0}/{:.0}mO n={} rmse={:.1} dI={:+.0} max|dV|={:.0} max|dT|={:.1})",
+            "[REPLAY] {:<48} model={:<7} rows={:4} OL(fs={}/{} hr={:4} em={:4} cp={:2} hwt={:2} bd={} th={} uv={} fl={} vmax={}) CF(fs={}/{} hr={:4} em={:4} cp={:2} hwt={:2} uv={} fl={} vmax={} R={:.0}/{:.0}/{:.0}mO n={} rmse={:.1} dI={:+.0} max|dV|={:.0} max|dT|={:.1})",
             rel.chars().take(48).collect::<String>(),
             model,
             rep.rows,
@@ -1221,7 +1536,10 @@ fn replay_local_issue_corpus_when_present() {
             rep.emerg_events,
             rep.cp_headroom_events,
             rep.hw_trip_events,
-            u8::from(rep.soft_cap_locked),
+            rep.bus_drop_events,
+            rep.tail_handover_events,
+            rep.undervolt_low_curr_rows,
+            rep.mid_soc_floor_lock_rows,
             rep.max_vbat_mv,
             cf.replay.failsafe_events,
             cf.replay.failsafe_latches,
@@ -1229,7 +1547,8 @@ fn replay_local_issue_corpus_when_present() {
             cf.replay.emerg_events,
             cf.replay.cp_headroom_events,
             cf.replay.hw_trip_events,
-            u8::from(cf.replay.soft_cap_locked),
+            cf.replay.undervolt_low_curr_rows,
+            cf.replay.mid_soc_floor_lock_rows,
             cf.replay.max_vbat_mv,
             cf.model.rc2.r0_mohm,
             cf.model.rc2.r1_mohm,
@@ -1241,11 +1560,218 @@ fn replay_local_issue_corpus_when_present() {
             cf.max_abs_delta_t_01c
         );
 
+        // ---- 18-CSV Golden Regression Gate (Categories A–G + Healthy Baselines) ----
+        // Cat A: PLC110 R4 (910mA 44-minute circular deadlock in v2.5.0)
+        if rel.ends_with("cvchg-run-1798524057.csv.gz") {
+            golden_checked += 1;
+            golden_hits.insert("cat_a_plc110_r4");
+            assert_eq!(cf.replay.failsafe_latches, 0, "Cat A PLC110 R4 must not FAILSAFE-latch");
+            assert!(
+                cf.replay.mid_soc_floor_lock_rows < 30,
+                "Cat A PLC110 R4 must eliminate 910mA deadlock (was 1579+ rows), got {}",
+                cf.replay.mid_soc_floor_lock_rows
+            );
+        }
+        // Cat E: PLC110 R1 & R3 (0.4s stale-sample false TERMINATE in v2.5.0)
+        if rel.ends_with("cvchg-run-1798438527.csv.gz")
+            || rel.ends_with("cvchg-run-1798472501.csv.gz")
+        {
+            golden_checked += 1;
+            if rel.ends_with("cvchg-run-1798438527.csv.gz") {
+                golden_hits.insert("cat_e_plc110_r1");
+            } else {
+                golden_hits.insert("cat_e_plc110_r3");
+            }
+            if let Some(el_ms) = rep.term_elapsed_ms {
+                assert!(
+                    el_ms >= 1500,
+                    "Cat E {} must require >=3 fresh frames (>=1.5s, NOT 0.4s!), got {}ms",
+                    rel,
+                    el_ms
+                );
+            }
+            if rel.ends_with("cvchg-run-1798472501.csv.gz") {
+                assert_eq!(rep.bus_drop_events, 0, "Cat G PLC110 R3 SOC=10% 1s dip must not BUS_DROP");
+            }
+        }
+        // Cat G: PLC110 R2 (SOC=97% tgt=1423mA sustained 5V drop stuck 12m44s in v2.5.0)
+        if rel.ends_with("cvchg-run-1798459473.csv.gz") {
+            golden_checked += 1;
+            golden_hits.insert("cat_g_plc110_r2");
+            assert!(
+                rep.tail_handover_events >= 1,
+                "Cat G PLC110 R2 SOC=97% 5V drop must release cleanly via TERMINATE_TAIL"
+            );
+            assert_eq!(rep.bus_drop_events, 0, "SOC>=95% tail handover must not count BUS_DROP");
+        }
+        // Cat B: GH #17 PKR110 55W PPS unlock (locked at 300mA for 12m in v2.5.0)
+        if rel.ends_with("cvchg-run-1798353971.csv") {
+            golden_checked += 1;
+            golden_hits.insert("cat_b_pkr110_17");
+            assert_eq!(cf.replay.failsafe_events, 0, "Cat B PKR110 #17 CF must have 0 FAILSAFE");
+            assert!(
+                rep.max_target_ma >= 4500,
+                "Cat B PKR110 #17 55W PPS unlock must allow >=4500mA, got {}",
+                rep.max_target_ma
+            );
+            assert!(
+                cf.replay.undervolt_low_curr_rows < 30,
+                "Cat B PKR110 #17 must eliminate 300mA under-voltage lock (was 733 rows), got {}",
+                cf.replay.undervolt_low_curr_rows
+            );
+        }
+        // Cat B+C+H: PKG110 17°C cold tail 1S AP-SVOOC (598->500mA 20m lock + 129x HR in v2.5.0)
+        if rel.ends_with("cvchg-run-1798368022.csv") {
+            golden_checked += 1;
+            golden_hits.insert("cat_bc_pkg110_cold");
+            assert_eq!(cf.replay.failsafe_latches, 0, "Cat B/C PKG110 cold tail must not FAILSAFE-latch");
+            assert!(
+                cf.replay.hard_red_events <= 5,
+                "Cat C PKG110 cold tail CF must suppress 129x HR sawtooth (<=5), got {}",
+                cf.replay.hard_red_events
+            );
+            assert!(
+                cf.replay.undervolt_low_curr_rows < 200 && cf.mean_delta_i_ma > 0.0,
+                "Cat B PKG110 cold tail must break 20m 500mA lock (was 1356 rows) & improve current, got uv={} dI={:+.1}",
+                cf.replay.undervolt_low_curr_rows,
+                cf.mean_delta_i_ma
+            );
+        }
+        // Cat B: GH #8 RMX6688 1S AP-SVOOC (588mA 9.9m lock in v2.4.1)
+        if rel.ends_with("cvchg-run-1798134210.csv") {
+            golden_checked += 1;
+            golden_hits.insert("cat_b_rmx6688_8");
+            assert_eq!(cf.replay.failsafe_events, 0, "Cat B RMX6688 #8 CF must have 0 FAILSAFE");
+            assert_eq!(cf.replay.hard_red_events, 0, "Cat B RMX6688 #8 CF must have 0 HARD_RED");
+            assert!(
+                cf.replay.undervolt_low_curr_rows < 40,
+                "Cat B RMX6688 #8 must eliminate 588mA lock (was 1040 rows), got {}",
+                cf.replay.undervolt_low_curr_rows
+            );
+        }
+        // Cat C: PKX110 1S UFCS sawtooth & RMX5010 cold OVP
+        if rel.ends_with("cvchg-run-1798016230.csv.gz") {
+            golden_checked += 1;
+            golden_hits.insert("cat_c_pkx110_16230");
+            assert_eq!(cf.replay.failsafe_latches, 0, "Cat C PKX110 1798016230 must not FAILSAFE-latch");
+            assert!(cf.replay.hard_red_events <= 2, "got hr={}", cf.replay.hard_red_events);
+        }
+        if rel.ends_with("cvchg-run-1798017010.csv.gz") {
+            golden_checked += 1;
+            golden_hits.insert("cat_c_pkx110_17010");
+            assert!(
+                cf.replay.failsafe_latches <= 1 && !cf.replay.failsafe_breaker,
+                "Cat C PKX110 1798017010 must recover from single 4604mV spike without breaker"
+            );
+            assert!(cf.replay.hard_red_events <= 2, "got hr={}", cf.replay.hard_red_events);
+        }
+        if rel.ends_with("cvchg-run-1797560864.csv.gz") {
+            golden_checked += 1;
+            golden_hits.insert("cat_c_rmx5010_cold");
+            assert!(
+                cf.replay.failsafe_latches <= 1 && !cf.replay.failsafe_breaker,
+                "Cat C RMX5010 cold must prevent repeat FAILSAFE_HOLD breaker (was 2/2), got {}/{}",
+                cf.replay.failsafe_events,
+                cf.replay.failsafe_latches
+            );
+            assert!(
+                cf.replay.hard_red_events <= 5 && cf.replay.emerg_events <= 5,
+                "Cat C RMX5010 cold must suppress 338x HR / 135x EM sawtooth, got hr={} em={}",
+                cf.replay.hard_red_events,
+                cf.replay.emerg_events
+            );
+        }
+        // Cat D: PKG110 & PMS110 1S 11V CP bus headroom protection
+        if rel.ends_with("cvchg-run-1798012966.csv.gz")
+            || rel.ends_with("cvchg-run-1798222007.csv")
+        {
+            golden_checked += 1;
+            if rel.ends_with("cvchg-run-1798012966.csv.gz") {
+                golden_hits.insert("cat_d_pkg110_11v");
+            } else {
+                golden_hits.insert("cat_d_pms110_11v");
+            }
+            assert!(
+                rep.cp_headroom_events + rep.hw_trip_events >= 1,
+                "Cat D {} must fire CP_HEADROOM or HW_TRIP on 11V rail spike",
+                rel
+            );
+        }
+        // Cat F: GH #5 PMS110 thermal saturation (must not spam 4x TIMER_RESET)
+        if rel.ends_with("cvchg-run-1798115855.csv") {
+            golden_checked += 1;
+            golden_hits.insert("cat_f_pms110_5");
+            assert!(
+                rep.timer_resets <= 2,
+                "Cat F PMS110 #5 must bound ineffective resets (<=2, was 4), got {}",
+                rep.timer_resets
+            );
+        }
+        // Cat C + G: GH #13 PJX110 1094-cycle aging (R~270mOhm) & 600mA 5V drop
+        if rel.ends_with("cvchg-run-1798204432.csv.gz") {
+            golden_checked += 1;
+            golden_hits.insert("cat_c_pjx110_aging");
+            assert!(
+                !cf.replay.failsafe_breaker,
+                "Cat C PJX110 aging must recover cleanly via calm_ocv without 2-trip breaker"
+            );
+        }
+        if rel.ends_with("cvchg-run-1798204654.csv.gz") {
+            golden_checked += 1;
+            golden_hits.insert("cat_g_pjx110_drop");
+            assert!(
+                rep.bus_drop_events + rep.tail_handover_events >= 1,
+                "Cat G PJX110 #13 600mA 5V drop must trigger BUS_DROP release"
+            );
+        }
+        // Cat G: GH #4 PJZ110 powerbank BASE_MAX_VOTER=4100mA
+        if rel.ends_with("cvchg-run-1798104494.csv") {
+            golden_checked += 1;
+            golden_hits.insert("cat_g_pjz110_4");
+            assert!(
+                rep.max_target_ma <= 4100 && cf.replay.max_target_ma <= 4100,
+                "Cat G PJZ110 #4 must obey BASE_MAX_VOTER=4100mA, got OL={} CF={}",
+                rep.max_target_ma,
+                cf.replay.max_target_ma
+            );
+        }
+        // Cat G: RMX5200 SOC=1% 2s transient VBUS dip survival
+        if rel.ends_with("cvchg-run-1798283629.csv.gz") {
+            golden_checked += 1;
+            golden_hits.insert("cat_g_rmx5200_1pct");
+            assert_eq!(rep.bus_drop_events, 0, "Cat G RMX5200 1% 2s dip must not BUS_DROP");
+            assert_eq!(cf.replay.failsafe_events, 0);
+        }
+        // Cat G: PJD110 low-FV 4470mV PPS stability
+        if rel.ends_with("cvchg-run-1798069443.csv.gz") {
+            golden_checked += 1;
+            golden_hits.insert("cat_g_pjd110_4470");
+            assert_eq!(cf.replay.failsafe_events, 0, "Cat G PJD110 low-FV must have 0 FAILSAFE");
+            assert!(
+                cf.replay.max_vbat_mv <= 4480,
+                "Cat G PJD110 4470mV must respect low FV, got {}",
+                cf.replay.max_vbat_mv
+            );
+        }
+        // Healthy GH #2 screen-on 55W PPS baseline
+        if rel.ends_with("cvchg-run-1797565297.csv.gz") {
+            golden_checked += 1;
+            golden_hits.insert("gh2_screen_on_pps");
+            let cf_on = replay_csv_counterfactual(&parsed, model, &meta, true);
+            assert_eq!(cf_on.replay.failsafe_events, 0, "GH #2 screen-on PPS must have 0 FAILSAFE");
+            assert!(
+                cf_on.replay.max_target_ma >= 4500,
+                "GH #2 screen-on PPS must not deadlock at 10W, got max={}",
+                cf_on.replay.max_target_ma
+            );
+        }
+
         // Tier-1 PJZ110 real-device baseline parity checks (both open-loop and counterfactual):
         // zero FAILSAFE, zero false HIGH_R_MODE on healthy OP13 pack!
         if rel.starts_with("pjz110_tier1_baseline_20261221/")
             || rel.starts_with("pjz110_step3_verify_20261221/")
         {
+            golden_checked += 1;
             assert_eq!(
                 rep.failsafe_events, 0,
                 "Tier-1 healthy baseline {} must have 0 FAILSAFE in open-loop replay",
@@ -1272,7 +1798,6 @@ fn replay_local_issue_corpus_when_present() {
                 "Tier-1 baseline {} must engage during replay",
                 rel
             );
-            // Verify near-zero drift on identical-target sessions (step3_verify traces)
             if rep.mean_abs_target_diff_ma == Some(0) {
                 assert!(
                     cf.max_abs_delta_v_mv < 15.0,
@@ -1283,6 +1808,7 @@ fn replay_local_issue_corpus_when_present() {
             }
             // Verify high-load 55W PPS screen-on replay (`led_on=true`) avoids 1200mA stall!
             if rel.ends_with("opluschargeboost-run-1797779940.csv.gz") {
+                golden_hits.insert("tier1_pjz110_1797779940");
                 let rep_screen = replay_csv_records(&parsed, model, &meta, true);
                 let cf_screen = replay_csv_counterfactual(&parsed, model, &meta, true);
                 assert_eq!(rep_screen.failsafe_events, 0);
@@ -1295,8 +1821,64 @@ fn replay_local_issue_corpus_when_present() {
 
     assert!(replayed_count >= 1, "must replay at least one real CSV");
     assert!(total_rows > 1000, "expected substantial real corpus ticks, got {}", total_rows);
+    const REQUIRED_LOCAL_GOLDENS: &[&str] = &[
+        "cat_b_pkr110_17",
+        "cat_bc_pkg110_cold",
+        "cat_b_rmx6688_8",
+        "cat_c_pkx110_16230",
+        "cat_c_pkx110_17010",
+        "cat_c_rmx5010_cold",
+        "cat_d_pkg110_11v",
+        "cat_d_pms110_11v",
+        "cat_f_pms110_5",
+        "cat_c_pjx110_aging",
+        "cat_g_pjx110_drop",
+        "cat_g_pjz110_4",
+        "cat_g_rmx5200_1pct",
+        "cat_g_pjd110_4470",
+        "gh2_screen_on_pps",
+        "tier1_pjz110_1797779940",
+    ];
+    let missing_local: Vec<&str> = REQUIRED_LOCAL_GOLDENS
+        .iter()
+        .copied()
+        .filter(|tag| !golden_hits.contains(tag))
+        .collect();
+    assert!(
+        missing_local.is_empty(),
+        "missing required local golden regression cases: {:?}",
+        missing_local
+    );
+    assert!(
+        golden_checked >= 25,
+        "expected >=25 local golden regression checks, got {}",
+        golden_checked
+    );
+    const PLC110_GOLDENS: &[&str] = &[
+        "cat_a_plc110_r4",
+        "cat_e_plc110_r1",
+        "cat_e_plc110_r3",
+        "cat_g_plc110_r2",
+    ];
+    if PLC110_GOLDENS.iter().any(|tag| golden_hits.contains(tag)) {
+        let missing_plc: Vec<&str> = PLC110_GOLDENS
+            .iter()
+            .copied()
+            .filter(|tag| !golden_hits.contains(tag))
+            .collect();
+        assert!(
+            missing_plc.is_empty(),
+            "partial PLC110 corpus detected; missing cases: {:?}",
+            missing_plc
+        );
+        assert!(
+            golden_checked >= 29,
+            "expected >=29 golden regression checks with PLC110 R1-R4 loaded, got {}",
+            golden_checked
+        );
+    }
     eprintln!(
-        "[REPLAY SUMMARY] replayed={} real CSV sessions (2RC identified={}), total_ticks={}, total FAILSAFE events: open-loop={} -> counterfactual={}",
-        replayed_count, identified_count, total_rows, ol_total_fs, cf_total_fs
+        "[REPLAY SUMMARY] replayed={} real CSV sessions (2RC identified={}, golden_gates_checked={}, named_cases={}), total_ticks={}, total FAILSAFE events: open-loop={} -> counterfactual={}",
+        replayed_count, identified_count, golden_checked, golden_hits.len(), total_rows, ol_total_fs, cf_total_fs
     );
 }
