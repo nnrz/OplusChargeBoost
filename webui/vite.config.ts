@@ -44,7 +44,7 @@ export default defineConfig({
   plugins: [react(), classicIifeHtml()],
   resolve: { alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) } },
   build: {
-    outDir: '../产物/opluschargeboost/webroot',
+    outDir: '../dist/opluschargeboost/webroot',
     emptyOutDir: true,
     assetsDir: 'assets',
     sourcemap: false,

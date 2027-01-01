@@ -59,15 +59,15 @@ jobs:
       - name: Test, lint & cross-compile static bin/opluschargeboost (built-in rust-lld)
         run: |
           ./src/build.sh --rust
-          file 产物/opluschargeboost/bin/opluschargeboost
-          readelf -h 产物/opluschargeboost/bin/opluschargeboost
-          readelf -l 产物/opluschargeboost/bin/opluschargeboost
+          file dist/opluschargeboost/bin/opluschargeboost
+          readelf -h dist/opluschargeboost/bin/opluschargeboost
+          readelf -l dist/opluschargeboost/bin/opluschargeboost
 
       - name: Upload Rust binary artifact
         uses: actions/upload-artifact@v4
         with:
           name: opluschargeboost-rust-bin
-          path: 产物/opluschargeboost/bin/opluschargeboost
+          path: dist/opluschargeboost/bin/opluschargeboost
           retention-days: 7
 
   build-ko:
@@ -405,8 +405,8 @@ jobs:
           fi
           grep -qE -- '(-mbranch-protection=pac-ret|-fsanitize=shadow-call-stack)' build/_build_opluschargeboost/.opluschargeboost.o.cmd
 
-          OUT_KO="产物/opluschargeboost/bin/ko/${{ matrix.ko_file || matrix.kmi }}.ko"
-          cp -f "$OUT_KO" "产物/${{ matrix.kmi }}.ko"
+          OUT_KO="dist/opluschargeboost/bin/ko/${{ matrix.ko_file || matrix.kmi }}.ko"
+          cp -f "$OUT_KO" "dist/${{ matrix.kmi }}.ko"
           modinfo "$OUT_KO"
           VM=$(modinfo -F vermagic "$OUT_KO")
           echo "$VM" | grep -q "mod_unload modversions aarch64"
@@ -423,7 +423,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact_name || format('ko-{0}', matrix.kmi) }}
-          path: 产物/${{ matrix.kmi }}.ko
+          path: dist/${{ matrix.kmi }}.ko
           if-no-files-found: error
           retention-days: 7
 
@@ -484,26 +484,26 @@ jobs:
           path: _ci_artifacts_exp
           merge-multiple: true
 
-      - name: Assemble 产物/opluschargeboost (universal multi-KMI layout)
+      - name: Assemble dist/opluschargeboost (universal multi-KMI layout)
         run: |
-          cp -f _ci_artifacts/opluschargeboost-rust-bin/opluschargeboost 产物/opluschargeboost/bin/opluschargeboost
-          chmod 0755 产物/opluschargeboost/bin/opluschargeboost
+          cp -f _ci_artifacts/opluschargeboost-rust-bin/opluschargeboost dist/opluschargeboost/bin/opluschargeboost
+          chmod 0755 dist/opluschargeboost/bin/opluschargeboost
 
-          mkdir -p 产物/opluschargeboost/bin/ko
-          rm -f 产物/opluschargeboost/bin/opluschargeboost.ko 产物/opluschargeboost.ko
+          mkdir -p dist/opluschargeboost/bin/ko
+          rm -f dist/opluschargeboost/bin/opluschargeboost.ko dist/opluschargeboost.ko
           for kof in _ci_artifacts/ko-*/*.ko; do
             [ -f "$kof" ] || continue
-            cp -f "$kof" 产物/opluschargeboost/bin/ko/
-            chmod 0644 "产物/opluschargeboost/bin/ko/$(basename "$kof")"
+            cp -f "$kof" dist/opluschargeboost/bin/ko/
+            chmod 0644 "dist/opluschargeboost/bin/ko/$(basename "$kof")"
           done
-          ls -lh 产物/opluschargeboost/bin/ 产物/opluschargeboost/bin/ko/
+          ls -lh dist/opluschargeboost/bin/ dist/opluschargeboost/bin/ko/
 
           # Verify required production KMIs exist and report full production + experimental KMI matrix status
           PROD_KMIS=(5.15-android13-8-4k 6.6-android15-8-4k 6.12-android16-6-4k 6.12-android16-5-4k)
           EXP_KMIS=(6.1-android14-11-4k 6.18-android17-5-4k)
 
 
-          REPORT_FILE="产物/KMI_MATRIX_REPORT.md"
+          REPORT_FILE="dist/KMI_MATRIX_REPORT.md"
           {
             echo "| KMI | 分级 | 状态 | 文件大小 |"
             echo "| :--- | :--- | :--- | :--- |"
@@ -511,7 +511,7 @@ jobs:
 
           MISSING_PROD=0
           for kmi in "${PROD_KMIS[@]}"; do
-            f="产物/opluschargeboost/bin/ko/${kmi}.ko"
+            f="dist/opluschargeboost/bin/ko/${kmi}.ko"
             if [ -f "$f" ]; then
               sz="$(stat -c%s "$f") B"
               echo "| \`${kmi}.ko\` | Production | Included | ${sz} |" >> "$REPORT_FILE"
@@ -523,7 +523,7 @@ jobs:
           done
 
           for kmi in "${EXP_KMIS[@]}"; do
-            f="产物/opluschargeboost/bin/ko/${kmi}.ko"
+            f="dist/opluschargeboost/bin/ko/${kmi}.ko"
             if [ -f "$f" ]; then
               sz="$(stat -c%s "$f") B"
               echo "| \`${kmi}.ko\` | Experimental | Included | ${sz} |" >> "$REPORT_FILE"
@@ -554,14 +554,14 @@ jobs:
 
       - name: Run full packaging & ELF/CRC/mksh/JS gates
         run: |
-          MOD_VER=$(awk -F= '$1=="version"{print $2; exit}' 产物/opluschargeboost/module.prop | tr -d '\r[:space:]')
+          MOD_VER=$(awk -F= '$1=="version"{print $2; exit}' dist/opluschargeboost/module.prop | tr -d '\r[:space:]')
           ZIP_NAME="opluschargeboost-universal-${MOD_VER}.zip"
           ZIP_NAME="$ZIP_NAME" ./src/build.sh --pack-only
-          sha256sum "产物/$ZIP_NAME" 产物/opluschargeboost/bin/opluschargeboost 产物/opluschargeboost/bin/ko/*.ko > 产物/SHA256SUMS.txt
-          cat 产物/SHA256SUMS.txt
+          sha256sum "dist/$ZIP_NAME" dist/opluschargeboost/bin/opluschargeboost dist/opluschargeboost/bin/ko/*.ko > dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
           {
             echo "MOD_VER=$MOD_VER"
-            echo "ZIP_PATH=产物/$ZIP_NAME"
+            echo "ZIP_PATH=dist/$ZIP_NAME"
           } >> "$GITHUB_ENV"
 
       - name: Upload universal module artifact
@@ -570,8 +570,8 @@ jobs:
           name: opluschargeboost-universal-${{ env.MOD_VER }}
           path: |
             ${{ env.ZIP_PATH }}
-            产物/SHA256SUMS.txt
-            产物/opluschargeboost/bin/ko/*.ko
+            dist/SHA256SUMS.txt
+            dist/opluschargeboost/bin/ko/*.ko
           retention-days: 30
 
       - name: Publish GitHub Release
@@ -580,7 +580,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}"
-          KMI_REPORT="$(cat 产物/KMI_MATRIX_REPORT.md)"
+          KMI_REPORT="$(cat dist/KMI_MATRIX_REPORT.md)"
           IS_PRERELEASE=false
           TITLE_SUFFIX=""
           PRERELEASE_ARGS=()
@@ -616,7 +616,7 @@ jobs:
 
           ### 校验信息
           \`\`\`
-          $(cat 产物/SHA256SUMS.txt)
+          $(cat dist/SHA256SUMS.txt)
           \`\`\`
           EOF
           } > release_notes.md
@@ -624,30 +624,30 @@ jobs:
           echo "IS_PRERELEASE=$IS_PRERELEASE" >> "$GITHUB_ENV"
           echo "DEPLOY_UPDATE_FEED=$DEPLOY_UPDATE_FEED" >> "$GITHUB_ENV"
 
-          RELEASE_ASSETS=("${{ env.ZIP_PATH }}" 产物/SHA256SUMS.txt)
+          RELEASE_ASSETS=("${{ env.ZIP_PATH }}" dist/SHA256SUMS.txt)
           # GPL/MIT/MPL compliance: license texts and notices travel with every release.
           RELEASE_ASSETS+=(LICENSE THIRD_PARTY_NOTICES.md LICENSES/GPL-2.0-only.txt LICENSES/MPL-2.0.txt LICENSES/Arc-UI-MIT.txt webui/THIRD_PARTY_LICENSES.txt)
           # Experimental OKI modules are attached separately and NEVER enter the flashable zip or update.json.
-          mkdir -p 产物/exp_assets
+          mkdir -p dist/exp_assets
           if [ -f _ci_artifacts_exp/5.10-android12-9-4k.ko ]; then
-            cp -f _ci_artifacts_exp/5.10-android12-9-4k.ko 产物/exp_assets/opluschargeboost-exp-5.10-android12-9-4k-UNTESTED.ko
+            cp -f _ci_artifacts_exp/5.10-android12-9-4k.ko dist/exp_assets/opluschargeboost-exp-5.10-android12-9-4k-UNTESTED.ko
           fi
           if [ -f _ci_artifacts_exp/oki-5.15-android14.ko ]; then
-            cp -f _ci_artifacts_exp/oki-5.15-android14.ko 产物/exp_assets/opluschargeboost-ref-oki-5.15-android14-5.15-android13-8-4k.ko
+            cp -f _ci_artifacts_exp/oki-5.15-android14.ko dist/exp_assets/opluschargeboost-ref-oki-5.15-android14-5.15-android13-8-4k.ko
           fi
-          for expf in 产物/exp_assets/*.ko; do
+          for expf in dist/exp_assets/*.ko; do
             [ -f "$expf" ] && RELEASE_ASSETS+=("$expf")
           done
-          cat 产物/KMI_MATRIX_REPORT.md > 产物/OKI_EXPERIMENTAL_REPORT.md
-          RELEASE_ASSETS+=(产物/OKI_EXPERIMENTAL_REPORT.md)
-          cp release_notes.md 产物/changelog.md
-          RELEASE_ASSETS+=(产物/changelog.md)
+          cat dist/KMI_MATRIX_REPORT.md > dist/OKI_EXPERIMENTAL_REPORT.md
+          RELEASE_ASSETS+=(dist/OKI_EXPERIMENTAL_REPORT.md)
+          cp release_notes.md dist/changelog.md
+          RELEASE_ASSETS+=(dist/changelog.md)
 
           if [ "$DEPLOY_UPDATE_FEED" = "true" ]; then
             MOD_VER="${{ env.MOD_VER }}"
-            VERSION_CODE=$(awk -F= '$1=="versionCode"{print $2; exit}' 产物/opluschargeboost/module.prop | tr -d '\r[:space:]')
+            VERSION_CODE=$(awk -F= '$1=="versionCode"{print $2; exit}' dist/opluschargeboost/module.prop | tr -d '\r[:space:]')
             if [[ ! "$VERSION_CODE" =~ ^[0-9]+$ ]] || [ "$VERSION_CODE" -le 0 ]; then
-              echo "::error::Invalid versionCode in 产物/opluschargeboost/module.prop: '$VERSION_CODE'"
+              echo "::error::Invalid versionCode in dist/opluschargeboost/module.prop: '$VERSION_CODE'"
               exit 1
             fi
             MOD_VER="$MOD_VER" VERSION_CODE="$VERSION_CODE" RELEASE_BASE_URL="${{ github.server_url }}/${{ github.repository }}/releases/download/$TAG" python3 - <<'PY'
@@ -662,12 +662,12 @@ jobs:
               "zipUrl": f"{base}/opluschargeboost-universal-{ver}.zip",
               "changelog": f"{base}/changelog.md",
           }
-          with open("产物/update.json", "w", encoding="utf-8", newline="\n") as f:
+          with open("dist/update.json", "w", encoding="utf-8", newline="\n") as f:
               json.dump(data, f, ensure_ascii=False, indent=2)
               f.write("\n")
           PY
-            cat 产物/update.json
-            RELEASE_ASSETS+=(产物/update.json)
+            cat dist/update.json
+            RELEASE_ASSETS+=(dist/update.json)
           fi
 
           publish_release() {
@@ -708,9 +708,9 @@ jobs:
         run: |
           rm -rf cf_dist
           mkdir -p cf_dist
-          cp 产物/update.json cf_dist/update.json
-          cp 产物/changelog.md cf_dist/changelog.md
-          cp 产物/SHA256SUMS.txt cf_dist/SHA256SUMS.txt
+          cp dist/update.json cf_dist/update.json
+          cp dist/changelog.md cf_dist/changelog.md
+          cp dist/SHA256SUMS.txt cf_dist/SHA256SUMS.txt
           cp "${{ env.ZIP_PATH }}" "cf_dist/opluschargeboost-universal-${{ env.MOD_VER }}.zip"
           cat > cf_dist/_headers <<'EOF'
           /update.json

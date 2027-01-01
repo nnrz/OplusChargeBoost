@@ -4,14 +4,14 @@
 
 ## 1. Git 工作流与脱敏红线
 - **严禁直接向 `main` 提交或自主执行 `git push`**：所有开发与试错必须在功能分支（`feat/<任务>`）或独立 `git worktree` 中完成并保持原子化提交（仅清理无意义的 WIP/fixup 提交）；确认全部验证通过后，由维护者审阅并通过 `git merge --ff-only`（或 rebase 后快进）保留清晰提交历史合入 `main`，发版时在对应 commit 上打版本 tag 触发 CI 发布。
-- **纯构建产出不入库**：`产物/opluschargeboost/bin/opluschargeboost`、`产物/opluschargeboost.ko`、`产物/opluschargeboost/bin/opluschargeboost.ko`、`产物/opluschargeboost/bin/ko/*.ko` 与 `产物/*.zip` 均已加入 `.gitignore`，由 `src/build.sh` 或 GitHub Actions 从源码构建，严禁提交编译二进制入库。
-- **本地私有数据边界**：实机 issue 日志、本地研究基线、隐私正则黑名单、`.local/build.env` 与打包产物 `产物/*.zip` 仅保存在 `.local/`、`issue/` 等 `.gitignore` 忽略目录中；严禁将本机用户名路径、设备序列号或个人隐私写入源码、脚本或公开文档。
+- **纯构建产出不入库**：`dist/opluschargeboost/bin/opluschargeboost`、`dist/opluschargeboost.ko`、`dist/opluschargeboost/bin/opluschargeboost.ko`、`dist/opluschargeboost/bin/ko/*.ko` 与 `dist/*.zip` 均已加入 `.gitignore`，由 `src/build.sh` 或 GitHub Actions 从源码构建，严禁提交编译二进制入库。
+- **本地私有数据边界**：实机 issue 日志、本地研究基线、隐私正则黑名单、`.local/build.env` 与打包产物 `dist/*.zip` 仅保存在 `.local/`、`issue/` 等 `.gitignore` 忽略目录中；严禁将本机用户名路径、设备序列号或个人隐私写入源码、脚本或公开文档。
 - **Pre-commit 门禁**：仓库已挂载 `.git/hooks/pre-commit`，提交前自动校验 `noreply` 邮箱、禁止目录及暂存区敏感信息。
 
 ## 2. 目录与构建环境
 - 核心源码：`src/opluschargeboost.c`、`src/rust/`（零依赖 Rust 统一二进制，含 `control/` 决策与 I/O 外壳、`uv_unlock/` Mode A1 关机电压解容、`webui/` 后端 CLI 子模块）、`src/build.sh`、`Cargo.toml`、`.cargo/config.toml`
-- 模块打包目录：`产物/opluschargeboost/`（由 `bin/opluschargeboost` 静态二进制、`bin/opluschargeboost.ko`、薄包装 `.sh` 与构建生成的 `webroot/`（`index.html`/`assets/app.js`/`assets/style.css`）组成）
-- WebUI 前端源码：`webui/`（React 19 + TypeScript + Vite + uiarc.dev MIT 免费组件，经 Vite 编译为 IIFE 单文件离线产物输出至 `产物/opluschargeboost/webroot`）
+- 模块打包目录：`dist/opluschargeboost/`（由 `bin/opluschargeboost` 静态二进制、`bin/opluschargeboost.ko`、薄包装 `.sh` 与构建生成的 `webroot/`（`index.html`/`assets/app.js`/`assets/style.css`）组成）
+- WebUI 前端源码：`webui/`（React 19 + TypeScript + Vite + uiarc.dev MIT 免费组件，经 Vite 编译为 IIFE 单文件离线产物输出至 `dist/opluschargeboost/webroot`）
 - 本机外部内核树与含 `pyelftools` 的 Python 路径通过未入库的 `.local/build.env`（`KB`、`PYTHON_ELF`）自动加载，禁止在 `src/build.sh` 中硬编码本机绝对路径；Rust 交叉编译需安装 `rustup target add aarch64-unknown-linux-musl`（内置 `rust-lld` 静态链接，无需外置交叉 gcc）。
 - 本地排障日志与基线文档：`/.local/issue/`、`/.local/报告/`（不入库）。
 

@@ -37,7 +37,7 @@ fn test_ready_root_revalidates_live_mountinfo_after_selection() {
     fs::write(&mountinfo, &rw).unwrap();
     let missing_proc = base.join("no-proc-votable");
     let mut sel = discover(None, &missing_proc, &mountinfo);
-    assert_eq!(sel.candidates.len(), 2);
+    assert_eq!(sel.candidates.len(), 3);
     assert_eq!(sel.candidates[0].backend, VoterBackend::Procfs);
     assert_eq!(sel.candidates[0].state, CandidateState::Missing);
     assert_eq!(sel.candidates[1].backend, VoterBackend::Debugfs);
@@ -409,11 +409,14 @@ fn test_voter_discovery_auto_strict_gate_and_diagnostics() {
     assert_eq!(auto.debugfs_mounts.len(), 1);
     assert_eq!(auto.debugfs_mounts[0].path, debugfs);
     assert!(!auto.debugfs_mounts[0].read_only);
-    assert_eq!(auto.candidates.len(), 2);
+    assert_eq!(auto.candidates.len(), 3);
     assert_eq!(auto.candidates[0].backend, VoterBackend::Procfs);
     assert_eq!(auto.candidates[0].state, CandidateState::Ready);
     assert_eq!(auto.candidates[1].backend, VoterBackend::Debugfs);
     assert_eq!(auto.candidates[1].state, CandidateState::Ready);
+    assert_eq!(auto.candidates[2].backend, VoterBackend::Debugfs);
+    assert_eq!(auto.candidates[2].path, debugfs.join("battery_debug/votables"));
+    assert!(auto.candidates[2].uv_only);
     env.voter = auto;
     env.vot_dir = proc_vot.clone();
     select_voter(&mut env);
@@ -648,8 +651,41 @@ fn test_515_kernel_requires_exact_kmi_without_cross_version_fallback() {
 }
 
 #[test]
+fn test_a17_debugfs_uv_only_root_fallback() {
+    use crate::device::{check_platform_support, select_voter};
+    use crate::vot::discover;
+
+    let (base, mut env) = make_temp_env("uv_only_root");
+    let debugfs = base.join("debugfs");
+    let uv_root = debugfs.join("battery_debug/votables");
+    let gauge = uv_root.join("GAUGE_SHUTDOWN_VOLTAGE");
+    fs::create_dir_all(&gauge).unwrap();
+    fs::write(gauge.join("force_active"), "0\n").unwrap();
+    fs::write(gauge.join("force_val"), "0\n").unwrap();
+    fs::write(gauge.join("status"), "GAUGE_SHUTDOWN_VOLTAGE: effective=0\n").unwrap();
+    let mountinfo = base.join("mountinfo-uv");
+    fs::write(
+        &mountinfo,
+        format!(
+            "1 0 1:1 / / rw shared:1 - ext4 /dev/root rw\n2 0 1:2 / {} rw shared:2 - debugfs debugfs rw,size=1M\n",
+            debugfs.to_string_lossy().replace(' ', "\\040")
+        ),
+    )
+    .unwrap();
+    let proc_missing = base.join("no-proc-votable");
+    env.voter = discover(None, &proc_missing, &mountinfo);
+    env.vot_dir = proc_missing.clone();
+    select_voter(&mut env);
+    assert!(env.voter.selected.is_none());
+    assert_eq!(env.vot_dir, uv_root);
+    assert!(env.voter.candidates.iter().any(|c| c.path == uv_root && c.uv_only));
+    assert!(check_platform_support(&env).is_err());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
 fn test_installer_gates_voter_through_check_platform_binary() {
-    let script = std::path::Path::new("产物/opluschargeboost/customize.sh");
+    let script = std::path::Path::new("dist/opluschargeboost/customize.sh");
     let body = fs::read_to_string(script).expect("installer script must be readable from crate root");
     assert!(body.contains("\"$MODPATH/bin/opluschargeboost\" check-platform"));
     assert!(!body.contains("/proc/oplus-votable"));
@@ -1450,12 +1486,12 @@ fn test_thermal_rewrite_config_keys_validation_and_emit() {
     assert_eq!(cfg.thermal_curve_offset, 120);
     assert_eq!(cfg.screen_fast_charge, 1);
     assert_eq!(cfg.cool_down_unlock, 1);
-    assert_eq!(cfg.a17_screen_boost, 0);
+    assert_eq!(cfg.a17_screen_boost, 1);
     let kv = cfg.emit_cfg_kv();
     assert!(kv.contains("CFG_THERMAL_REWRITE_MODE=1\n"));
     assert!(kv.contains("CFG_SCREEN_FAST_CHARGE=1\n"));
     assert!(kv.contains("CFG_COOL_DOWN_UNLOCK=1\n"));
-    assert!(kv.contains("CFG_A17_SCREEN_BOOST=0\n"));
+    assert!(kv.contains("CFG_A17_SCREEN_BOOST=1\n"));
 
     let mut c = Config::default();
     assert!(c.set_var("THERMAL_REWRITE_MODE", "2").is_ok());
@@ -1466,8 +1502,8 @@ fn test_thermal_rewrite_config_keys_validation_and_emit() {
     assert!(c.set_var("THERMAL_OVERLAY_ENABLE", "2").is_err());
     assert!(c.set_var("SCREEN_FAST_CHARGE", "0").is_ok());
     assert!(c.set_var("COOL_DOWN_UNLOCK", "0").is_ok());
-    assert!(c.set_var("A17_SCREEN_BOOST", "1").is_ok());
-    assert_eq!(c.a17_screen_boost, 1);
+    assert!(c.set_var("A17_SCREEN_BOOST", "0").is_ok());
+    assert_eq!(c.a17_screen_boost, 0);
     assert!(c.set_var("A17_SCREEN_BOOST", "2").is_err());
     assert!(c.set_var("THERMAL_BATT_SPOOF", "50").is_ok());
     assert_eq!(c.validate().unwrap_err().code, "invalid_value");

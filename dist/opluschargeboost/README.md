@@ -1,4 +1,4 @@
-# OplusChargeBoost 使用说明（v1.1.0）
+# OplusChargeBoost 使用说明（v1.2.0）
 
 作者：`叶子`。本模块为多平台通用设计，按运行时硬件接口自动选择控制路线。
 
@@ -7,7 +7,7 @@
 | 路线 | 触发条件 | 行为与安全边界 |
 | --- | --- | --- |
 | `voter`（闭环调压） | 检测到可用 `oplus-votable` 与完整安全节点 | 启用原项目 UFCS / SVOOC / PPS 恒压与温控加速、夜间温控、壳温协同、保护回退与钩子管理 |
-| `a17-svooc-cap-only`（SVOOC 直连） | 无 voter，且 KMI 精确为 `5.15-android13-8-4k` | 仅向下限制 SVOOC 请求电流上限（只降不升，无恒压反馈闭环），高温自动交还原厂并滞回恢复 |
+| `a17-svooc-cap-only`（SVOOC 直连） | 无 voter，且 KMI 精确为 `5.15-android13-8-4k` | 仅向下限制 SVOOC 请求电流上限（只降不升，无恒压反馈闭环），高温自动交还原厂并滞回恢复；支持 debugfs `battery_debug/votables` 的 Mode A1 关机电压解容，默认开启 A17 亮屏 AP 电流覆盖 |
 | `generic-sysfs`（通用标准路线） | 不支持 `oplus_chg_v2` 但有标准电源节点 | 读取标准 `power_supply` 数据；有白名单可写限流节点时可向下限流并自动恢复原值，否则只读监控；不加载 ko |
 
 ## 2. WebUI 功能指南

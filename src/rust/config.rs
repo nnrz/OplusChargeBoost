@@ -119,7 +119,7 @@ pub struct Config {
     pub csv_retention_count: i64,
     /// Master switch for all charging acceleration features (0/1).
     pub charge_accel_enable: u8,
-    /// A17 experimental screen-on AP current boost (0/1).
+    /// A17 screen-on AP current boost (0/1, enabled by default).
     pub a17_screen_boost: u8,
 }
 
@@ -235,7 +235,7 @@ impl Config {
             cool_down_unlock: 1,
             csv_retention_count: 30,
             charge_accel_enable: 1,
-            a17_screen_boost: 0,
+            a17_screen_boost: 1,
         }
     }
 
@@ -1403,7 +1403,7 @@ pub fn render_default_conf_for_policy(policy: &DevicePolicy) -> String {
          # COOL_DOWN_UNLOCK={cool_down_unlock}   # 降流解锁：充电中把 cool_down 写 0 并复查功率（仅 A17 直连路线生效）\n\
          # CSV_RETENTION_COUNT={csv_retention_count}   # 每次充电独立 CSV 的保留数量（0=不限制，默认 30）\n\
          # CHARGE_ACCEL_ENABLE={charge_accel_enable}   # 充电加速总开关：0=关闭全部温控改写/覆盖/亮屏快充/降流解锁，1=按分项开关生效\n\
-         # A17_SCREEN_BOOST={a17_screen_boost}   # A17 实验：亮屏 AP 电流覆盖（kretprobe，默认 0；仅真机测试）\n\
+         # A17_SCREEN_BOOST={a17_screen_boost}   # A17 亮屏 AP 电流覆盖（kretprobe，默认 1；可关闭）\n\
          \n\
          # ---- 通用 power_supply 直连限流（非 oplus-votable 平台；仅低于原厂值才生效，绝不升流）----\n\
          # 0=只读监测记录曲线（默认）；300..20000=目标限流 mA（高温/拔线/高SOC/退出自动恢复原厂值）\n\

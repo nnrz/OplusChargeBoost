@@ -128,7 +128,7 @@ describe('thermal rewrite UI', () => {
     expect(screen.getByText('亮屏快充 (SCREEN_FAST_CHARGE)')).toBeTruthy();
     expect(screen.getByText('降流解锁 (COOL_DOWN_UNLOCK)')).toBeTruthy();
     expect(screen.getByText('充电加速总开关 (CHARGE_ACCEL_ENABLE)')).toBeTruthy();
-    expect(screen.getByText('A17 亮屏 AP 电流覆盖（实验） (A17_SCREEN_BOOST)')).toBeTruthy();
+    expect(screen.getByText('A17 亮屏 AP 电流覆盖 (A17_SCREEN_BOOST)')).toBeTruthy();
   });
 
 

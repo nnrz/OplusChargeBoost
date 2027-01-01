@@ -67,6 +67,10 @@ pub struct VoterCandidate {
     pub mount_read_only: bool,
     pub mount_known: bool,
     pub state: CandidateState,
+    /// True for the A17 debugfs `battery_debug/votables` view. It is safe for
+    /// Mode A1 shutdown-voltage control but must not satisfy the full voter
+    /// capability gate (which keeps the 5.15 A17 direct-cap route intact).
+    pub uv_only: bool,
 }
 
 impl VoterCandidate {
@@ -164,6 +168,7 @@ impl VoterSelection {
                 mount_read_only: false,
                 mount_known: true,
                 state: CandidateState::Ready,
+                uv_only: false,
             }],
             debugfs_mounts: Vec::new(),
             mountinfo_error: None,
@@ -246,7 +251,7 @@ fn inspect_candidate(path: PathBuf, backend: VoterBackend, mounts: &[MountEntry]
         Ok(_) if mount_read_only => CandidateState::ReadOnly,
         Ok(_) => CandidateState::Ready,
     };
-    VoterCandidate { path, backend, mount_read_only, mount_known, state }
+    VoterCandidate { path, backend, mount_read_only, mount_known, state, uv_only: false }
 }
 
 fn debugfs_mounts(mounts: &[MountEntry]) -> Vec<DebugfsMount> {
@@ -271,21 +276,28 @@ pub fn discover(explicit: Option<&Path>, proc_candidate: &Path, mountinfo_path: 
     };
     let mut candidates = Vec::new();
     let mut seen = Vec::new();
-    let mut push = |path: PathBuf, backend: VoterBackend| {
+    let mut push = |path: PathBuf, backend: VoterBackend, uv_only: bool| {
         if !seen.contains(&path) {
             seen.push(path.clone());
-            candidates.push(inspect_candidate(path, backend, &mounts));
+            let mut candidate = inspect_candidate(path, backend, &mounts);
+            candidate.uv_only = uv_only;
+            candidates.push(candidate);
         }
     };
     if let Some(path) = explicit {
-        push(path.to_path_buf(), VoterBackend::Explicit);
+        push(path.to_path_buf(), VoterBackend::Explicit, false);
     } else {
         // procfs is the preferred backend; legacy debugfs mounts follow in
         // mountinfo order. The actual selection still requires capability checks.
-        push(proc_candidate.to_path_buf(), VoterBackend::Procfs);
+        push(proc_candidate.to_path_buf(), VoterBackend::Procfs, false);
         for mount in &mounts {
             if mount.fs_type == "debugfs" {
-                push(mount.target.join("oplus-votable"), VoterBackend::Debugfs);
+                push(mount.target.join("oplus-votable"), VoterBackend::Debugfs, false);
+                // Android 17 / 5.15 exposes the OPlus votable debug view under
+                // battery_debug/votables instead of the legacy oplus-votable name.
+                // Keep it UV-only so a partial debug view cannot flip the A17
+                // direct-cap route into the full closed-loop voter route.
+                push(mount.target.join("battery_debug/votables"), VoterBackend::Debugfs, true);
             }
         }
     }
@@ -344,6 +356,7 @@ mod tests {
         let dbg = root.join("debug fs");
         fs::create_dir_all(&proc_vot).unwrap();
         fs::create_dir_all(dbg.join("oplus-votable")).unwrap();
+        fs::create_dir_all(dbg.join("battery_debug/votables")).unwrap();
         let mountinfo = root.join("mountinfo");
         let text = format!(
             "1 0 1:1 / / rw - ext4 /dev/root rw\n1 0 1:1 / {} rw - debugfs debugfs rw\n1 0 1:1 / {} ro - debugfs debugfs ro\n1 0 1:1 / {} rw - debugfs debugfs rw\n",
@@ -355,11 +368,15 @@ mod tests {
         let sel = discover(None, &proc_vot, &mountinfo);
         assert!(!sel.explicit);
         assert!(sel.mountinfo_error.is_none());
-        assert_eq!(sel.candidates.len(), 2);
+        assert_eq!(sel.candidates.len(), 3);
         assert_eq!(sel.candidates[0].backend, VoterBackend::Procfs);
         assert!(sel.candidates[0].is_ready());
         assert_eq!(sel.candidates[1].path, dbg.join("oplus-votable"));
         assert_eq!(sel.candidates[1].state, CandidateState::ReadOnly);
+        assert!(!sel.candidates[1].uv_only);
+        assert_eq!(sel.candidates[2].path, dbg.join("battery_debug/votables"));
+        assert_eq!(sel.candidates[2].state, CandidateState::ReadOnly);
+        assert!(sel.candidates[2].uv_only);
         assert_eq!(sel.debugfs_mounts.len(), 1);
         assert!(sel.debugfs_mounts[0].read_only);
         let explicit = discover(Some(&dbg.join("oplus-votable")), &proc_vot, &mountinfo);
